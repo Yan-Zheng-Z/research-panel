@@ -3,11 +3,19 @@ import { Button, Dropdown, Input, Modal, message } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
 import type { Workspace, WorkspaceList } from '../api/types'
+import { useSelection } from '../state/selection'
 
 const NEW_KEY = '__new__'
 
 export function WorkspaceSwitcher() {
   const qc = useQueryClient()
+  const { select } = useSelection()
+  const reset = () => {
+    // 工作空间完全隔离：丢弃其他缓存与已选标的，仅刷新空间列表
+    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'workspaces' })
+    select(null)
+    void qc.invalidateQueries({ queryKey: ['workspaces'] })
+  }
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -19,7 +27,7 @@ export function WorkspaceSwitcher() {
 
   const activate = useMutation({
     mutationFn: (id: string) => api('/api/workspaces/' + id + '/activate', { method: 'POST' }),
-    onSuccess: () => qc.clear(),
+    onSuccess: reset,
     onError: (e) => message.error(e instanceof ApiError ? e.message : '切换失败'),
   })
 
@@ -33,7 +41,7 @@ export function WorkspaceSwitcher() {
       setCreating(false)
       setName('')
       setError(null)
-      qc.clear()
+      reset()
     },
     onError: (e) => setError(e instanceof ApiError ? e.message : '创建失败'),
   })

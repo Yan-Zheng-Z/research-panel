@@ -56,3 +56,13 @@ def restore(body: RestoreBody, request: Request):
         "workspace": {"id": ws.id, "name": ws.name, "created_at": ws.created_at},
         "notice": "请重新填写 API Key",
     }
+
+
+@router.get("/api/system/info")
+def info(request: Request):
+    ctx = request.app.state.ctx
+    return {
+        "data_root": str(ctx.data_root),
+        "workspace_dir": str(workspaces.workspace_dir(ctx.data_root, ctx.workspace_id)),
+        "workspace_id": ctx.workspace_id,
+    }

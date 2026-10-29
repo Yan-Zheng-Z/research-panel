@@ -4,6 +4,7 @@ import { IconRail } from './IconRail'
 import { AiSidebar } from './AiSidebar'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
 import { Placeholder } from './Placeholder'
+import { SettingsPage } from '../settings/SettingsPage'
 import { MODULES, WITH_INSTRUMENT_PANE, type ModuleId } from './modules'
 import { InstrumentList } from '../instruments/InstrumentList'
 import { PositionPanel } from '../ledger/PositionPanel'
@@ -68,7 +69,7 @@ export function Shell() {
           </>
         )}
         <main style={{ flex: 1, minWidth: 0, background: token.colorBgContainer }}>
-          {module === 'archive' && selected ? <PositionPanel /> : <Placeholder phase={active.phase} />}
+          {module === 'settings' ? <SettingsPage /> : module === 'archive' && selected ? <PositionPanel /> : <Placeholder phase={active.phase} />}
         </main>
         {!layout.sidebarCollapsed && <Splitter onDrag={(dx) => update({ sidebarWidth: clamp(layout.sidebarWidth - dx, 240, 560) })} />}
         <div style={{ width: layout.sidebarCollapsed ? 32 : layout.sidebarWidth, flex: 'none', borderLeft: border, background: token.colorBgContainer }}>

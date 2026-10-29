@@ -71,7 +71,8 @@ def _validate_one(key: str, value: Any) -> None:
         raise SettingsError(key, "模型名称不能为空")
 
 
-def set_many(conn: sqlite3.Connection, patch: dict) -> dict:
+def preview(conn: sqlite3.Connection, patch: dict) -> dict:
+    """Validate ``patch`` and return the merged settings without writing."""
     merged = get_all(conn)
     for key, value in patch.items():
         if key not in DEFAULTS:
@@ -84,6 +85,11 @@ def set_many(conn: sqlite3.Connection, patch: dict) -> dict:
         raise SettingsError(
             "network.proxy_url", "手动代理地址必须以 http:// 或 https:// 开头"
         )
+    return merged
+
+
+def set_many(conn: sqlite3.Connection, patch: dict) -> dict:
+    merged = preview(conn, patch)
     with conn:
         for key, value in patch.items():
             conn.execute(

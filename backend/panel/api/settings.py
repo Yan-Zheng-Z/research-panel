@@ -18,21 +18,28 @@ class ApiKeyBody(BaseModel):
     key: str
 
 
+def _frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
 def _view(ctx) -> dict:
     out = settings_store.get_all(ctx.conn)
     out["has_api_key"] = panel_secrets.get_api_key(ctx.workspace_id) is not None
+    if _frozen():
+        # 注册表里的开机自启是按用户的，不随工作空间变化：以注册表实际状态为准
+        try:
+            out["startup.autostart"] = autostart.is_enabled()
+        except OSError:
+            log.warning("autostart registry read failed", exc_info=True)
     return out
 
 
-def _apply_autostart(enabled: bool) -> None:
-    if not getattr(sys, "frozen", False):
-        log.info("dev mode: skip autostart registry update (enabled=%s)", enabled)
-        return
+def _write_autostart(enabled: bool) -> None:
     try:
         autostart.set_enabled(enabled, sys.executable)
-    except OSError:
+    except Exception:
         log.warning("autostart registry update failed", exc_info=True)
-        raise ApiError(500, "无法更新开机自启设置", field="startup.autostart")
+        raise ApiError(500, "无法写入开机自启设置", field="startup.autostart")
 
 
 @router.get("/api/settings")
@@ -47,12 +54,31 @@ def patch(body: dict, request: Request):
     ctx = request.app.state.ctx
     with ctx.lock:
         try:
-            merged = settings_store.set_many(ctx.conn, body)
+            merged = settings_store.preview(ctx.conn, body)
         except settings_store.SettingsError as e:
             raise ApiError(422, e.message, field=e.field)
-        net.apply(merged)
+        wrote_registry = False
         if "startup.autostart" in body:
-            _apply_autostart(bool(merged["startup.autostart"]))
+            enabled = bool(merged["startup.autostart"])
+            if _frozen():
+                try:
+                    previous = autostart.is_enabled()
+                except OSError:
+                    previous = not enabled
+                _write_autostart(enabled)
+                wrote_registry = True
+            else:
+                log.info("dev mode: skip autostart registry update (enabled=%s)", enabled)
+        try:
+            merged = settings_store.set_many(ctx.conn, body)
+        except Exception:
+            if wrote_registry:
+                try:
+                    autostart.set_enabled(previous, sys.executable)
+                except Exception:
+                    log.warning("autostart registry revert failed", exc_info=True)
+            raise
+        net.apply(merged)
         return _view(ctx)
 
 

@@ -7,7 +7,10 @@ from panel.main import create_app
 
 @pytest.fixture
 def ctx(tmp_path):
-    return AppContext(data_root=tmp_path, workspace_id="personal", token="t")
+    c = AppContext(data_root=tmp_path, workspace_id="personal", token="t")
+    yield c
+    if c.conn is not None:
+        c.conn.close()
 
 
 @pytest.fixture

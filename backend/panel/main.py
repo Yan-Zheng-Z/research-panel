@@ -7,6 +7,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from panel import workspaces
+from panel.api import workspaces as workspaces_api
 from panel.context import AppContext
 from panel.errors import ApiError
 
@@ -14,6 +16,9 @@ from panel.errors import ApiError
 def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
     app = FastAPI()
     app.state.ctx = ctx
+    workspaces.list_workspaces(ctx.data_root)  # lazily initialise the root
+    ctx.ensure_connection()
+    app.include_router(workspaces_api.router)
 
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError):

@@ -119,4 +119,18 @@ def conn_with_fixture_universe(conn, fixture_frames, monkeypatch):
         "UPDATE source_status SET last_success_at='2020-01-01T00:00:00' WHERE source='universe'"
     )
     conn.commit()
-    return conn
+    yield conn
+    # background refreshes must finish while the fetchers are still patched
+    t = repo.refresh_in_flight()
+    if t is not None:
+        t.join(10)
+
+
+@pytest.fixture(autouse=True)
+def _join_universe_refresh():
+    yield
+    from panel.instruments import repo
+
+    t = repo.refresh_in_flight()
+    if t is not None:
+        t.join(10)

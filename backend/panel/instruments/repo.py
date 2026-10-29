@@ -1,10 +1,18 @@
+import threading
 from contextlib import nullcontext
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
+from panel import net
 from panel.data import akshare_universe
-from panel.data.source import DataUnavailable, call_source, last_success, mark_success
+from panel.data.source import (
+    DataUnavailable,
+    call_source,
+    last_success,
+    mark_error,
+    mark_success,
+)
 from panel.instruments.classify import (
     KIND_ORDER,
     fund_exchange,
@@ -52,18 +60,72 @@ def replace_universe(conn, rows: list[tuple], lock=None) -> None:
     mark_success(conn, UNIVERSE_SOURCE, lock)
 
 
-def refresh_universe(conn, settings: dict, lock=None) -> None:
+_now = datetime.now  # injectable clock for tests
+COOLDOWN = timedelta(minutes=5)
+_refresh_lock = threading.Lock()  # single-flight: one universe download at a time
+_thread_lock = threading.Lock()
+_thread: threading.Thread | None = None
+
+
+def _done_today(conn, lock) -> bool:
     done = last_success(conn, UNIVERSE_SOURCE, lock)
-    if done and done[:10] == date.today().isoformat():
-        return
-    # both fetches happen outside the DB lock; the table is replaced only if both succeed
-    stocks = call_source(
-        conn, "stocks", akshare_universe.fetch_stocks, settings=settings, lock=lock
-    )
-    funds = call_source(
-        conn, "funds", akshare_universe.fetch_funds, settings=settings, lock=lock
-    )
-    replace_universe(conn, build_rows(stocks, funds), lock)
+    return bool(done) and done[:10] == _now().date().isoformat()
+
+
+def _in_cooldown(conn, lock) -> bool:
+    with lock or nullcontext():
+        row = conn.execute(
+            "SELECT last_error_at FROM source_status WHERE source=?", (UNIVERSE_SOURCE,)
+        ).fetchone()
+    if not row or not row[0]:
+        return False
+    return _now() - datetime.fromisoformat(row[0]) < COOLDOWN
+
+
+def refresh_universe(conn, settings: dict, lock=None) -> None:
+    with _refresh_lock:
+        # re-check after acquiring: a concurrent refresh may have just finished or failed
+        if _done_today(conn, lock):
+            return
+        if _in_cooldown(conn, lock):
+            raise DataUnavailable(UNIVERSE_SOURCE, "刷新失败后 5 分钟内不再重试")
+        try:
+            # both fetches happen outside the DB lock; the table is replaced only
+            # if both succeed
+            stocks = call_source(
+                conn, "stocks", akshare_universe.fetch_stocks, settings=settings, lock=lock
+            )
+            funds = call_source(
+                conn, "funds", akshare_universe.fetch_funds, settings=settings, lock=lock
+            )
+        except DataUnavailable as e:
+            mark_error(
+                conn, UNIVERSE_SOURCE, e.reason, lock, at=_now().isoformat(timespec="seconds")
+            )
+            raise
+        replace_universe(conn, build_rows(stocks, funds), lock)
+
+
+def refresh_in_flight() -> threading.Thread | None:
+    """The running background refresh thread, if any (tests join it)."""
+    t = _thread
+    return t if t is not None and t.is_alive() else None
+
+
+def _refresh_in_background(conn, settings: dict, lock) -> None:
+    global _thread
+
+    def run():
+        try:
+            refresh_universe(conn, settings, lock)
+        except Exception:  # noqa: BLE001 - failure is recorded in source_status
+            pass
+
+    with _thread_lock:
+        if refresh_in_flight() is not None:
+            return
+        _thread = threading.Thread(target=run, name="universe-refresh", daemon=True)
+        _thread.start()
 
 
 def _rank(q: str, h: Hit) -> int | None:
@@ -83,17 +145,23 @@ def _like(s: str) -> str:
 def search(conn, settings: dict, q: str, limit: int = 20, lock=None) -> SearchResult:
     q = q.strip()
     status, message = "ok", None
-    try:
-        refresh_universe(conn, settings, lock)
-    except DataUnavailable:
-        with lock or nullcontext():
-            cached = conn.execute("SELECT COUNT(*) FROM universe").fetchone()[0]
-        if not cached:
+    with lock or nullcontext():
+        cached = conn.execute("SELECT COUNT(*) FROM universe").fetchone()[0]
+    if not cached:
+        try:
+            refresh_universe(conn, settings, lock)  # first run: nothing to show yet
+        except DataUnavailable:
             return SearchResult(
                 [], "unavailable", "数据源暂不可用，可以手动录入代码和名称"
             )
+    elif not _done_today(conn, lock):
         when = (last_success(conn, UNIVERSE_SOURCE, lock) or "")[:10] or "较早"
-        status, message = "stale", f"数据源暂不可用，显示的是 {when} 的缓存"
+        status = "stale"
+        if net.akshare_allowed(settings) and not _in_cooldown(conn, lock):
+            message = f"正在更新，显示的是 {when} 的缓存"
+            _refresh_in_background(conn, settings, lock)
+        else:
+            message = f"数据源暂不可用，显示的是 {when} 的缓存"
     if not q:
         return SearchResult([], status, message)
     pat = _like(q)

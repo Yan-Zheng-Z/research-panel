@@ -45,13 +45,15 @@ def mark_success(conn, source: str, lock=None) -> None:
         conn.commit()
 
 
-def _mark_error(conn, source: str, error: str, lock=None) -> None:
+def mark_error(
+    conn, source: str, error: str, lock=None, at: str | None = None
+) -> None:
     with lock or nullcontext():
         conn.execute(
             "INSERT INTO source_status (source, last_error, last_error_at) VALUES (?, ?, ?)"
             " ON CONFLICT(source) DO UPDATE SET last_error=excluded.last_error,"
             " last_error_at=excluded.last_error_at",
-            (source, error, _now()),
+            (source, error, at or _now()),
         )
         conn.commit()
 
@@ -96,5 +98,5 @@ def call_source(
             continue
         mark_success(conn, source, lock)
         return df
-    _mark_error(conn, source, error, lock)
+    mark_error(conn, source, error, lock)
     raise DataUnavailable(source, error, last_success(conn, source, lock))

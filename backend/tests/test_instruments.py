@@ -128,3 +128,73 @@ def test_selfcheck_api_disabled(client):
     client.patch("/api/settings", json={"network.akshare_enabled": False})
     j = client.post("/api/system/selfcheck").json()
     assert {r["name"] for r in j} == {"stocks", "funds"} and not any(r["ok"] for r in j)
+
+
+def test_search_with_cache_does_not_fetch_on_request_thread(
+    conn_with_fixture_universe, fixture_frames, monkeypatch
+):
+    import threading
+
+    main = threading.get_ident()
+    seen = []
+
+    def fetch_stocks():
+        seen.append(threading.get_ident())
+        return fixture_frames[0]
+
+    monkeypatch.setattr(akshare_universe, "fetch_stocks", fetch_stocks)
+    r = search(conn_with_fixture_universe, DEFAULTS, "茅台")
+    assert r.source_status == "stale" and "正在更新" in r.message and "2020-01-01" in r.message
+    assert [h.code for h in r.items] == ["600519"]
+    t = repo.refresh_in_flight()
+    if t is not None:
+        t.join(10)
+    assert seen and main not in seen
+    # refreshed in the background -> next search is fresh
+    assert search(conn_with_fixture_universe, DEFAULTS, "茅台").source_status == "ok"
+
+
+def test_refresh_single_flight(conn, fixture_frames, monkeypatch):
+    import threading
+    import time
+
+    calls = []
+
+    def slow():
+        calls.append(1)
+        time.sleep(0.3)
+        return fixture_frames[0]
+
+    monkeypatch.setattr(akshare_universe, "fetch_stocks", slow)
+    monkeypatch.setattr(akshare_universe, "fetch_funds", lambda: fixture_frames[1])
+    ts = [threading.Thread(target=refresh_universe, args=(conn, DEFAULTS)) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join(10) for t in ts]
+    assert len(calls) == 1
+
+
+def test_failed_refresh_cools_down_5_minutes(conn_with_fixture_universe, monkeypatch):
+    from datetime import datetime, timedelta
+
+    now = [datetime(2026, 10, 30, 9, 0, 0)]
+    monkeypatch.setattr(repo, "_now", lambda: now[0])
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    calls = []
+
+    def boom():
+        calls.append(1)
+        raise ConnectionError("x")
+
+    monkeypatch.setattr(akshare_universe, "fetch_stocks", boom)
+    c = conn_with_fixture_universe
+    r = search(c, DEFAULTS, "平安")
+    repo.refresh_in_flight() and repo.refresh_in_flight().join(10)
+    n = len(calls)
+    assert r.items and n >= 1
+    r = search(c, DEFAULTS, "平安")  # inside cool-down: no new attempt, says unavailable
+    assert r.source_status == "stale" and "暂不可用" in r.message
+    assert repo.refresh_in_flight() is None and len(calls) == n
+    now[0] += timedelta(minutes=5, seconds=1)
+    search(c, DEFAULTS, "平安")
+    repo.refresh_in_flight() and repo.refresh_in_flight().join(10)
+    assert len(calls) > n

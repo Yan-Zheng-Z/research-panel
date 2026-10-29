@@ -198,3 +198,20 @@ def test_failed_refresh_cools_down_5_minutes(conn_with_fixture_universe, monkeyp
     search(c, DEFAULTS, "平安")
     repo.refresh_in_flight() and repo.refresh_in_flight().join(10)
     assert len(calls) > n
+
+
+def test_search_first_run_unexpected_error_is_unavailable(conn, monkeypatch, caplog):
+    def boom(*a, **k):
+        raise KeyError("代码")  # e.g. AKShare changed its column names
+
+    monkeypatch.setattr(repo, "refresh_universe", boom)
+    r = search(conn, DEFAULTS, "600519")
+    assert r.items == [] and r.source_status == "unavailable" and "手动" in r.message
+    assert any("universe" in rec.getMessage() for rec in caplog.records)
+
+
+def test_search_api_first_run_unexpected_error_is_not_500(client, monkeypatch):
+    monkeypatch.setattr(repo, "refresh_universe", lambda *a, **k: 1 / 0)
+    r = client.get("/api/instruments/search", params={"q": "600519"})
+    assert r.status_code == 200
+    assert r.json()["source_status"] == "unavailable"

@@ -36,3 +36,11 @@ def test_exception_text_redacted(caplog):
         except ValueError:
             logging.getLogger("panel").exception("failed")
     assert "sk-abcdefghijklmnop9999" not in caplog.text
+
+
+def test_malformed_format_never_raises_at_caller(caplog):
+    with caplog.at_level(logging.INFO):
+        logging.getLogger("panel").info("bad %d sk-abcdefghijklmnop1234", "not-a-number")
+        logging.getLogger("panel").info("too few %s %s", "one")
+    assert "bad" in caplog.text and "too few" in caplog.text
+    assert "sk-abcdefghijklmnop1234" not in caplog.text

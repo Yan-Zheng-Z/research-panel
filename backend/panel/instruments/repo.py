@@ -1,3 +1,4 @@
+import logging
 import threading
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -19,6 +20,8 @@ from panel.instruments.classify import (
     fund_kind,
     stock_exchange,
 )
+
+log = logging.getLogger("panel.instruments")
 
 UNIVERSE_SOURCE = "universe"
 
@@ -150,7 +153,9 @@ def search(conn, settings: dict, q: str, limit: int = 20, lock=None) -> SearchRe
     if not cached:
         try:
             refresh_universe(conn, settings, lock)  # first run: nothing to show yet
-        except DataUnavailable:
+        except Exception as e:
+            if not isinstance(e, DataUnavailable):
+                log.exception("first-run universe refresh failed unexpectedly")
             return SearchResult(
                 [], "unavailable", "数据源暂不可用，可以手动录入代码和名称"
             )

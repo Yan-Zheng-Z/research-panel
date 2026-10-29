@@ -27,7 +27,11 @@ def redact(text: str) -> str:
 
 
 def _scrub(record: logging.LogRecord) -> None:
-    record.msg = redact(record.getMessage())
+    try:
+        message = record.getMessage()
+    except Exception:  # malformed format string / args: never raise at the caller
+        message = f"{record.msg} [日志参数格式化失败]"
+    record.msg = redact(message)
     record.args = None
     if record.exc_info and record.exc_info[1] is not None and not record.exc_text:
         record.exc_text = redact("".join(traceback.format_exception(*record.exc_info)))

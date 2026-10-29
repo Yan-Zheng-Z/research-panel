@@ -47,8 +47,9 @@ def _validated(kind: str, code: str, name: str) -> tuple[str, str, str | None]:
 def search(q: str, request: Request):
     ctx = request.app.state.ctx
     with ctx.lock:
-        settings = settings_store.get_all(ctx.conn)
-    r = repo.search(ctx.conn, settings, q, lock=ctx.lock)  # network outside the lock
+        conn = ctx.conn
+        settings = settings_store.get_all(conn)
+    r = repo.search(conn, settings, q, lock=ctx.lock)  # network outside the lock
     return {
         "items": [asdict(h) for h in r.items],
         "source_status": r.source_status,
@@ -104,5 +105,6 @@ def watch_remove(instrument_id: int, request: Request):
 def run_selfcheck(request: Request):
     ctx = request.app.state.ctx
     with ctx.lock:
-        settings = settings_store.get_all(ctx.conn)
-    return [asdict(r) for r in selfcheck.run(ctx.conn, settings, lock=ctx.lock)]
+        conn = ctx.conn
+        settings = settings_store.get_all(conn)
+    return [asdict(r) for r in selfcheck.run(conn, settings, lock=ctx.lock)]

@@ -1,0 +1,45 @@
+import secrets
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from panel.context import AppContext
+from panel.errors import ApiError
+
+
+def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
+    app = FastAPI()
+    app.state.ctx = ctx
+
+    @app.exception_handler(ApiError)
+    async def _api_error(request: Request, exc: ApiError):
+        return JSONResponse(exc.body(), status_code=exc.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError):
+        loc = ".".join(str(p) for p in exc.errors()[0]["loc"])
+        return JSONResponse(
+            {"message": f"参数不合法：{loc}", "field": loc}, status_code=422
+        )
+
+    @app.middleware("http")
+    async def _token_guard(request: Request, call_next):
+        if request.url.path.startswith("/api/"):
+            given = request.headers.get("X-Panel-Token", "")
+            if not secrets.compare_digest(
+                given.encode("utf-8"), ctx.token.encode("utf-8")
+            ):
+                return JSONResponse({"message": "未授权"}, status_code=401)
+        return await call_next(request)
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "workspace": ctx.workspace_id}
+
+    if static_dir is not None:
+        app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
+
+    return app

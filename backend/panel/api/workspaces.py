@@ -3,7 +3,7 @@ from dataclasses import asdict
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
-from panel import workspaces
+from panel import net, settings_store, workspaces
 from panel.errors import ApiError
 
 router = APIRouter()
@@ -35,6 +35,8 @@ def activate(ws_id: str, request: Request):
     ctx = request.app.state.ctx
     if ws_id not in {w.id for w in workspaces.list_workspaces(ctx.data_root)}:
         raise ApiError(404, "工作空间不存在")
-    ctx.switch_workspace(ws_id)
-    workspaces.set_current(ctx.data_root, ws_id)
+    with ctx.lock:
+        ctx.switch_workspace(ws_id)
+        workspaces.set_current(ctx.data_root, ws_id)
+        net.apply(settings_store.get_all(ctx.conn))
     return {"ok": True, "workspace": ws_id}

@@ -1,3 +1,4 @@
+import logging
 import secrets
 from pathlib import Path
 
@@ -7,7 +8,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from panel import workspaces
+from panel import logsafe, net, settings_store, workspaces
+from panel.api import settings as settings_api
 from panel.api import workspaces as workspaces_api
 from panel.context import AppContext
 from panel.errors import ApiError
@@ -18,7 +20,11 @@ def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
     app.state.ctx = ctx
     workspaces.list_workspaces(ctx.data_root)  # lazily initialise the root
     ctx.ensure_connection()
+    logsafe.install(logging.getLogger("panel"))
+    with ctx.lock:
+        net.apply(settings_store.get_all(ctx.conn))
     app.include_router(workspaces_api.router)
+    app.include_router(settings_api.router)
 
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError):

@@ -1,0 +1,137 @@
+import os
+
+import pytest
+
+from panel.db import connect, run_migrations
+from panel.settings_store import DEFAULTS, SettingsError, get_all, set_many
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = connect(tmp_path / "a.db")
+    run_migrations(c)
+    yield c
+    c.close()
+
+
+def test_defaults(conn):
+    s = get_all(conn)
+    assert s == DEFAULTS
+    assert s["refresh.intraday_seconds"] == 30 and s["llm.base_url"] == "https://api.deepseek.com"
+
+
+def test_set_many_persists_and_merges(conn):
+    out = set_many(conn, {"alerts.daily_move_pct": 7, "briefing.time": "09:15"})
+    assert out["alerts.daily_move_pct"] == 7
+    assert get_all(conn)["briefing.time"] == "09:15"
+    assert get_all(conn)["alerts.drawdown_pct"] == 15
+
+
+def test_refresh_floor(conn):
+    with pytest.raises(SettingsError) as e:
+        set_many(conn, {"refresh.intraday_seconds": 10})
+    assert e.value.field == "refresh.intraday_seconds"
+    assert e.value.message == "盘中刷新间隔不能小于 15 秒"
+    assert get_all(conn)["refresh.intraday_seconds"] == 30
+
+
+def test_refresh_boundary_ok(conn):
+    assert set_many(conn, {"refresh.intraday_seconds": 15})["refresh.intraday_seconds"] == 15
+
+
+@pytest.mark.parametrize("bad", ["8:30", "25:00", "08:60", "abc"])
+def test_briefing_time_format(conn, bad):
+    with pytest.raises(SettingsError) as e:
+        set_many(conn, {"briefing.time": bad})
+    assert e.value.field == "briefing.time"
+
+
+def test_manual_proxy_requires_url(conn):
+    with pytest.raises(SettingsError) as e:
+        set_many(conn, {"network.proxy_mode": "manual", "network.proxy_url": "10.0.0.1:80"})
+    assert e.value.field == "network.proxy_url"
+    with pytest.raises(SettingsError):
+        set_many(conn, {"network.proxy_mode": "manual"})
+    set_many(conn, {"network.proxy_mode": "manual", "network.proxy_url": "http://10.0.0.1:80"})
+
+
+def test_unknown_key_and_bad_type(conn):
+    with pytest.raises(SettingsError):
+        set_many(conn, {"nope": 1})
+    with pytest.raises(SettingsError):
+        set_many(conn, {"alerts.enabled": "yes"})
+    with pytest.raises(SettingsError):
+        set_many(conn, {"network.proxy_mode": "weird"})
+
+
+def test_failed_patch_is_atomic(conn):
+    with pytest.raises(SettingsError):
+        set_many(conn, {"alerts.drawdown_pct": 20, "refresh.intraday_seconds": 1})
+    assert get_all(conn)["alerts.drawdown_pct"] == 15
+
+
+def test_api_settings_roundtrip(client, fake_keyring, clean_proxy_env):
+    r = client.get("/api/settings")
+    assert r.status_code == 200 and r.json()["has_api_key"] is False
+    r = client.patch("/api/settings", json={"alerts.daily_move_pct": 8})
+    assert r.status_code == 200 and r.json()["alerts.daily_move_pct"] == 8
+
+
+def test_api_patch_422(client, fake_keyring):
+    r = client.patch("/api/settings", json={"refresh.intraday_seconds": 10})
+    assert r.status_code == 422
+    assert r.json() == {"message": "盘中刷新间隔不能小于 15 秒", "field": "refresh.intraday_seconds"}
+
+
+def test_patch_applies_proxy(client, fake_keyring, clean_proxy_env):
+    r = client.patch(
+        "/api/settings",
+        json={"network.proxy_mode": "manual", "network.proxy_url": "http://10.0.0.9:3128"},
+    )
+    assert r.status_code == 200 and os.environ["HTTPS_PROXY"] == "http://10.0.0.9:3128"
+
+
+def test_settings_api_never_returns_key(client, fake_keyring):
+    client.put("/api/settings/api-key", json={"key": "sk-secret000000000000"})
+    body = client.get("/api/settings").text
+    assert "sk-secret" not in body and '"has_api_key":true' in body.replace(" ", "")
+    assert fake_keyring.d[("ResearchPanel", "personal:llm_api_key")] == "sk-secret000000000000"
+    client.delete("/api/settings/api-key")
+    assert client.get("/api/settings").json()["has_api_key"] is False
+    assert client.delete("/api/settings/api-key").status_code == 200
+
+
+def test_api_key_isolated_per_workspace(client, fake_keyring):
+    client.put("/api/settings/api-key", json={"key": "sk-personal0000000000"})
+    ws = client.post("/api/workspaces", json={"name": "团队"}).json()["id"]
+    client.post(f"/api/workspaces/{ws}/activate")
+    assert client.get("/api/settings").json()["has_api_key"] is False
+
+
+def test_empty_key_rejected(client, fake_keyring):
+    r = client.put("/api/settings/api-key", json={"key": "  "})
+    assert r.status_code == 422 and r.json()["field"] == "key"
+
+
+def test_test_llm_blocked_when_disabled(client, fake_keyring):
+    client.put("/api/settings/api-key", json={"key": "sk-secret000000000000"})
+    client.patch("/api/settings", json={"network.llm_enabled": False})
+    r = client.post("/api/settings/test-llm")
+    assert r.status_code == 409 and r.json()["message"] == "外部大模型已在设置中关闭"
+
+
+def test_test_llm_without_key_409(client, fake_keyring):
+    assert client.post("/api/settings/test-llm").status_code == 409
+
+
+def test_activate_applies_workspace_proxy(client, fake_keyring, clean_proxy_env):
+    ws = client.post("/api/workspaces", json={"name": "代理区"}).json()["id"]
+    client.post(f"/api/workspaces/{ws}/activate")
+    client.patch(
+        "/api/settings",
+        json={"network.proxy_mode": "manual", "network.proxy_url": "http://10.1.1.1:8080"},
+    )
+    client.post("/api/workspaces/personal/activate")
+    assert os.environ.get("HTTPS_PROXY") != "http://10.1.1.1:8080"
+    client.post(f"/api/workspaces/{ws}/activate")
+    assert os.environ["HTTPS_PROXY"] == "http://10.1.1.1:8080"

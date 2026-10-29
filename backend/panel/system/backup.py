@@ -137,7 +137,5 @@ def restore_backup(root: Path, zip_path: Path, name: str) -> Workspace:
 
 def _discard(root: Path, ws_id: str) -> None:
     """Roll back a half-restored workspace (index entry and directory)."""
-    data = workspaces._load(root)
-    data["workspaces"] = [w for w in data["workspaces"] if w["id"] != ws_id]
-    workspaces._save(root, data)
+    workspaces.remove_from_index(root, ws_id)
     shutil.rmtree(workspace_dir(root, ws_id), ignore_errors=True)

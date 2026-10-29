@@ -27,7 +27,9 @@ def create(body: CreateBody, request: Request):
     name = body.name.strip()
     if not name:
         raise ApiError(422, "工作空间名称不能为空", field="name")
-    return asdict(workspaces.create_workspace(request.app.state.ctx.data_root, name))
+    ctx = request.app.state.ctx
+    with ctx.lock:
+        return asdict(workspaces.create_workspace(ctx.data_root, name))
 
 
 @router.post("/api/workspaces/{ws_id}/activate")

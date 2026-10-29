@@ -35,3 +35,28 @@ def test_parse_args():
 def test_smoke_mode_exits_zero(capsys):
     assert launcher.main(["--smoke"]) == 0
     assert "SMOKE OK" in capsys.readouterr().out
+
+
+def test_missing_std_streams_go_to_log_file(tmp_path, monkeypatch):
+    import logging
+    import sys
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        launcher._ensure_std_streams()
+        assert sys.stdout is not None and sys.stderr is not None
+        sys.stderr.write("boom sk-ABCDEFGHIJKLMNOP1234\n")
+        for h in root.handlers:
+            h.flush()
+        log = tmp_path / "ResearchPanel" / "logs" / "app.log"
+        text = log.read_text(encoding="utf-8")
+        assert "boom" in text and "sk-ABCDEFGHIJKLMNOP1234" not in text
+    finally:
+        for h in list(root.handlers):
+            if h not in before:
+                root.removeHandler(h)
+                h.close()

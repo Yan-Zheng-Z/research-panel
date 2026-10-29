@@ -1,4 +1,4 @@
-; Per-user installer: no UAC, no HKLM, nothing written outside the user profile.
+﻿; Per-user installer: no UAC, no HKLM, nothing written outside the user profile.
 #define AppVersion "0.1.0"
 
 [Setup]
@@ -18,8 +18,10 @@ WizardStyle=modern
 UninstallDisplayName=投研面板
 UninstallDisplayIcon={app}\ResearchPanel.exe
 
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
 [Languages]
 Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: unchecked

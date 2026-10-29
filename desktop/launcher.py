@@ -138,6 +138,7 @@ def smoke() -> int:
         ) as tmp:
             os.environ["RESEARCH_PANEL_APPDATA"] = str(Path(tmp) / "roaming")
             os.environ["LOCALAPPDATA"] = str(Path(tmp) / "local")
+            _ensure_std_streams()
             root = load_data_root()
             ws = workspaces.get_current(root)
             token = secrets.token_urlsafe(32)
@@ -172,20 +173,62 @@ def smoke() -> int:
                 os.environ[k] = v
 
 
-def _ensure_std_streams() -> None:
-    """A windowed (console=False) exe has no stdout/stderr; uvicorn's logging needs them."""
-    import os
+class _LogStream:
+    """File-like object that forwards writes to a logger (line buffered)."""
 
-    for name in ("stdout", "stderr"):
-        if getattr(sys, name) is None:
-            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+    def __init__(self, logger: logging.Logger, level: int):
+        self._logger, self._level, self._buf = logger, level, ""
+
+    def write(self, text: str) -> int:
+        self._buf += text
+        *lines, self._buf = self._buf.split("\n")
+        for line in lines:
+            if line.strip():
+                self._logger.log(self._level, "%s", line)
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def isatty(self) -> bool:
+        return False
+
+
+def _ensure_std_streams() -> None:
+    """A windowed (console=False) exe has no stdout/stderr; uvicorn's logging needs
+    them. Send them to %LOCALAPPDATA%/ResearchPanel/logs/app.log (rotating, redacted)."""
+    import os
+    from logging.handlers import RotatingFileHandler
+
+    from panel import logsafe
+
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    log_dir = Path(local) / "ResearchPanel" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(
+        log_dir / "app.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+    )
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    root = logging.getLogger()
+    root.addHandler(handler)
+    if root.level in (logging.NOTSET, logging.WARNING):
+        root.setLevel(logging.INFO)
+    logsafe.install(root)
+    if sys.stdout is None:
+        sys.stdout = _LogStream(logging.getLogger("stdout"), logging.INFO)
+    if sys.stderr is None:
+        sys.stderr = _LogStream(logging.getLogger("stderr"), logging.ERROR)
 
 
 def main(argv=None) -> int:
-    _ensure_std_streams()
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.smoke:
         return smoke()
+    _ensure_std_streams()
 
     from desktop import single_instance, webview2
 

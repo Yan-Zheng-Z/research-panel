@@ -60,3 +60,48 @@ def test_missing_std_streams_go_to_log_file(tmp_path, monkeypatch):
             if h not in before:
                 root.removeHandler(h)
                 h.close()
+
+
+def test_api_bind_not_exposed_to_js():
+    public = [n for n in dir(launcher._Api) if not n.startswith("_")]
+    assert sorted(public) == ["pick_open_path", "pick_save_path"]
+
+
+def test_backend_start_failure_shows_message_and_releases_guard(tmp_path, monkeypatch, caplog):
+    from desktop import single_instance, webview2
+
+    released, boxes = [], []
+
+    class Guard:
+        def release(self):
+            released.append(True)
+
+    monkeypatch.setattr(single_instance, "acquire", lambda *a, **k: Guard())
+    monkeypatch.setattr(webview2, "installed", lambda: True)
+    monkeypatch.setattr(launcher, "load_data_root", lambda: tmp_path / "ws")
+
+    def boom(*a, **k):
+        raise OSError("port in use")
+
+    monkeypatch.setattr(launcher, "start_backend", boom)
+    monkeypatch.setattr(launcher, "_message_box", boxes.append)
+    assert launcher.main([]) == 1
+    assert released == [True]
+    assert len(boxes) == 1 and "投研面板启动失败：OSError" in boxes[0]
+    assert r"%LOCALAPPDATA%\ResearchPanel\logs\app.log" in boxes[0]
+    assert any(r.exc_info for r in caplog.records if r.name == "panel.launcher")
+
+
+def test_smoke_fails_when_akshare_cannot_import(monkeypatch, capsys):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *a, **k):
+        if name == "akshare" or name.startswith("akshare."):
+            raise ImportError("no py_mini_racer")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    assert launcher.main(["--smoke"]) == 1
+    assert "SMOKE FAIL: akshare import" in capsys.readouterr().out

@@ -3,18 +3,24 @@
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+)
 
 ROOT = Path(SPECPATH).parent
 
 datas = collect_data_files("akshare")
+# AKShare imports py_mini_racer (V8): it needs its snapshot/ICU data and mini_racer.dll
+datas += collect_data_files("py_mini_racer")
 datas += [(str(ROOT / "backend" / "panel" / "migrations"), "panel/migrations")]
 datas += [(str(ROOT / "frontend" / "dist"), "web")]
 
 # When the venv is based on an Anaconda Python, stdlib extension modules
 # (_ctypes, _sqlite3, _bz2, _lzma, pyexpat) depend on DLLs in <base>/Library/bin
 # which PyInstaller cannot resolve; bundle them explicitly.
-binaries = []
+binaries = collect_dynamic_libs("py_mini_racer")
 _conda_bin = Path(sys.base_prefix) / "Library" / "bin"
 if _conda_bin.is_dir():
     for _name in ("ffi.dll", "sqlite3.dll", "libbz2.dll", "liblzma.dll", "libexpat.dll"):

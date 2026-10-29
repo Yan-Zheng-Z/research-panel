@@ -29,6 +29,9 @@ WEBVIEW2_MSG = (
     "缺少 Microsoft Edge WebView2 运行时，请从 "
     "https://go.microsoft.com/fwlink/p/?LinkId=2124703 下载安装后重新打开。"
 )
+STARTUP_FAIL_MSG = (
+    r"投研面板启动失败：{kind}，详情见日志 %LOCALAPPDATA%\ResearchPanel\logs\app.log"
+)
 DEV_BACKEND_PORT = 8765
 DEV_FRONTEND_URL = "http://localhost:5173"
 
@@ -102,7 +105,7 @@ class _Api:
         self._wv = webview_mod
         self._window = None
 
-    def bind(self, window) -> None:
+    def _bind(self, window) -> None:
         self._window = window
 
     def _pick(self, mode, **kw):
@@ -123,6 +126,10 @@ class _Api:
         return self._pick(self._wv.FileDialog.OPEN)
 
 
+def _message_box(text: str) -> None:
+    ctypes.windll.user32.MessageBoxW(0, text, TITLE, 0x10)
+
+
 def smoke() -> int:
     """Start only the backend on a throw-away data root and probe /api/health."""
     import os
@@ -139,6 +146,11 @@ def smoke() -> int:
             os.environ["RESEARCH_PANEL_APPDATA"] = str(Path(tmp) / "roaming")
             os.environ["LOCALAPPDATA"] = str(Path(tmp) / "local")
             _ensure_std_streams()
+            try:
+                import akshare  # noqa: F401  (packaged build must bundle it fully)
+            except Exception as e:  # noqa: BLE001
+                print(f"SMOKE FAIL: akshare import ({e!r})")
+                return 1
             root = load_data_root()
             ws = workspaces.get_current(root)
             token = secrets.token_urlsafe(32)
@@ -252,19 +264,25 @@ def main(argv=None) -> int:
         return 0
 
     if not webview2.installed():
-        ctypes.windll.user32.MessageBoxW(0, WEBVIEW2_MSG, TITLE, 0x10)
+        _message_box(WEBVIEW2_MSG)
         guard.release()
         return 0
 
     import pystray
     import webview
 
-    root = load_data_root()
-    ws = workspaces.get_current(root)
-    token = secrets.token_urlsafe(32)
-    ctx = AppContext(data_root=root, workspace_id=ws.id, token=token)
-    port = DEV_BACKEND_PORT if args.dev else _free_port()
-    backend = start_backend(ctx, port, static_dir=None if args.dev else web_dir())
+    try:
+        root = load_data_root()
+        ws = workspaces.get_current(root)
+        token = secrets.token_urlsafe(32)
+        ctx = AppContext(data_root=root, workspace_id=ws.id, token=token)
+        port = DEV_BACKEND_PORT if args.dev else _free_port()
+        backend = start_backend(ctx, port, static_dir=None if args.dev else web_dir())
+    except Exception as e:  # noqa: BLE001
+        log.exception("backend start failed")
+        _message_box(STARTUP_FAIL_MSG.format(kind=type(e).__name__))
+        guard.release()
+        return 1
 
     base = DEV_FRONTEND_URL if args.dev else f"http://127.0.0.1:{backend.port}"
     url = f"{base}/?token={token}"
@@ -274,7 +292,7 @@ def main(argv=None) -> int:
     window = webview.create_window(
         TITLE, url, width=1280, height=820, hidden=args.minimized, js_api=api
     )
-    api.bind(window)
+    api._bind(window)
     state["window"] = window
 
     def minimize_to_tray_enabled() -> bool:

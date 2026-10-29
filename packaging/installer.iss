@@ -33,6 +33,10 @@ Source: "..\dist\ResearchPanel\*"; DestDir: "{app}"; Flags: recursesubdirs creat
 Name: "{autoprograms}\投研面板"; Filename: "{app}\ResearchPanel.exe"
 Name: "{autodesktop}\投研面板"; Filename: "{app}\ResearchPanel.exe"; Tasks: desktopicon
 
+[Registry]
+; Uninstall removes the per-user autostart value if the user enabled it in settings.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "ResearchPanel"; Flags: uninsdeletevalue dontcreatekey
+
 [Run]
 Filename: "{app}\ResearchPanel.exe"; Description: "启动投研面板"; Flags: nowait postinstall skipifsilent
 

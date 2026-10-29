@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Input, Modal, Select, Space, Tag } from 'antd'
+import { Alert, Button, Input, Modal, Select, Space, Spin, Tag } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
 import { KIND_LABEL, type Instrument, type Kind, type SearchHit, type SearchResult } from '../api/types'
@@ -30,6 +30,9 @@ export function AddInstrumentDialog({ open, onClose }: Props) {
     enabled: open && dq !== '',
   })
   const result = dq !== '' ? search.data : undefined
+  const loading = dq !== '' && search.isFetching
+  const searchError = dq !== '' && search.isError ? (search.error instanceof Error ? search.error.message : '搜索失败') : null
+  const manual = result?.source_status === 'unavailable' || !!searchError
 
   const close = () => {
     setQ('')
@@ -76,6 +79,13 @@ export function AddInstrumentDialog({ open, onClose }: Props) {
               setError(null)
             }}
           />
+          {loading && (
+            <Space>
+              <Spin size="small" />
+              <span>正在加载证券代码表，首次可能需要几十秒…</span>
+            </Space>
+          )}
+          {searchError && <Alert type="error" showIcon title={searchError} />}
           {result && result.source_status !== 'ok' && result.message && (
             <Alert type="warning" showIcon title={result.message} />
           )}
@@ -97,7 +107,7 @@ export function AddInstrumentDialog({ open, onClose }: Props) {
               {h.code} {h.name}
             </div>
           ))}
-          {result?.source_status === 'unavailable' && (
+          {manual && (
             <div>
               <strong>手动录入</strong>
               <Space style={{ marginTop: 8 }} wrap>

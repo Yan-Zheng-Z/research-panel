@@ -19,7 +19,7 @@ export type SearchHit = { kind: Kind; code: string; name: string; exchange: stri
 export type SearchResult = {
   items: SearchHit[]
   source_status: 'ok' | 'stale' | 'unavailable'
-  message: string
+  message: string | null
 }
 
 export type Account = { id: number; name: string }

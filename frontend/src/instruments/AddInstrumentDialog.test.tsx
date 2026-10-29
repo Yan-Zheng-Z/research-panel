@@ -5,13 +5,17 @@ import { ConfigProvider } from 'antd'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { AddInstrumentDialog } from './AddInstrumentDialog'
 
-const mocks = vi.hoisted(() => ({ search: { items: [], source_status: 'ok', message: '' } as unknown, calls: [] as string[] }))
+const mocks = vi.hoisted(() => ({ search: { items: [], source_status: 'ok', message: '' } as unknown, calls: [] as string[], mode: 'ok' as 'ok' | 'pending' | 'error' }))
 
 vi.mock('../api/client', () => ({
   ApiError: class extends Error {},
   api: vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
     mocks.calls.push(`${init?.method ?? 'GET'} ${path} ${init?.body ?? ''}`.trim())
-    if (path.startsWith('/api/instruments/search')) return mocks.search
+    if (path.startsWith('/api/instruments/search')) {
+      if (mocks.mode === 'pending') return new Promise(() => {})
+      if (mocks.mode === 'error') throw new Error('服务器内部错误')
+      return mocks.search
+    }
     if (path === '/api/accounts') return []
     return { id: 7, kind: 'stock', code: '600519', name: '贵州茅台', exchange: 'SH' }
   }),
@@ -30,6 +34,7 @@ function renderDialog() {
 
 beforeEach(() => {
   mocks.calls = []
+  mocks.mode = 'ok'
 })
 
 test('colliding code shows both types for user to choose', async () => {
@@ -67,4 +72,20 @@ test('manual entry then add to watchlist posts kind, code and name', async () =>
   await vi.waitFor(() =>
     expect(mocks.calls).toContain('POST /api/watchlist {"kind":"stock","code":"600519","name":"贵州茅台"}'),
   )
+})
+
+test('first-run search shows a loading hint while fetching', async () => {
+  mocks.mode = 'pending'
+  renderDialog()
+  await userEvent.type(screen.getByRole('textbox'), '600519')
+  expect(await screen.findByText('正在加载证券代码表，首次可能需要几十秒…')).toBeVisible()
+})
+
+test('search request failure shows error and manual entry', async () => {
+  mocks.mode = 'error'
+  renderDialog()
+  await userEvent.type(screen.getByRole('textbox'), '600519')
+  expect(await screen.findByText('服务器内部错误')).toBeVisible()
+  expect(screen.getByText('手动录入')).toBeVisible()
+  expect(screen.getByLabelText('代码')).toBeVisible()
 })

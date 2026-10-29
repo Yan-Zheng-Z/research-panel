@@ -1,5 +1,8 @@
 import { useCallback, useRef, useState } from 'react'
 import { Layout as AntLayout, theme } from 'antd'
+import { useQuery } from '@tanstack/react-query'
+import { api } from '../api/client'
+import type { WorkspaceList } from '../api/types'
 import { IconRail } from './IconRail'
 import { AiSidebar } from './AiSidebar'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
@@ -38,6 +41,9 @@ export function Shell() {
   const { selected } = useSelection()
   const [module, setModule] = useState<ModuleId>('archive')
   const [layout, setLayout] = useState<Layout>(loadLayout)
+  // 与 WorkspaceSwitcher 共用缓存；切换工作空间时让设置页重新挂载，丢弃未保存的修改
+  const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: () => api<WorkspaceList>('/api/workspaces') })
+  const currentWs = workspaces.data?.current ?? ''
 
   const update = useCallback((patch: Partial<Layout>) => {
     setLayout((prev) => {
@@ -69,7 +75,7 @@ export function Shell() {
           </>
         )}
         <main style={{ flex: 1, minWidth: 0, background: token.colorBgContainer }}>
-          {module === 'settings' ? <SettingsPage /> : module === 'archive' && selected ? <PositionPanel /> : <Placeholder phase={active.phase} />}
+          {module === 'settings' ? <SettingsPage key={currentWs} /> : module === 'archive' && selected ? <PositionPanel /> : <Placeholder phase={active.phase} />}
         </main>
         {!layout.sidebarCollapsed && <Splitter onDrag={(dx) => update({ sidebarWidth: clamp(layout.sidebarWidth - dx, 240, 560) })} />}
         <div style={{ width: layout.sidebarCollapsed ? 32 : layout.sidebarWidth, flex: 'none', borderLeft: border, background: token.colorBgContainer }}>

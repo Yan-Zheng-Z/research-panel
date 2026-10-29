@@ -9,3 +9,58 @@ export type Instrument = {
 export type Workspace = { id: string; name: string; created_at: string }
 
 export type WorkspaceList = { workspaces: Workspace[]; current: string }
+
+export type Kind = Instrument['kind']
+
+export const KIND_LABEL: Record<Kind, string> = { stock: '股票', etf: 'ETF', fund: '基金' }
+
+export type SearchHit = { kind: Kind; code: string; name: string; exchange: string | null }
+
+export type SearchResult = {
+  items: SearchHit[]
+  source_status: 'ok' | 'stale' | 'unavailable'
+  message: string
+}
+
+export type Account = { id: number; name: string }
+
+export type PositionRow = {
+  instrument: Instrument
+  account: Account
+  quantity: string
+  diluted_total: string | null
+  diluted_unit: string | null
+  avg_total: string | null
+  avg_unit: string | null
+  realized_pnl: string
+  first_date: string | null
+  closed: boolean
+}
+
+export type WatchItem = Instrument & { note: string; added_at: string }
+
+export type TxType = 'INITIAL' | 'BUY' | 'SELL' | 'DIVIDEND_CASH' | 'DIVIDEND_REINVEST' | 'SPLIT'
+
+export type Transaction = {
+  id: number
+  instrument_id: number
+  account_id: number
+  type: TxType
+  trade_date: string | null
+  quantity: string | null
+  price: string | null
+  amount: string | null
+  fee: string | null
+  ratio: string | null
+  is_dca: boolean
+  note: string
+}
+
+export const TX_LABEL: Record<TxType, string> = {
+  INITIAL: '初始持仓',
+  BUY: '买入',
+  SELL: '卖出',
+  DIVIDEND_CASH: '现金分红',
+  DIVIDEND_REINVEST: '红利再投资',
+  SPLIT: '送转/拆分',
+}

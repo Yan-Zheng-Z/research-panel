@@ -24,3 +24,7 @@ class ResizeObserverStub {
   disconnect() {}
 }
 vi.stubGlobal('ResizeObserver', ResizeObserverStub)
+
+// jsdom 未实现带伪元素参数的 getComputedStyle（antd 会这样调用），忽略伪元素参数以避免噪音
+const realGetComputedStyle = window.getComputedStyle.bind(window)
+window.getComputedStyle = ((el: Element) => realGetComputedStyle(el)) as typeof window.getComputedStyle

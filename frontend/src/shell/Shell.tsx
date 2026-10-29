@@ -5,6 +5,9 @@ import { AiSidebar } from './AiSidebar'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
 import { Placeholder } from './Placeholder'
 import { MODULES, WITH_INSTRUMENT_PANE, type ModuleId } from './modules'
+import { InstrumentList } from '../instruments/InstrumentList'
+import { PositionPanel } from '../ledger/PositionPanel'
+import { useSelection } from '../state/selection'
 import { loadLayout, saveLayout, type Layout } from './layout'
 
 function Splitter({ onDrag }: { onDrag: (dx: number) => void }) {
@@ -31,6 +34,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 
 export function Shell() {
   const { token } = theme.useToken()
+  const { selected } = useSelection()
   const [module, setModule] = useState<ModuleId>('archive')
   const [layout, setLayout] = useState<Layout>(loadLayout)
 
@@ -58,13 +62,13 @@ export function Shell() {
         {WITH_INSTRUMENT_PANE.includes(module) && (
           <>
             <div data-testid="instrument-pane" style={{ width: layout.listWidth, flex: 'none', padding: 12, boxSizing: 'border-box', background: token.colorBgContainer }}>
-              <h3 style={{ margin: 0 }}>我的标的</h3>
+              <InstrumentList />
             </div>
             <Splitter onDrag={(dx) => update({ listWidth: clamp(layout.listWidth + dx, 180, 480) })} />
           </>
         )}
         <main style={{ flex: 1, minWidth: 0, background: token.colorBgContainer }}>
-          <Placeholder phase={active.phase} />
+          {module === 'archive' && selected ? <PositionPanel /> : <Placeholder phase={active.phase} />}
         </main>
         {!layout.sidebarCollapsed && <Splitter onDrag={(dx) => update({ sidebarWidth: clamp(layout.sidebarWidth - dx, 240, 560) })} />}
         <div style={{ width: layout.sidebarCollapsed ? 32 : layout.sidebarWidth, flex: 'none', borderLeft: border, background: token.colorBgContainer }}>

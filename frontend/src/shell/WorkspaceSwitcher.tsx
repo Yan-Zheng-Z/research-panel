@@ -11,8 +11,8 @@ export function WorkspaceSwitcher() {
   const qc = useQueryClient()
   const { select } = useSelection()
   const reset = () => {
-    // 工作空间完全隔离：丢弃其他缓存与已选标的，仅刷新空间列表
-    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'workspaces' })
+    // 工作空间完全隔离：重置其他查询（已挂载的会重新拉取）并清空已选标的
+    void qc.resetQueries({ predicate: (q) => q.queryKey[0] !== 'workspaces' })
     select(null)
     void qc.invalidateQueries({ queryKey: ['workspaces'] })
   }

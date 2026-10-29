@@ -1,0 +1,62 @@
+# -*- mode: python ; coding: utf-8 -*-
+# Run from the repo root: pyinstaller packaging/research_panel.spec
+import sys
+from pathlib import Path
+
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+ROOT = Path(SPECPATH).parent
+
+datas = collect_data_files("akshare")
+datas += [(str(ROOT / "backend" / "panel" / "migrations"), "panel/migrations")]
+datas += [(str(ROOT / "frontend" / "dist"), "web")]
+
+# When the venv is based on an Anaconda Python, stdlib extension modules
+# (_ctypes, _sqlite3, _bz2, _lzma, pyexpat) depend on DLLs in <base>/Library/bin
+# which PyInstaller cannot resolve; bundle them explicitly.
+binaries = []
+_conda_bin = Path(sys.base_prefix) / "Library" / "bin"
+if _conda_bin.is_dir():
+    for _name in ("ffi.dll", "sqlite3.dll", "libbz2.dll", "liblzma.dll", "libexpat.dll"):
+        if (_conda_bin / _name).is_file():
+            binaries.append((str(_conda_bin / _name), "."))
+
+hiddenimports = collect_submodules("uvicorn")
+hiddenimports += [
+    "webview.platforms.winforms",
+    "webview.platforms.edgechromium",
+    "pystray._win32",
+    "keyring.backends.Windows",
+]
+
+a = Analysis(
+    [str(ROOT / "desktop" / "launcher.py")],
+    pathex=[str(ROOT), str(ROOT / "backend")],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="ResearchPanel",
+    debug=False,
+    strip=False,
+    upx=False,
+    console=False,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="ResearchPanel",
+)

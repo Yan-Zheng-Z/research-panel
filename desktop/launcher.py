@@ -47,6 +47,7 @@ def parse_args(argv) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="ResearchPanel")
     p.add_argument("--minimized", action="store_true")
     p.add_argument("--dev", action="store_true")
+    p.add_argument("--smoke", action="store_true")
     args, _unknown = p.parse_known_args(argv)
     return args
 
@@ -122,8 +123,69 @@ class _Api:
         return self._pick(self._wv.FileDialog.OPEN)
 
 
+def smoke() -> int:
+    """Start only the backend on a throw-away data root and probe /api/health."""
+    import os
+    import tempfile
+
+    import httpx
+
+    keys = ("RESEARCH_PANEL_APPDATA", "LOCALAPPDATA")
+    saved = {k: os.environ.get(k) for k in keys}
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix="rp-smoke-", ignore_cleanup_errors=True
+        ) as tmp:
+            os.environ["RESEARCH_PANEL_APPDATA"] = str(Path(tmp) / "roaming")
+            os.environ["LOCALAPPDATA"] = str(Path(tmp) / "local")
+            root = load_data_root()
+            ws = workspaces.get_current(root)
+            token = secrets.token_urlsafe(32)
+            ctx = AppContext(data_root=root, workspace_id=ws.id, token=token)
+            backend = start_backend(ctx, 0, static_dir=web_dir())
+            try:
+                r = httpx.get(
+                    f"http://127.0.0.1:{backend.port}/api/health",
+                    headers={"X-Panel-Token": token},
+                    timeout=10,
+                )
+                if r.status_code != 200:
+                    print(f"SMOKE FAIL: /api/health returned {r.status_code}")
+                    return 1
+                print("SMOKE OK")
+                return 0
+            finally:
+                backend.stop()
+                try:
+                    if ctx.conn is not None:
+                        ctx.conn.close()
+                except Exception:
+                    pass
+    except Exception as e:  # noqa: BLE001
+        print(f"SMOKE FAIL: {e!r}")
+        return 1
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def _ensure_std_streams() -> None:
+    """A windowed (console=False) exe has no stdout/stderr; uvicorn's logging needs them."""
+    import os
+
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+
+
 def main(argv=None) -> int:
+    _ensure_std_streams()
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.smoke:
+        return smoke()
 
     from desktop import single_instance, webview2
 

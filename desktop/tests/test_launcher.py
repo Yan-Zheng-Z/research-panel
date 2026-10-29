@@ -30,3 +30,8 @@ def test_parse_args():
     a = launcher.parse_args(["--minimized", "--dev"])
     assert a.minimized and a.dev
     assert not launcher.parse_args([]).minimized
+
+
+def test_smoke_mode_exits_zero(capsys):
+    assert launcher.main(["--smoke"]) == 0
+    assert "SMOKE OK" in capsys.readouterr().out

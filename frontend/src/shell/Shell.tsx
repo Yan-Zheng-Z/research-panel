@@ -1,0 +1,76 @@
+import { useCallback, useRef, useState } from 'react'
+import { Layout as AntLayout, theme } from 'antd'
+import { IconRail } from './IconRail'
+import { AiSidebar } from './AiSidebar'
+import { WorkspaceSwitcher } from './WorkspaceSwitcher'
+import { Placeholder } from './Placeholder'
+import { MODULES, WITH_INSTRUMENT_PANE, type ModuleId } from './modules'
+import { loadLayout, saveLayout, type Layout } from './layout'
+
+function Splitter({ onDrag }: { onDrag: (dx: number) => void }) {
+  const last = useRef(0)
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      onPointerDown={(e) => {
+        last.current = e.clientX
+        e.currentTarget.setPointerCapture(e.pointerId)
+      }}
+      onPointerMove={(e) => {
+        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+        onDrag(e.clientX - last.current)
+        last.current = e.clientX
+      }}
+      style={{ width: 4, cursor: 'col-resize', flex: 'none' }}
+    />
+  )
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+export function Shell() {
+  const { token } = theme.useToken()
+  const [module, setModule] = useState<ModuleId>('archive')
+  const [layout, setLayout] = useState<Layout>(loadLayout)
+
+  const update = useCallback((patch: Partial<Layout>) => {
+    setLayout((prev) => {
+      const next = { ...prev, ...patch }
+      saveLayout(next)
+      return next
+    })
+  }, [])
+
+  const active = MODULES.find((m) => m.id === module)!
+  const border = `1px solid ${token.colorBorderSecondary}`
+
+  return (
+    <AntLayout style={{ height: '100vh', background: token.colorBgLayout }}>
+      <header style={{ height: 48, display: 'flex', alignItems: 'center', gap: 12, padding: '0 12px', borderBottom: border, background: token.colorBgContainer }}>
+        <strong>投研面板</strong>
+        <WorkspaceSwitcher />
+      </header>
+      <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+        <div style={{ borderRight: border, background: token.colorBgContainer }}>
+          <IconRail active={module} onChange={setModule} />
+        </div>
+        {WITH_INSTRUMENT_PANE.includes(module) && (
+          <>
+            <div data-testid="instrument-pane" style={{ width: layout.listWidth, flex: 'none', padding: 12, boxSizing: 'border-box', background: token.colorBgContainer }}>
+              <h3 style={{ margin: 0 }}>我的标的</h3>
+            </div>
+            <Splitter onDrag={(dx) => update({ listWidth: clamp(layout.listWidth + dx, 180, 480) })} />
+          </>
+        )}
+        <main style={{ flex: 1, minWidth: 0, background: token.colorBgContainer }}>
+          <Placeholder phase={active.phase} />
+        </main>
+        {!layout.sidebarCollapsed && <Splitter onDrag={(dx) => update({ sidebarWidth: clamp(layout.sidebarWidth - dx, 240, 560) })} />}
+        <div style={{ width: layout.sidebarCollapsed ? 32 : layout.sidebarWidth, flex: 'none', borderLeft: border, background: token.colorBgContainer }}>
+          <AiSidebar collapsed={layout.sidebarCollapsed} onToggle={() => update({ sidebarCollapsed: !layout.sidebarCollapsed })} />
+        </div>
+      </div>
+    </AntLayout>
+  )
+}

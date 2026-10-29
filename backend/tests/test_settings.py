@@ -135,3 +135,20 @@ def test_activate_applies_workspace_proxy(client, fake_keyring, clean_proxy_env)
     assert os.environ.get("HTTPS_PROXY") != "http://10.1.1.1:8080"
     client.post(f"/api/workspaces/{ws}/activate")
     assert os.environ["HTTPS_PROXY"] == "http://10.1.1.1:8080"
+
+
+def test_keyring_failure_is_api_error(client, fake_keyring, monkeypatch):
+    from keyring.errors import NoKeyringError, PasswordSetError
+
+    def raise_set(*a):
+        raise PasswordSetError("x")
+
+    def raise_get(*a):
+        raise NoKeyringError("x")
+
+    monkeypatch.setattr(fake_keyring, "set_password", raise_set)
+    r = client.put("/api/settings/api-key", json={"key": "sk-secret000000000000"})
+    assert r.status_code == 500 and r.json() == {"message": "无法访问 Windows 凭据管理器"}
+    monkeypatch.setattr(fake_keyring, "get_password", raise_get)
+    r = client.get("/api/settings")
+    assert r.status_code == 500 and r.json() == {"message": "无法访问 Windows 凭据管理器"}

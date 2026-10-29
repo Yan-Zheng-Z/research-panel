@@ -55,8 +55,31 @@ def fake_keyring():
     keyring.set_keyring(old)
 
 
+_PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY")
+
+
+@pytest.fixture(autouse=True)
+def _restore_proxy_env():
+    import os
+
+    from panel import net
+
+    saved = {k: os.environ.get(k) for k in _PROXY_VARS}
+    saved_ours = dict(net._ours)
+    yield
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    net._ours.clear()
+    net._ours.update(saved_ours)
+
+
 @pytest.fixture
-def clean_proxy_env(monkeypatch):
-    for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY"):
-        monkeypatch.delenv(k, raising=False)
+def clean_proxy_env():
+    import os
+
+    for k in _PROXY_VARS:
+        os.environ.pop(k, None)
     yield

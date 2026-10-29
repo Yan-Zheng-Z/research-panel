@@ -38,3 +38,14 @@ def test_httpx_client():
     c.close()
     c = net.httpx_client({**DEFAULTS, "network.proxy_mode": "manual", "network.proxy_url": "http://10.0.0.1:8080"})
     c.close()
+
+
+def test_system_after_manual_drops_manual_value(monkeypatch, clean_proxy_env):
+    net.apply({**DEFAULTS, "network.proxy_mode": "manual", "network.proxy_url": "http://10.0.0.1:8080"})
+    monkeypatch.setattr(net.urllib.request, "getproxies", lambda: {})
+    net.apply({**DEFAULTS, "network.proxy_mode": "system"})
+    assert "HTTPS_PROXY" not in os.environ and "HTTP_PROXY" not in os.environ
+
+
+def test_env_restored_between_tests_marker():
+    assert os.environ.get("HTTPS_PROXY") != "http://10.0.0.1:8080"

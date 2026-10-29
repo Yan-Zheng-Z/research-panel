@@ -1,9 +1,14 @@
 import keyring
-from keyring.errors import PasswordDeleteError
+from keyring.errors import KeyringError, PasswordDeleteError
 
 from panel import logsafe
+from panel.errors import ApiError
 
 SERVICE = "ResearchPanel"
+
+
+def _fail() -> ApiError:
+    return ApiError(500, "无法访问 Windows 凭据管理器")
 
 
 def _username(workspace_id: str) -> str:
@@ -11,7 +16,10 @@ def _username(workspace_id: str) -> str:
 
 
 def get_api_key(workspace_id: str) -> str | None:
-    key = keyring.get_password(SERVICE, _username(workspace_id))
+    try:
+        key = keyring.get_password(SERVICE, _username(workspace_id))
+    except KeyringError:
+        raise _fail() from None
     logsafe.register_key(key)
     return key
 
@@ -22,6 +30,11 @@ def set_api_key(workspace_id: str, key: str | None) -> None:
             keyring.delete_password(SERVICE, _username(workspace_id))
         except PasswordDeleteError:
             pass
+        except KeyringError:
+            raise _fail() from None
         return
     logsafe.register_key(key)
-    keyring.set_password(SERVICE, _username(workspace_id), key)
+    try:
+        keyring.set_password(SERVICE, _username(workspace_id), key)
+    except KeyringError:
+        raise _fail() from None

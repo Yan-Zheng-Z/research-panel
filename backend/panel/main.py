@@ -30,6 +30,13 @@ def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
     async def _api_error(request: Request, exc: ApiError):
         return JSONResponse(exc.body(), status_code=exc.status)
 
+    @app.exception_handler(Exception)
+    async def _unhandled(request: Request, exc: Exception):
+        logging.getLogger("panel").error(
+            "unhandled error on %s", request.url.path, exc_info=exc
+        )
+        return JSONResponse({"message": "内部错误"}, status_code=500)
+
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(request: Request, exc: StarletteHTTPException):
         return JSONResponse(

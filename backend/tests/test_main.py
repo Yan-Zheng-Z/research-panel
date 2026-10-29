@@ -86,3 +86,19 @@ def test_wrong_method_returns_message_body(client):
     assert "message" in r.json()
     assert "detail" not in r.json()
     assert "allow" in r.headers
+
+
+def test_unhandled_exception_returns_json_500(ctx):
+    from fastapi.testclient import TestClient
+
+    from panel.main import create_app
+
+    app = create_app(ctx)
+
+    @app.get("/api/boom")
+    def boom():
+        raise RuntimeError("sk-abcdefghijklmnop1234")
+
+    with TestClient(app, headers={"X-Panel-Token": "t"}, raise_server_exceptions=False) as c:
+        r = c.get("/api/boom")
+    assert r.status_code == 500 and r.json() == {"message": "内部错误"}

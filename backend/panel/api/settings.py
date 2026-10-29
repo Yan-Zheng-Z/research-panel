@@ -1,4 +1,5 @@
 import logging
+import sys
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
@@ -7,6 +8,7 @@ from panel import net, settings_store
 from panel import secrets as panel_secrets
 from panel.errors import ApiError
 from panel.llm import probe
+from panel.system import autostart
 
 router = APIRouter()
 log = logging.getLogger("panel.settings")
@@ -20,6 +22,17 @@ def _view(ctx) -> dict:
     out = settings_store.get_all(ctx.conn)
     out["has_api_key"] = panel_secrets.get_api_key(ctx.workspace_id) is not None
     return out
+
+
+def _apply_autostart(enabled: bool) -> None:
+    if not getattr(sys, "frozen", False):
+        log.info("dev mode: skip autostart registry update (enabled=%s)", enabled)
+        return
+    try:
+        autostart.set_enabled(enabled, sys.executable)
+    except OSError:
+        log.warning("autostart registry update failed", exc_info=True)
+        raise ApiError(500, "无法更新开机自启设置", field="startup.autostart")
 
 
 @router.get("/api/settings")
@@ -38,6 +51,8 @@ def patch(body: dict, request: Request):
         except settings_store.SettingsError as e:
             raise ApiError(422, e.message, field=e.field)
         net.apply(merged)
+        if "startup.autostart" in body:
+            _apply_autostart(bool(merged["startup.autostart"]))
         return _view(ctx)
 
 

@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from panel import logsafe, net, settings_store, workspaces
+from panel.api import instruments as instruments_api
 from panel.api import settings as settings_api
 from panel.api import workspaces as workspaces_api
 from panel.context import AppContext
@@ -25,6 +26,7 @@ def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
         net.apply(settings_store.get_all(ctx.conn))
     app.include_router(workspaces_api.router)
     app.include_router(settings_api.router)
+    app.include_router(instruments_api.router)
 
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError):

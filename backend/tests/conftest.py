@@ -83,3 +83,40 @@ def clean_proxy_env():
     for k in _PROXY_VARS:
         os.environ.pop(k, None)
     yield
+
+
+@pytest.fixture
+def conn(ctx):
+    ctx.ensure_connection()
+    return ctx.conn
+
+
+@pytest.fixture
+def fixture_frames():
+    from pathlib import Path
+
+    import pandas as pd
+
+    d = Path(__file__).parent / "fixtures"
+    return (
+        pd.read_csv(d / "stock_list.csv", dtype=str),
+        pd.read_csv(d / "fund_list.csv", dtype=str),
+    )
+
+
+@pytest.fixture
+def conn_with_fixture_universe(conn, fixture_frames, monkeypatch):
+    from panel.data import akshare_universe
+    from panel.instruments import repo
+
+    # never hit the network: an online refresh just re-serves the fixture lists
+    monkeypatch.setattr(akshare_universe, "fetch_stocks", lambda: fixture_frames[0])
+    monkeypatch.setattr(akshare_universe, "fetch_funds", lambda: fixture_frames[1])
+
+    repo.replace_universe(conn, repo.build_rows(*fixture_frames))
+    # make the cache look old so a refresh is attempted
+    conn.execute(
+        "UPDATE source_status SET last_success_at='2020-01-01T00:00:00' WHERE source='universe'"
+    )
+    conn.commit()
+    return conn

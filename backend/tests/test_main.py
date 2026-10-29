@@ -71,3 +71,18 @@ def test_static_dir_mounted(ctx, tmp_path):
     c = TestClient(create_app(ctx, static_dir=static))
     assert c.get("/").text == "hi"
     assert c.get("/api/health").status_code == 401
+
+
+def test_unknown_api_path_returns_message_body(client):
+    r = client.get("/api/nope")
+    assert r.status_code == 404
+    assert "message" in r.json()
+    assert "detail" not in r.json()
+
+
+def test_wrong_method_returns_message_body(client):
+    r = client.post("/api/health")
+    assert r.status_code == 405
+    assert "message" in r.json()
+    assert "detail" not in r.json()
+    assert "allow" in r.headers

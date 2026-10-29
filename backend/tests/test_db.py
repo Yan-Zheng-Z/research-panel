@@ -3,7 +3,7 @@ from panel.db import connect, run_migrations
 
 def test_migrations_idempotent(tmp_path):
     conn = connect(tmp_path / "a.db")
-    assert run_migrations(conn) == run_migrations(conn) == 1
+    assert run_migrations(conn) == run_migrations(conn) == 2
 
 
 def test_connect_pragmas(tmp_path):

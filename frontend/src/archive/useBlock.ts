@@ -7,12 +7,13 @@ function qs(params?: Record<string, string>): string {
   return params && Object.keys(params).length ? '?' + new URLSearchParams(params).toString() : ''
 }
 
-export function useBlock<T>(instrumentId: number, name: string, params?: Record<string, string>) {
+export function useBlock<T>(instrumentId: number, name: string, params?: Record<string, string>, enabled = true) {
   const qc = useQueryClient()
   const key = ['block', instrumentId, name, params]
   const path = `/api/archive/${instrumentId}/blocks/${name}`
   const query = useQuery({
     queryKey: key,
+    enabled,
     queryFn: () => api<Block<T>>(path + qs(params)),
     refetchInterval: (q) => (q.state.data?.status === 'loading' ? 2000 : false),
   })

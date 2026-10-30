@@ -3,7 +3,10 @@ import { Empty } from 'antd'
 import { useSelection } from '../state/selection'
 import { ArchiveHeader } from './ArchiveHeader'
 import { HoldingTab } from './HoldingTab'
-import { IntradayPanel } from './IntradayPanel'
+import { OverviewTab } from './stock/OverviewTab'
+import { FinanceTab } from './stock/FinanceTab'
+import { NewsTab } from './stock/NewsTab'
+import { ResearchTab } from './stock/ResearchTab'
 import type { Instrument } from '../api/types'
 
 const STOCK_TABS = ['概览', '财务', '新闻公告', '研报', '我的持仓', '我的笔记']
@@ -11,7 +14,12 @@ const FUND_TABS = ['概览', '基金经理', '持仓穿透', '公告', '我的�
 
 function TabBody({ label, instrument }: { label: string; instrument: Instrument }) {
   if (label === '我的持仓') return <HoldingTab instrument={instrument} />
-  if (label === '概览' && instrument.kind !== 'fund') return <IntradayPanel instrumentId={instrument.id} />
+  if (instrument.kind !== 'fund') {
+    if (label === '概览') return <OverviewTab instrument={instrument} />
+    if (label === '财务') return <FinanceTab instrument={instrument} />
+    if (label === '新闻公告') return <NewsTab instrument={instrument} />
+    if (label === '研报') return <ResearchTab instrument={instrument} />
+  }
   return <Empty description="该标签页即将提供" />
 }
 

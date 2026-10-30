@@ -45,7 +45,7 @@ it('股票档案显示股票的标签页', async () => {
   renderPage({ id: 1, kind: 'stock', code: '600519', name: '贵州茅台', exchange: 'SH' })
   expect(await screen.findByRole('tab', { name: '研报' })).toBeInTheDocument()
   expect(screen.queryByRole('tab', { name: '基金经理' })).toBeNull()
-  expect(await screen.findByText('行业：白酒')).toBeInTheDocument()
+  expect(await screen.findAllByText('行业：白酒')).not.toHaveLength(0)
   expect(await screen.findByText('1500.00')).toBeInTheDocument()
 })
 

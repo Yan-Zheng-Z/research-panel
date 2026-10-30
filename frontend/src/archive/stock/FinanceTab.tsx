@@ -7,11 +7,15 @@ import { yuan } from './util'
 
 type Row = { category: string; indicator: string; period: string; value: number | string | null }
 
-function fmt(indicator: string, v: number | string | null | undefined): string {
+/** 指标值 → 文本：先按名称判断比率类（顺序有意义），最后才按金额量级显示 */
+export function fmtIndicator(indicator: string, v: number | string | null | undefined): string {
   if (v == null || v === '') return '—'
   const n = Number(v)
   if (!Number.isFinite(n)) return String(v)
-  if (/率|比$|%/.test(indicator)) return `${n.toFixed(2)}%`
+  if (/(流动|速动|现金)比率$|权益乘数/.test(indicator)) return n.toFixed(2)
+  if (/周转率$/.test(indicator)) return `${n.toFixed(2)} 次`
+  if (/周转天数$/.test(indicator)) return `${n.toFixed(1)} 天`
+  if (/率|产权比率|^所得税\/利润总额$|%/.test(indicator)) return `${n.toFixed(2)}%`
   return Math.abs(n) >= 1e4 ? yuan(n) : n.toFixed(2)
 }
 
@@ -57,7 +61,7 @@ export function FinanceTab({ instrument }: { instrument: Instrument }) {
                       key: p,
                       align: 'right' as const,
                       render: (_: unknown, r: { indicator: string; byPeriod: Map<string, Row['value']> }) =>
-                        fmt(r.indicator, r.byPeriod.get(p)),
+                        fmtIndicator(r.indicator, r.byPeriod.get(p)),
                     })),
                   ]}
                 />

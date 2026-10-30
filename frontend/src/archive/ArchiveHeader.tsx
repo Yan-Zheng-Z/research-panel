@@ -6,6 +6,7 @@ import { KIND_LABEL, type Instrument, type QuoteListItem } from '../api/types'
 import { mdHm, pnlColor } from '../format'
 import { useBlock } from './useBlock'
 import { useQuote } from './useMarket'
+import { yuan } from './stock/util'
 
 type Row = Record<string, unknown>
 type Price = { price: number | null; change: number | null; pct: number | null; asOf: string | null; estimate: boolean; totalMv: number | null; navLabel?: string }
@@ -14,11 +15,6 @@ const beijingToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Sh
 
 const num = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
 const str = (v: unknown): string | null => (v == null || v === '' ? null : String(v))
-
-function mv(v: number | null): string {
-  if (v == null) return '—'
-  return Math.abs(v) >= 1e8 ? (v / 1e8).toFixed(2) + ' 亿' : v.toFixed(0)
-}
 
 function latest(rows: Row[] | null | undefined): Row | null {
   if (!rows?.length) return null
@@ -30,7 +26,7 @@ function usePrice(inst: Instrument): Price {
   const isFund = inst.kind === 'fund'
   const quote = useQuote(inst.id, !isFund)
   const list = useQuery({ queryKey: ['quotes'], queryFn: () => api<QuoteListItem[]>('/api/quotes'), enabled: isFund })
-  const val = useBlock<Row[]>(inst.id, 'valuation', undefined, !isFund)
+  const val = useBlock<Row[]>(inst.id, 'valuation', undefined, inst.kind === 'stock')
   const nav = useBlock<Row[]>(inst.id, 'nav', undefined, isFund)
   if (isFund) {
     const it = (Array.isArray(list.data) ? list.data : []).find((x) => x.instrument_id === inst.id)
@@ -48,7 +44,8 @@ function usePrice(inst: Instrument): Price {
     pct: q?.pct ?? null,
     asOf: q?.time ?? quote.data?.fetched_at ?? null,
     estimate: false,
-    totalMv: q?.total_mv ?? fallbackMv,
+    // quote total_mv is 亿元, valuation total_mv is 元
+    totalMv: q?.total_mv != null ? q.total_mv * 1e8 : fallbackMv,
   }
 }
 
@@ -57,8 +54,8 @@ export function ArchiveHeader({ instrument }: { instrument: Instrument }) {
   const [busy, setBusy] = useState(false)
   const p = usePrice(instrument)
   const isStock = instrument.kind === 'stock'
-  const profile = useBlock<Row[]>(instrument.id, 'profile')
-  const overview = useBlock<Row[]>(instrument.id, 'overview')
+  const profile = useBlock<Row[]>(instrument.id, 'profile', undefined, isStock)
+  const overview = useBlock<Row[]>(instrument.id, 'overview', undefined, !isStock)
   const industry = isStock ? str(profile.block?.data?.[0]?.industry) : null
   const ov = !isStock ? (overview.block?.data?.[0] ?? null) : null
   const color = pnlColor(p.change ?? p.pct)
@@ -102,7 +99,7 @@ export function ArchiveHeader({ instrument }: { instrument: Instrument }) {
         {isStock && (
           <>
             <span>行业：{industry ?? '—'}</span>
-            <span>总市值：{mv(p.totalMv)}</span>
+            <span>总市值：{yuan(p.totalMv)}</span>
           </>
         )}
         {!isStock && (

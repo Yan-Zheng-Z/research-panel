@@ -34,17 +34,19 @@ function TabBody({ label, instrument }: { label: string; instrument: Instrument 
   return <Empty description="该标签页即将提供" />
 }
 
+function ArchiveBody({ instrument }: { instrument: Instrument }) {
+  const labels = instrument.kind === 'stock' ? STOCK_TABS : FUND_TABS
+  return (
+    <div style={{ padding: 16, overflow: 'auto', height: '100%', boxSizing: 'border-box' }}>
+      <ArchiveHeader instrument={instrument} />
+      <Tabs items={labels.map((label) => ({ key: label, label, children: <TabBody label={label} instrument={instrument} /> }))} />
+    </div>
+  )
+}
+
 export function ArchivePage() {
   const { selected } = useSelection()
   if (!selected) return null
-  const labels = selected.kind === 'stock' ? STOCK_TABS : FUND_TABS
-  return (
-    <div style={{ padding: 16, overflow: 'auto', height: '100%', boxSizing: 'border-box' }}>
-      <ArchiveHeader key={selected.id} instrument={selected} />
-      <Tabs
-        key={selected.id}
-        items={labels.map((label) => ({ key: label, label, children: <TabBody label={label} instrument={selected} /> }))}
-      />
-    </div>
-  )
+  // one keyed subtree: switching instrument remounts header and tabs together
+  return <ArchiveBody key={selected.id} instrument={selected} />
 }

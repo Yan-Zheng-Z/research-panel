@@ -1,0 +1,292 @@
+import { useState, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Alert, AutoComplete, Button, Card, Form, Input, InputNumber, Popconfirm, Radio, Space, Switch, Table, Typography } from 'antd'
+import { api, ApiError } from '../api/client'
+
+type Settings = Record<string, unknown> & { has_api_key?: boolean }
+type SystemInfo = { data_root: string; workspace_dir: string; workspace_id: string }
+type CheckRow = { name: string; ok: boolean; rows: number; error: string | null; elapsed_ms: number }
+
+const DEFAULTS: Record<string, unknown> = {
+  'llm.base_url': 'https://api.deepseek.com',
+  'llm.default_model': 'deepseek-chat',
+  'refresh.intraday_seconds': 30,
+  'briefing.time': '08:30',
+  'network.akshare_enabled': true,
+  'network.llm_enabled': true,
+  'network.proxy_mode': 'system',
+  'network.proxy_url': '',
+  'alerts.enabled': true,
+  'alerts.daily_move_pct': 5,
+  'alerts.drawdown_pct': 15,
+  'startup.autostart': false,
+  'startup.minimize_to_tray': true,
+}
+
+const MODEL_OPTIONS = [{ value: 'deepseek-chat' }, { value: 'deepseek-reasoner' }]
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : '请求失败'
+}
+
+function PathPicker({ kind, value, onChange, placeholder }: { kind: 'save' | 'open'; value: string; onChange: (v: string) => void; placeholder: string }) {
+  const picker = kind === 'save' ? window.pywebview?.api?.pick_save_path : window.pywebview?.api?.pick_open_path
+  if (!picker) {
+    return <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} style={{ width: 360 }} />
+  }
+  return (
+    <Space>
+      <Input value={value} readOnly placeholder={placeholder} style={{ width: 360 }} />
+      <Button
+        onClick={async () => {
+          const p = await picker()
+          if (p) onChange(p)
+        }}
+      >
+        选择位置
+      </Button>
+    </Space>
+  )
+}
+
+export function SettingsPage() {
+  const qc = useQueryClient()
+  const settings = useQuery({ queryKey: ['settings'], queryFn: () => api<Settings>('/api/settings') })
+  const info = useQuery({ queryKey: ['system-info'], queryFn: () => api<SystemInfo>('/api/system/info') })
+  const server = settings.data ?? {}
+
+  const [edits, setEdits] = useState<Record<string, unknown>>({})
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [generalError, setGeneralError] = useState('')
+  const [newKey, setNewKey] = useState('')
+  const [replacing, setReplacing] = useState(false)
+  const [probe, setProbe] = useState<{ ok: boolean; message: string } | null>(null)
+  const [dataMsg, setDataMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+  const [backupPath, setBackupPath] = useState('')
+  const [restorePath, setRestorePath] = useState('')
+  const [restoreName, setRestoreName] = useState('恢复的工作空间')
+  const [checks, setChecks] = useState<CheckRow[] | null>(null)
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const get = (k: string): any => (k in edits ? edits[k] : (server[k] ?? DEFAULTS[k]))
+  const set = (k: string, v: unknown) =>
+    setEdits((prev) => {
+      const next = { ...prev }
+      if (v === (server[k] ?? DEFAULTS[k])) delete next[k]
+      else next[k] = v
+      return next
+    })
+  const dirty = Object.keys(edits).length > 0
+  const fieldErr = (k: string) => (errors[k] ? { validateStatus: 'error' as const, help: errors[k] } : {})
+
+  const save = useMutation({
+    mutationFn: () => api<Settings>('/api/settings', { method: 'PATCH', body: JSON.stringify(edits) }),
+    onSuccess: (data) => {
+      qc.setQueryData(['settings'], data)
+      setEdits({})
+      setErrors({})
+      setGeneralError('')
+    },
+    onError: (e) => {
+      if (e instanceof ApiError && e.field) {
+        setErrors({ [e.field]: e.message })
+        setGeneralError('')
+      } else setGeneralError(errText(e))
+    },
+  })
+
+  const keyMut = useMutation({
+    mutationFn: (key: string | null) =>
+      key === null
+        ? api('/api/settings/api-key', { method: 'DELETE' })
+        : api('/api/settings/api-key', { method: 'PUT', body: JSON.stringify({ key }) }),
+    onSuccess: () => {
+      setNewKey('')
+      setReplacing(false)
+      setErrors((p) => ({ ...p, key: '' }))
+      void qc.invalidateQueries({ queryKey: ['settings'] })
+    },
+    onError: (e) => setErrors((p) => ({ ...p, key: errText(e) })),
+  })
+
+  const testLlm = useMutation({
+    mutationFn: () => api<{ ok: boolean; message: string }>('/api/settings/test-llm', { method: 'POST' }),
+    onSuccess: setProbe,
+    onError: (e) => setProbe({ ok: false, message: errText(e) }),
+  })
+
+  const backup = useMutation({
+    mutationFn: async () => {
+      let dest = backupPath
+      if (window.pywebview?.api?.pick_save_path) dest = (await window.pywebview.api.pick_save_path()) ?? ''
+      if (!dest.trim()) throw new Error('请选择备份保存位置')
+      return api<{ path: string }>('/api/system/backup', { method: 'POST', body: JSON.stringify({ dest }) })
+    },
+    onSuccess: (r) => setDataMsg({ type: 'success', text: `备份已保存到 ${r.path}` }),
+    onError: (e) => setDataMsg({ type: 'error', text: errText(e) }),
+  })
+
+  const restore = useMutation({
+    mutationFn: () => {
+      if (!restorePath.trim()) throw new Error('请选择备份文件')
+      return api<{ workspace: { name: string }; notice: string }>('/api/system/restore', {
+        method: 'POST',
+        body: JSON.stringify({ path: restorePath, name: restoreName }),
+      })
+    },
+    onSuccess: (r) => {
+      setDataMsg({ type: 'success', text: `已恢复为新工作空间“${r.workspace.name}”。${r.notice}` })
+      void qc.invalidateQueries({ queryKey: ['workspaces'] })
+    },
+    onError: (e) => setDataMsg({ type: 'error', text: errText(e) }),
+  })
+
+  const selfcheck = useMutation({
+    mutationFn: () => api<CheckRow[]>('/api/system/selfcheck', { method: 'POST' }),
+    onSuccess: setChecks,
+    onError: (e) => setDataMsg({ type: 'error', text: errText(e) }),
+  })
+
+  const item = (label: string, k: string, control: ReactNode, extra?: ReactNode) => (
+    <Form.Item label={label} {...fieldErr(k)} extra={extra}>
+      {control}
+    </Form.Item>
+  )
+  const toggle = (label: string, k: string) => item(label, k, <Switch aria-label={label} checked={!!get(k)} onChange={(v) => set(k, v)} />)
+
+  const llmEnabled = !!(server['network.llm_enabled'] ?? DEFAULTS['network.llm_enabled'])
+  const hasKey = !!server.has_api_key
+
+  return (
+    <div style={{ height: '100%', overflow: 'auto', padding: 16 }}>
+      <Form layout="horizontal" labelCol={{ flex: '140px' }} style={{ maxWidth: 760 }}>
+        <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          <Card title="大模型" size="small">
+            <Form.Item label="API Key" {...fieldErr('key')}>
+              {hasKey && !replacing ? (
+                <Space>
+                  <Typography.Text>已保存 ●●●●</Typography.Text>
+                  <Button onClick={() => setReplacing(true)}>更换</Button>
+                  <Popconfirm title="确定删除已保存的 API Key？" okText="删除" cancelText="取消" onConfirm={() => keyMut.mutate(null)}>
+                    <Button danger>删除</Button>
+                  </Popconfirm>
+                </Space>
+              ) : (
+                <Space>
+                  <Input.Password aria-label="API Key" value={newKey} onChange={(e) => setNewKey(e.target.value)} autoComplete="off" style={{ width: 300 }} />
+                  <Button type="primary" disabled={!newKey.trim()} loading={keyMut.isPending} onClick={() => keyMut.mutate(newKey)}>
+                    保存密钥
+                  </Button>
+                  {replacing && (
+                    <Button
+                      onClick={() => {
+                        setReplacing(false)
+                        setNewKey('')
+                      }}
+                    >
+                      取消
+                    </Button>
+                  )}
+                </Space>
+              )}
+            </Form.Item>
+            {item('Base URL', 'llm.base_url', <Input aria-label="Base URL" value={get('llm.base_url')} onChange={(e) => set('llm.base_url', e.target.value)} />)}
+            {item('默认模型', 'llm.default_model', <AutoComplete aria-label="默认模型" options={MODEL_OPTIONS} value={get('llm.default_model')} onChange={(v) => set('llm.default_model', v)} style={{ width: 260 }} />)}
+            <Form.Item label=" " colon={false}>
+              <Space>
+                <Button disabled={!llmEnabled || !hasKey} loading={testLlm.isPending} onClick={() => testLlm.mutate()}>
+                  测试连接
+                </Button>
+                {probe && <Typography.Text type={probe.ok ? 'success' : 'danger'}>{probe.message}</Typography.Text>}
+              </Space>
+            </Form.Item>
+          </Card>
+
+          <Card title="网络" size="small">
+            {toggle('联网取数', 'network.akshare_enabled')}
+            {toggle('外部大模型', 'network.llm_enabled')}
+            {item(
+              '代理模式',
+              'network.proxy_mode',
+              <Radio.Group value={get('network.proxy_mode')} onChange={(e) => set('network.proxy_mode', e.target.value)}>
+                <Radio value="system">系统</Radio>
+                <Radio value="manual">手动</Radio>
+                <Radio value="none">不使用</Radio>
+              </Radio.Group>,
+            )}
+            {item('手动代理地址', 'network.proxy_url', <Input aria-label="手动代理地址" disabled={get('network.proxy_mode') !== 'manual'} value={get('network.proxy_url')} onChange={(e) => set('network.proxy_url', e.target.value)} placeholder="http://127.0.0.1:7890" />)}
+          </Card>
+
+          <Card title="刷新与晨报" size="small">
+            {item('盘中刷新间隔', 'refresh.intraday_seconds', <InputNumber aria-label="盘中刷新间隔" value={get('refresh.intraday_seconds')} onChange={(v) => set('refresh.intraday_seconds', v)} addonAfter="秒" />, '最小 15 秒')}
+            {item('晨报时间', 'briefing.time', <Input aria-label="晨报时间" value={get('briefing.time')} onChange={(e) => set('briefing.time', e.target.value)} placeholder="08:30" style={{ width: 120 }} />)}
+          </Card>
+
+          <Card title="提醒" size="small">
+            {toggle('提醒总开关', 'alerts.enabled')}
+            {item('单日涨跌阈值', 'alerts.daily_move_pct', <InputNumber aria-label="单日涨跌阈值" value={get('alerts.daily_move_pct')} onChange={(v) => set('alerts.daily_move_pct', v)} addonAfter="%" />)}
+            {item('回撤阈值', 'alerts.drawdown_pct', <InputNumber aria-label="回撤阈值" value={get('alerts.drawdown_pct')} onChange={(v) => set('alerts.drawdown_pct', v)} addonAfter="%" />)}
+          </Card>
+
+          <Card title="启动" size="small">
+            {toggle('开机自启', 'startup.autostart')}
+            {toggle('关闭时缩到托盘', 'startup.minimize_to_tray')}
+          </Card>
+
+          <Space direction="vertical" size={8}>
+            {generalError && <Alert type="error" showIcon message={generalError} />}
+            <Button type="primary" disabled={!dirty} loading={save.isPending} onClick={() => save.mutate()}>
+              保存设置
+            </Button>
+          </Space>
+
+          <Card title="数据" size="small">
+            <Form.Item label="当前数据目录">
+              <Typography.Text copyable>{info.data?.data_root ?? '—'}</Typography.Text>
+            </Form.Item>
+            <Form.Item label="备份">
+              <Space>
+                {!window.pywebview?.api?.pick_save_path && <PathPicker kind="save" value={backupPath} onChange={setBackupPath} placeholder="备份文件保存路径" />}
+                <Button loading={backup.isPending} onClick={() => backup.mutate()}>
+                  立即备份
+                </Button>
+              </Space>
+            </Form.Item>
+            <Form.Item label="从备份恢复" extra="恢复后会生成一个新的工作空间，不会覆盖当前数据">
+              <Space direction="vertical">
+                <PathPicker kind="open" value={restorePath} onChange={setRestorePath} placeholder="备份文件路径" />
+                <Space>
+                  <Input aria-label="新工作空间名称" value={restoreName} onChange={(e) => setRestoreName(e.target.value)} style={{ width: 200 }} />
+                  <Button loading={restore.isPending} onClick={() => restore.mutate()}>
+                    恢复为新工作空间
+                  </Button>
+                </Space>
+              </Space>
+            </Form.Item>
+            {dataMsg && <Alert style={{ marginBottom: 12 }} type={dataMsg.type} showIcon message={dataMsg.text} />}
+            <Form.Item label="接口自检">
+              <Button loading={selfcheck.isPending} onClick={() => selfcheck.mutate()}>
+                接口自检
+              </Button>
+            </Form.Item>
+            {checks && (
+              <Table<CheckRow>
+                size="small"
+                pagination={false}
+                rowKey="name"
+                dataSource={checks}
+                columns={[
+                  { title: '接口', dataIndex: 'name' },
+                  { title: '结果', dataIndex: 'ok', render: (ok: boolean) => (ok ? '正常' : '失败') },
+                  { title: '行数', dataIndex: 'rows' },
+                  { title: '耗时（毫秒）', dataIndex: 'elapsed_ms' },
+                  { title: '错误', dataIndex: 'error', render: (e: string | null) => e ?? '' },
+                ]}
+              />
+            )}
+          </Card>
+        </Space>
+      </Form>
+    </div>
+  )
+}

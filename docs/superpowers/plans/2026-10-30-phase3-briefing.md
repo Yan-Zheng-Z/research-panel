@@ -32,7 +32,7 @@
 - **上下文与 token 控制（spec §8.2）**，本阶段落地以下几项，后续阶段沿用同一套设施：
   - token 估算 `estimate_tokens(text) = ceil(len(text) / 1.5)`（保守）。
   - 场景预算（输入上限 / `max_tokens` 输出上限）：`briefing.classify`（每批）12000 / 2000；`briefing.highlights` 24000 / 1500；`briefing.review` 16000 / 1000。超出时用 `guard.select_sources` 按优先级挑选，记录被舍弃条数。
-  - 送给模型的新闻 / 快讯 / 公告只含标题 + 正文前 300 字；全文仍完整保存在来源表里，引用可点开原文。
+  - 送给模型的新闻 / 快讯 / 公告只含标题 + 规则抽取的关键句（含数字或标的关键词的句子优先，合计 ≤ 300 字，见 Task 2 `brief_text`）；全文仍完整保存在来源表里，引用可点开原文。
   - 结果缓存：键 = sha256(模型 + 完整消息)，命中直接复用，不再调用、不计入当日用量。
   - 用量记账：每次真实调用写一条（场景、模型、输入 / 输出 token、是否命中缓存、时间）；设置 `llm.daily_token_cap` 默认 3000000（0 = 不限），当日累计输入 + 输出 token 达到上限后，新调用直接返回 `LlmError("quota")`，文案"已达今日 token 上限（可在设置中调整）"。
 - 晨报只在交易日生成（交易日历来自第 2 阶段 `market/calendar.py`）；每个工作空间每天自动生成最多一次；手动"重新生成"会覆盖当天那份（旧的整份保留在 `briefing_versions` 历史里，不删除原始数据）。
@@ -190,7 +190,7 @@ def test_usage_api(client): ...
 **Interfaces:**
 - Produces:
   - `SYSTEM_PROMPT: str`（Global Constraints 全文）
-  - `@dataclass Source(id: int, kind: str, title: str, time: str | None, text: str, url: str | None = None, fields: dict | None = None)`
+  - `@dataclass Source(id: int, kind: str, title: str, time: str | None, text: str, url: str | None = None, fields: dict | None = None, keywords: list[str] = field(default_factory=list))`（`keywords` 由 Task 4 `collect` 填入相关标的的名称、代码、行业词，供 `brief_text` 使用）
   - `format_sources(sources: list[Source]) -> str`：每条输出为 `【资料 n】类型｜时间｜标题\n正文或"字段: 值"逐行`；数据类（`fields` 非空）只输出字段表。
   - `@dataclass NumberCheck(start: int, end: int, raw: str, value: float, unit: str, cited: list[int], status: Literal["verified","unverified"], reason: str | None)`；reason 取值：`"无来源编号"`、`"来源编号不存在"`、`"来源中未找到该数字"`。
   - `extract_numbers(text: str) -> list[tuple[int, int, str, float, str]]`：识别阿拉伯数字（含千分位逗号、小数、正负号）及紧随单位 `% ‰ 个百分点 bp 亿 万亿 万 千 元 美元 点 倍 手 股 次 年 月 日`。**排除**：引用标记 `[n]` 里的数字、行首列表序号（`1.`、`1、`、`（1）`）、"今日要点"等模板编号、紧接"分析："后的编号。日期 `2026-10-30`、`10月30日`、`10/30` 作为一个整体数字项，`unit="date"`。
@@ -202,7 +202,8 @@ def test_usage_api(client): ...
   - `summary(checks) -> {"total","verified","unverified"}`
   - `strip_unverified(text: str, checks: list[NumberCheck]) -> str`：按 E5 把每个未核实数字（含单位）替换为 `〔未核实数字已删除〕`（从后往前替换，保持偏移正确）。
   - `parse_json(text: str) -> Any`：从模型输出中提取第一个 JSON 对象或数组（容忍 ```json 代码块和前后说明文字），失败抛 `ValueError`。
-  - `brief_text(text: str, limit: int = 300) -> str`：送给模型用的摘要（标题之外的正文只取前 `limit` 字，超出加"…"）。`format_sources` 对 `kind in ("news","notice","announcement","flash")` 的来源使用它；来源表本身保存全文。
+  - `brief_text(text: str, keywords: list[str], limit: int = 300) -> str`：送给模型用的规则抽取摘要（spec §8.2 第 10 条，短资料不调用模型抽取）：把正文按 `。！？；
+` 分句，先选含数字或含 `keywords`（标的名称、代码、行业词）的句子，按原顺序拼接到 `limit` 字为止；不足时再按原顺序补其余句子；超出处加"…"。不改写句子内容，保证数字仍能在来源原文里找到。`format_sources` 对 `kind in ("news","notice","announcement","flash")` 的来源使用它；来源表本身保存全文。
   - `select_sources(sources: list[Source], budget_tokens: int, priority: Callable[[Source], tuple]) -> tuple[list[Source], int]`：按 `priority` 升序（越小越优先）逐条加入，直到 `estimate_tokens(format_sources(已选))` 将超过预算为止；返回（已选，舍弃条数）。保持已选来源原有编号不变（编号是整份晨报的全局编号）。
 
 - [ ] **Step 1: 建样例集** `known_answer.json`：至少 20 条 `{text, sources, expect: [{raw, status, reason?}]}`，覆盖：正确引用、改一位数字、无引用、引用不存在编号、亿/万换算、百分数 vs 小数、四舍五入、"个百分点"与 bp、负数、日期、列表序号不计、`[n]` 内数字不计、同句多引用其中一个命中、分析句里的数字。
@@ -217,7 +218,8 @@ def test_strip_unverified_replaces_only_bad_numbers(): ...
 def test_parse_json_tolerates_code_fence_and_prose(): ...
 def test_system_prompt_contains_rules(): ... # 含 "[n]"、"资料中未提及"、"分析："
 def test_select_sources_respects_budget_and_priority(): ...  # 预算内按优先级选，返回舍弃数，编号不变
-def test_format_sources_briefs_long_news(): ...              # 新闻正文截到 300 字，数据表不截
+def test_format_sources_briefs_long_news(): ...              # 新闻正文 ≤ 300 字，数据表不截
+def test_brief_text_prefers_sentences_with_numbers_and_keywords(): ...  # 含数字 / 关键词的句子优先，且是原句
 ```
 
 - [ ] **Step 3–5:** 确认失败 → 实现 → 确认通过 → 提交 `git commit -m "feat(ai): anti-hallucination guard: sources, number extraction and verification"`

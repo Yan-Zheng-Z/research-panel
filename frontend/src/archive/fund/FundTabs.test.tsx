@@ -14,7 +14,7 @@ const loading = { status: 'loading', data: null, fetched_at: null, source: null,
 const ok = (data: unknown) => ({ ...loading, status: 'ok', data, fetched_at: '2026-10-30T15:31:00' })
 
 const beijingToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
-const state = vi.hoisted(() => ({ asOf: '' as string, searchItems: [] as unknown[] }))
+const state = vi.hoisted(() => ({ manyHoldings: false, asOf: '' as string, searchItems: [] as unknown[] }))
 
 vi.mock('../../api/client', () => {
   class ApiError extends Error {}
@@ -44,6 +44,8 @@ vi.mock('../../api/client', () => {
       if (path.includes('/blocks/premium')) return ok({ date: '2026-10-30', close: 1.234, nav: 1.231, premium_pct: 0.2439 })
       if (path.includes('/blocks/managers'))
         return ok([{ name: '张三', company: '某基金公司', tenure: '5年又10天', aum: '100亿元', best_return: '50%', funds: [{ fund_code: '110011', fund_name: '易方达A' }, { fund_code: '999999', fund_name: '无名基金' }] }])
+      if (path.includes('/blocks/holdings') && state.manyHoldings)
+        return ok(Array.from({ length: 15 }, (_, i) => ({ stock_code: String(600000 + i), stock_name: `股票${i}`, weight_pct: i + 1, shares: 1, market_value: 1, quarter: '2025年4季度股票投资明细' })))
       if (path.includes('/blocks/holdings'))
         return ok([{ stock_code: '600519', stock_name: '贵州茅台', weight_pct: 9.5, shares: 100, market_value: 123456, quarter: '2026年3季度股票投资明细' }])
       if (path.includes('/blocks/industry')) return ok([{ industry: '制造业', weight_pct: 60, market_value: 1000, as_of: '2026-06-30' }])
@@ -66,6 +68,7 @@ const setOptions = () => vi.mocked(echarts.init).mock.results.flatMap((r) => (r.
 beforeEach(() => {
   state.asOf = beijingToday + ' 10:30:00'
   state.searchItems = []
+  state.manyHoldings = false
   vi.mocked(api).mockClear()
   vi.mocked(echarts.init).mockClear()
 })
@@ -170,4 +173,13 @@ it('基金经理卡片：能搜到同代码基金才可加入关注', async () =
     expect(post).toBeTruthy()
     expect(JSON.parse((post![1] as { body: string }).body)).toEqual({ kind: 'fund', code: '110011', name: '易方达A' })
   })
+})
+
+it('持仓超过十只时按占比降序只显示前十并注明总数', async () => {
+  state.manyHoldings = true
+  renderIt(<HoldingsTab instrument={fund} />)
+  expect(await screen.findByText('股票14')).toBeInTheDocument()
+  expect(screen.getByText(/共 15 只，仅显示前十大/)).toBeInTheDocument()
+  expect(screen.queryByText('股票4')).toBeNull()
+  expect(document.querySelectorAll('.ant-table-tbody tr.ant-table-row')).toHaveLength(10)
 })

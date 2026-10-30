@@ -52,8 +52,8 @@ export function ManagerTab({ instrument }: { instrument: Instrument }) {
         ) : (
           <div>
             <div className="g-muted" style={{ fontSize: 12, marginBottom: 8 }}>仅显示现任信息</div>
-            {rows.map((m) => (
-              <Card key={m.name} size="small" title={m.name} style={{ marginBottom: 12 }}>
+            {rows.map((m, i) => (
+              <Card key={`${m.name}|${m.company}|${i}`} size="small" title={m.name} style={{ marginBottom: 12 }}>
                 <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap', marginBottom: 8 }}>
                   <span>所属公司：{m.company || '—'}</span>
                   <span>累计从业时间：{m.tenure || '—'}</span>

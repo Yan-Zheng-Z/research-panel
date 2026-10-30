@@ -40,11 +40,16 @@ export function HoldingsTab({ instrument }: { instrument: Instrument }) {
               <div className="g-muted" style={{ fontSize: 12, marginBottom: 4 }}>
                 报告期：{rows[0].quarter || '—'}　按季度披露，季报仅前十大
               </div>
+              {rows.length > 10 && (
+                <div className="g-muted" style={{ fontSize: 12, marginBottom: 4 }}>
+                  共 {rows.length} 只，仅显示前十大（半年报/年报披露全部持仓）
+                </div>
+              )}
               <Table<Holding>
                 size="small"
                 pagination={false}
                 rowKey="stock_code"
-                dataSource={rows}
+                dataSource={[...rows].sort((a, b) => (b.weight_pct ?? 0) - (a.weight_pct ?? 0)).slice(0, 10)}
                 columns={[
                   { title: '代码', dataIndex: 'stock_code' },
                   { title: '名称', dataIndex: 'stock_name' },

@@ -102,14 +102,19 @@ def delete(doc_id: int, request: Request):
     return {"ok": True}
 
 
+_ALLOWED_SUFFIXES = (".eastmoney.com", ".dfcfw.com")
+
+
 def _check_url(url: str) -> None:
     try:
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
     except ValueError:
         raise ApiError(422, "研报链接不合法", field="url")
-    if parts.scheme != "https" or not host.endswith(".eastmoney.com"):
-        raise ApiError(422, "仅支持 eastmoney.com 的 https 研报链接", field="url")
+    if parts.scheme != "https" or not host.endswith(_ALLOWED_SUFFIXES):
+        raise ApiError(
+            422, "仅支持 eastmoney.com / dfcfw.com 的 https 研报链接", field="url"
+        )
 
 
 def _download(settings: dict, url: str) -> bytes:

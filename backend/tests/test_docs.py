@@ -105,7 +105,7 @@ def test_upload_too_large(client, iid, monkeypatch):
     assert r.status_code == 422
 
 
-def _research(client, iid, url="https://pdf.dfcfw.com/x.pdf"):
+def _research(client, iid, url="https://pdf.dfcfw.com/pdf/H3_AP202609211829719676_1.pdf"):
     return client.post(
         f"/api/archive/{iid}/research/download",
         json={"url": url, "title": "深度报告", "date": "2026-10-01"},
@@ -140,3 +140,40 @@ def test_research_download_offline(client, iid, fake_httpx):
     client.patch("/api/settings", json={"network.akshare_enabled": False})
     r = _research(client, iid, "https://data.eastmoney.com/x.pdf")
     assert r.status_code == 422 and fake_httpx["calls"] == 0
+
+
+def test_research_download_accepts_dfcfw(client, iid, fake_httpx):
+    assert _research(client, iid).status_code == 200
+
+
+@pytest.mark.parametrize("url", [
+    "https://xdfcfw.com/a.pdf",
+    "https://pdf.dfcfw.com.attacker.com/a.pdf",
+    "https://xeastmoney.com/a.pdf",
+    "https://evil.eastmoney.com.attacker.com/a.pdf",
+    "http://pdf.dfcfw.com/a.pdf",
+])
+def test_research_download_rejects_bad_hosts(client, iid, fake_httpx, url):
+    assert _research(client, iid, url).status_code == 422
+    assert fake_httpx["calls"] == 0
+
+
+def test_research_download_redirect_rejected(client, iid, monkeypatch):
+    def handler(request):
+        return httpx.Response(302, headers={"location": "https://example.com/x.pdf"})
+
+    monkeypatch.setattr(
+        net, "httpx_client",
+        lambda s: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert _research(client, iid).status_code == 422
+
+
+def test_dedupe_backfills_source_url(client, iid, fake_httpx):
+    a = _upload(client, iid, "r.pdf", b"%PDF-1.4 report").json()
+    assert a["source_url"] is None
+    url = "https://pdf.dfcfw.com/pdf/H3_1.pdf"
+    b = _research(client, iid, url).json()
+    assert b["id"] == a["id"] and b["source_url"] == url and b["category"] == "research"
+    items = client.get(f"/api/instruments/{iid}/files").json()["items"]
+    assert len(items) == 1 and items[0]["source_url"] == url

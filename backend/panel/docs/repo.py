@@ -96,6 +96,14 @@ def save_file(
         (iid, sha),
     ).fetchone()
     if dup:
+        if source_url and not dup["source_url"]:
+            conn.execute(
+                "UPDATE documents SET source_url=?, category=CASE WHEN ?='research' "
+                "THEN 'research' ELSE category END WHERE id=?",
+                (source_url, category, dup["id"]),
+            )
+            conn.commit()
+            return get_file(conn, dup["id"])
         return _row(dup)
     inst = conn.execute(
         "SELECT kind, code FROM instruments WHERE id=?", (iid,)

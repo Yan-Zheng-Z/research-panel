@@ -146,7 +146,9 @@ def smoke() -> int:
             os.environ["RESEARCH_PANEL_APPDATA"] = str(Path(tmp) / "roaming")
             os.environ["LOCALAPPDATA"] = str(Path(tmp) / "local")
             _ensure_std_streams()
-            net.ensure_ascii_ca_bundle()
+            if net.ensure_ascii_ca_bundle() is None:
+                print("SMOKE FAIL: no ASCII-safe CA bundle")
+                return 1
             try:
                 import akshare  # noqa: F401  (packaged build must bundle it fully)
             except Exception as e:  # noqa: BLE001
@@ -165,6 +167,14 @@ def smoke() -> int:
                 )
                 if r.status_code != 200:
                     print(f"SMOKE FAIL: /api/health returned {r.status_code}")
+                    return 1
+                r = httpx.get(
+                    f"http://127.0.0.1:{backend.port}/api/market/status",
+                    headers={"X-Panel-Token": token},
+                    timeout=10,
+                )
+                if r.status_code != 200:
+                    print(f"SMOKE FAIL: /api/market/status returned {r.status_code}")
                     return 1
                 print("SMOKE OK")
                 return 0

@@ -59,7 +59,7 @@ def runner_at(ctx, calls):
                 ctx.conn.commit()
         r = JobRunner(ctx, now=Clock(s))
         r._calendar_day = at(s).date()  # keep "calendar" out of unrelated tests
-        r._post_close_done = at(s).date()  # and post_close, unless a test resets it
+        r._post_close_done = (ctx.workspace_id, at(s).date())  # and post_close, unless a test resets it
         return r
 
     return make
@@ -117,7 +117,6 @@ def test_post_close_covers_tracked_and_stale_blocks(ctx, runner_at, calls, monke
     assert "post_close" in r.tick()
     assert "blk:stock:600519:kline" in calls and "blk:stock:600519:profile" not in calls
     monkeypatch.setattr(archive_service, "is_stale", lambda ctx, inst, name: name == "profile")
-    r.now.t += timedelta(days=3)  # Monday 11-02 16:00, new target
     r.now.t = at("2026-11-02T16:00:00")
     calls.clear()
     assert "post_close" in r.tick()
@@ -185,3 +184,16 @@ def test_start_stop(ctx, calls, monkeypatch):
     r.start()
     r.stop()
     assert not r._thread.is_alive()
+
+
+def test_post_close_done_is_per_workspace(ctx, runner_at, calls):
+    r = runner_at("2026-10-30T16:00:00")
+    r._post_close_done = None
+    assert "post_close" in r.tick()
+    assert "post_close" not in r.tick()
+    from panel import workspaces
+
+    b = workspaces.create_workspace(ctx.data_root, "B")
+    ctx.switch_workspace(b.id)
+    r.now.t += timedelta(seconds=1)
+    assert "post_close" in r.tick()

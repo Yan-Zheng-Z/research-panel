@@ -37,9 +37,9 @@ class JobRunner:
         self.now = now
         self._last_quotes: datetime | None = None
         self._last_estimates: datetime | None = None
-        self._last_post_close_try: datetime | None = None
+        self._last_post_close_try: tuple[str, datetime] | None = None  # (workspace, when)
         self._calendar_day: date | None = None
-        self._post_close_done: date | None = None  # target date we finished in this process
+        self._post_close_done: tuple[str, date] | None = None  # (workspace, target) finished
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -73,6 +73,7 @@ class JobRunner:
         with ctx.lock:
             if ctx.conn is None:
                 return []
+            ws = ctx.workspace_id
             settings = settings_store.get_all(ctx.conn)
             calendar = cal.load_calendar(ctx.conn)
             fund_tracked = bool(quotes_service.tracked(ctx.conn, ("fund",)))
@@ -80,8 +81,9 @@ class JobRunner:
         if not net.akshare_allowed(settings):
             return []
 
-        if self._post_close_done and (last_post is None or last_post < self._post_close_done):
-            last_post = self._post_close_done
+        done = self._post_close_done
+        if done and done[0] == ws and (last_post is None or last_post < done[1]):
+            last_post = done[1]
         now = self.now()
         local = now.astimezone(CN_TZ) if now.tzinfo else now
         today = local.date()
@@ -119,10 +121,11 @@ class JobRunner:
             (last_post is None or last_post < target)
             and (
                 self._last_post_close_try is None
-                or now - self._last_post_close_try >= POST_CLOSE_RETRY
+                or self._last_post_close_try[0] != ws
+                or now - self._last_post_close_try[1] >= POST_CLOSE_RETRY
             )
         ):
-            self._last_post_close_try = now
+            self._last_post_close_try = (ws, now)
             run("post_close", lambda: self._post_close(today, target))
         return ran
 
@@ -139,9 +142,10 @@ class JobRunner:
 
     def _refresh_calendar(self, settings: dict) -> None:
         with self.ctx.lock:
-            if self.ctx.conn is None:
-                return
-        cal.refresh_calendar(self.ctx.conn, settings, self.ctx.lock)
+            conn = self.ctx.conn
+        if conn is None:
+            return
+        cal.refresh_calendar(conn, settings, self.ctx.lock)
 
     def _post_close(self, today: date, target: date) -> None:
         ctx = self.ctx
@@ -178,7 +182,7 @@ class JobRunner:
         with ctx.lock:
             if ctx.workspace_id == ws and ctx.conn is not None:
                 data_source.mark_success(ctx.conn, POST_CLOSE_KEY)
-        self._post_close_done = target
+                self._post_close_done = (ws, target)
 
 
 def _date_of(ts: str | None) -> date | None:

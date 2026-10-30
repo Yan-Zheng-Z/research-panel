@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - 沿用第 1、2 阶段全部约束（`docs/superpowers/plans/2026-10-30-phase2-archive.md` Global Constraints，`docs/superpowers/phase1-decisions.md`、`docs/superpowers/phase2-decisions.md`）：`ApiError` 错误体；`ctx.conn` 只在 `ctx.lock` 内访问；网络不在锁内；写库经工作空间守卫（第 2 阶段 `guarded_put` / `guarded_error` 模式）；外部数据只经 `panel/data/` 适配函数 + `fetch_frame` / `call_source`；**所有时间用 `panel/clock.py`（北京时间）**；界面文字简体中文；红涨绿跌；AKShare 固定 `==1.20.2`。
-- DeepSeek（实测 2026-10-30 官方文档）：OpenAI 兼容，`POST {base_url}/chat/completions`，`base_url` 默认 `https://api.deepseek.com`；当前模型 id 为 `deepseek-flash`（日常）与 `deepseek-v4-pro`（高质量）；`deepseek-chat` / `deepseek-reasoner` 已不在文档中。设置默认值 `llm.default_model` 改为 `deepseek-flash`，设置页候选项改为这两个。模型名和 base_url 都可配置，调用层不得写死 DeepSeek 专有字段。不依赖 `response_format`（文档未说明支持），需要 JSON 时用提示词要求 + 程序解析 + 解析失败重试一次。
+- DeepSeek（实测 2026-10-30 官方文档）：OpenAI 兼容，`POST {base_url}/chat/completions`，`base_url` 默认 `https://api.deepseek.com`；当前模型 id 为 `deepseek-flash`（文档注明目前由 DeepSeek-V4.1-Flash-1017 提供服务；文档没有可固定版本的模型 id）与 `deepseek-v4-pro`；`deepseek-chat` / `deepseek-reasoner` 已不在文档中。**用户决定（2026-10-30）：现阶段只用 `deepseek-flash`，不使用 `deepseek-v4-pro`。** 设置默认值 `llm.default_model` 改为 `deepseek-flash`，设置页与模板的候选项只有 `deepseek-flash`（仍允许手填，以便将来更换）。每次调用把响应里的 `model` 字段（服务端实际使用的模型名）记入用量表，若服务端换了版本可以看出来。模型名和 base_url 都可配置，调用层不得写死 DeepSeek 专有字段。不依赖 `response_format`（文档未说明支持），需要 JSON 时用提示词要求 + 程序解析 + 解析失败重试一次。
 - 日志、错误信息、`source_status` 里不得出现 API Key、提示词原文、新闻正文或模型输出原文（第 1 阶段 logsafe 规则）。
 - "外部大模型"开关关闭、未设置 Key、Key 无效（401）、余额不足（402）、超时：晨报**照常生成**数据部分（隔夜新闻列表、宏观日历、隔夜市场、市场要闻），所有 AI 部分显示原因（例如"外部大模型已在设置中关闭"），不报错。
 - 防幻觉共用系统提示（`guard.SYSTEM_PROMPT`，所有调用都带，模板不能关）全文：
@@ -50,7 +50,7 @@
 
 ## 本计划替用户做的决定（交付时向用户说明）
 
-- **E1 默认模型改为 `deepseek-flash`**：官方文档已改名，原默认 `deepseek-chat` 不再出现在文档中。高质量选项 `deepseek-v4-pro`。
+- **E1 默认模型改为 `deepseek-flash`**：官方文档已改名，原默认 `deepseek-chat` 不再出现在文档中。按用户要求不使用 `deepseek-v4-pro`。
 - **E2 "市场要闻"相关性排序用规则做，不调用模型**：按标的名称、代码、所属行业（股票取 `profile.industry`，基金 / ETF 取 `overview.fund_type` 与持仓穿透的行业）在标题和正文里的命中次数打分，同分按时间新的在前，取前 10 条。省 token，结果可解释。
 - **E3 隔夜新闻的"重要 / 一般"和"一句话影响"由模型做**（spec 原文），每条影响句同样要带来源编号并经数字核对。
 - **E4 自一致性用"复核调用"实现**（spec 允许的"让模型用不同提示复核一遍"），不做 2–3 次重复生成，省一半以上 token。
@@ -121,7 +121,7 @@ frontend/src/
 
 **Files:**
 - Create: `backend/panel/llm/client.py`、`backend/panel/llm/service.py`、`backend/panel/migrations/004_llm.sql`、`backend/panel/api/llm.py`、`backend/tests/test_llm_client.py`、`backend/tests/test_llm_service.py`
-- Modify: `backend/panel/settings_store.py`（`llm.default_model` → `"deepseek-flash"`；新增 `llm.daily_token_cap` 默认 `3000000`，整数，≥ 0）、`backend/panel/main.py`（挂路由）、`frontend/src/settings/SettingsPage.tsx`（`MODEL_OPTIONS = [{value:'deepseek-flash'},{value:'deepseek-v4-pro'}]`；"大模型"卡片增加"每日 token 上限"输入框和"今日用量 / 本月用量"显示）、相关已有测试中的默认值断言
+- Modify: `backend/panel/settings_store.py`（`llm.default_model` → `"deepseek-flash"`；新增 `llm.daily_token_cap` 默认 `3000000`，整数，≥ 0）、`backend/panel/main.py`（挂路由）、`frontend/src/settings/SettingsPage.tsx`（`MODEL_OPTIONS = [{value:'deepseek-flash'}]`；"大模型"卡片增加"每日 token 上限"输入框和"今日用量 / 本月用量"显示）、相关已有测试中的默认值断言
 
 **Interfaces:**
 - Produces:
@@ -135,6 +135,8 @@ frontend/src/
     - 客户端默认用 `net.httpx_client(settings)`（走代理设置），调用方可注入。
     - 日志只记模型名、耗时、token 数、错误种类。
     - 新增参数 `max_tokens: int | None`（非空时放入请求体）。
+    - 输出被截断：响应 `finish_reason == "length"`（流式取最后分片的 `finish_reason`）时，`ChatResult.truncated = True`。`llm/service.call` 遇到截断自动用 2 倍 `max_tokens` 重试一次（不超过 8000）；仍截断则返回结果并让调用方把该段标为"输出不完整"，界面提示，不当作完整结果使用。
+    - `ChatResult` 增加 `truncated: bool` 与 `served_model: str`（响应里的 `model` 字段）。
   - `estimate_tokens(text: str) -> int`（`ceil(len(text) / 1.5)`）；`estimate_messages(messages) -> int`。
   - `004_llm.sql`：
     ```sql
@@ -164,6 +166,7 @@ def test_chat_disabled_and_no_key(): ...
 def test_chat_never_logs_prompt(caplog): ...                         # 日志里没有消息原文
 def test_default_model_is_deepseek_flash(): ...
 def test_max_tokens_sent_when_given(): ...
+def test_truncated_output_retried_with_larger_limit(ctx): ...  # finish_reason=length → 用 2 倍上限重试一次；仍截断 → truncated=True
 # test_llm_service.py
 def test_usage_recorded_per_call(ctx): ...
 def test_cache_hit_not_billed(ctx): ...              # 第二次相同请求不发 HTTP，today.tokens 不增加
@@ -380,7 +383,7 @@ it('无新闻的标的显示"无新闻"', ...)
 **Files:**
 - Create: `frontend/src/briefing/TemplateDrawer.tsx`、`frontend/src/briefing/TemplateDrawer.test.tsx`
 
-**内容:** antd `Drawer`：要点条数（3 / 4 / 5）、口吻、关注重点、补充要求（多行，≤ 500 字）、模型（空 = 用设置默认；可选 `deepseek-flash` / `deepseek-v4-pro` 或手填）；"保存"、"恢复默认"（确认框）；字段错误显示在对应输入框下（后端 422 的 `field`）。注明"防幻觉规则始终生效，不能在模板里关闭"。
+**内容:** antd `Drawer`：要点条数（3 / 4 / 5）、口吻、关注重点、补充要求（多行，≤ 500 字）、模型（空 = 用设置默认；可选 `deepseek-flash` 或手填）；"保存"、"恢复默认"（确认框）；字段错误显示在对应输入框下（后端 422 的 `field`）。注明"防幻觉规则始终生效，不能在模板里关闭"。
 
 - [ ] **Step 1: 写失败测试**：保存成功、422 字段错误显示、恢复默认需确认。
 - [ ] **Step 2–4:** 确认失败 → 实现 → 通过

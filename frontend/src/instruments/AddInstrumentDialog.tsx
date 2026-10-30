@@ -100,7 +100,7 @@ export function AddInstrumentDialog({ open, onClose }: Props) {
                 cursor: 'pointer',
                 padding: '4px 8px',
                 borderRadius: 4,
-                border: chosen?.kind === h.kind && chosen.code === h.code ? '1px solid #1677ff' : '1px solid transparent',
+                border: chosen?.kind === h.kind && chosen.code === h.code ? '1px solid var(--accent)' : '1px solid transparent',
               }}
             >
               <Tag>{KIND_LABEL[h.kind]}</Tag>

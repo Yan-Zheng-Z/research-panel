@@ -1,2 +1,248 @@
-html, body, #root { height: 100%; margin: 0; }
-body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+/* 玻璃质感主题：浅色 / 深色跟随系统（App 在 <html> 上设置 data-theme） */
+:root {
+  --accent: #4f8cff;
+  --r-lg: 20px;
+  --r-md: 12px;
+  --r-sm: 9px;
+  --blur: 28px;
+  --sat: 1.8;
+  --gap: 10px;
+
+  --tint: 255, 255, 255;
+  --ink: #1b2333;
+  --ink-2: #5b6577;
+  --line-a: 0.55;
+  --edge: 15, 23, 42;
+  --edge-a: 0.08;
+  --a-rail: 0.42;
+  --a-pane: 0.5;
+  --a-main: 0.38;
+  --a-card: 0.55;
+  --a-input: 0.62;
+  --a-top: 0.48;
+  --a-pop: 0.78;
+  --solid: #f4f6fb;
+  --hilite: 0.55;
+  --shadow: 0 8px 32px rgba(31, 45, 80, 0.12), 0 1px 2px rgba(31, 45, 80, 0.06);
+  --backdrop:
+    radial-gradient(900px 600px at 8% 0%, #c9dcff 0%, transparent 60%),
+    radial-gradient(700px 500px at 100% 20%, #ffd9ec 0%, transparent 55%),
+    radial-gradient(800px 600px at 60% 110%, #d4f3ea 0%, transparent 60%),
+    #eef2f8;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  --tint: 13, 21, 36;
+  --ink: #e7ecf5;
+  --ink-2: #93a0b8;
+  --line-a: 0.1;
+  --edge: 0, 0, 0;
+  --edge-a: 0.35;
+  --a-rail: 0.55;
+  --a-pane: 0.58;
+  --a-main: 0.45;
+  --a-card: 0.62;
+  --a-input: 0.7;
+  --a-top: 0.55;
+  --a-pop: 0.86;
+  --solid: #141b2b;
+  --hilite: 0.25;
+  --shadow: 0 10px 40px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --backdrop:
+    radial-gradient(900px 600px at 5% 0%, #1d3a7a 0%, transparent 60%),
+    radial-gradient(700px 500px at 100% 25%, #4a1f5c 0%, transparent 55%),
+    radial-gradient(800px 600px at 55% 115%, #0f4a48 0%, transparent 60%),
+    #0a0f1a;
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+body {
+  font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  color: var(--ink);
+  background: var(--backdrop);
+  background-attachment: fixed;
+}
+
+/* ---------- 玻璃基础 ---------- */
+.glass {
+  --a: var(--a-main);
+  position: relative;
+  background: rgba(var(--tint), var(--a));
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--sat));
+  backdrop-filter: blur(var(--blur)) saturate(var(--sat));
+  border: 1px solid rgba(255, 255, 255, var(--line-a));
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, calc(var(--line-a) + 0.1));
+  box-sizing: border-box;
+}
+/* 顶部一道柔光 */
+.glass::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.35) 0%, rgba(255, 255, 255, 0) 38%);
+  opacity: var(--hilite);
+  mix-blend-mode: soft-light;
+}
+.glass > * {
+  position: relative;
+}
+
+/* ---------- 外壳布局 ---------- */
+.shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: transparent;
+}
+.g-top {
+  --a: var(--a-top);
+  margin: var(--gap) var(--gap) 0;
+  height: 48px;
+  flex: none;
+  border-radius: var(--r-md);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+}
+.g-logo {
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+.g-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding: var(--gap);
+}
+.g-rail {
+  --a: var(--a-rail);
+  border-radius: var(--r-lg);
+  margin-right: var(--gap);
+  flex: none;
+}
+.g-pane {
+  --a: var(--a-pane);
+  border-radius: var(--r-lg);
+  overflow: auto;
+}
+.g-main {
+  --a: var(--a-main);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+.g-ai {
+  --a: var(--a-pane);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+.g-split {
+  width: var(--gap);
+  flex: none;
+  cursor: col-resize;
+}
+.g-gap {
+  width: var(--gap);
+  flex: none;
+}
+
+/* 图标栏按钮 */
+.g-ico.ant-btn {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  font-size: 19px;
+  border-radius: 12px;
+  color: var(--ink-2);
+}
+.g-ico.on.ant-btn,
+.g-ico.on.ant-btn:hover {
+  background: rgba(79, 140, 255, 0.18);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px rgba(79, 140, 255, 0.35);
+}
+
+/* 工作空间胶囊按钮 */
+.g-pill.ant-btn {
+  border-radius: 999px;
+  background: rgba(var(--tint), 0.5);
+  border-color: rgba(255, 255, 255, var(--line-a));
+}
+
+/* 标的列表行 */
+.g-row {
+  border-radius: var(--r-sm);
+  padding: 6px 8px;
+  margin-bottom: 2px;
+  transition: background 0.15s;
+}
+.g-row:hover {
+  background: rgba(var(--tint), 0.45);
+}
+.g-row.on {
+  background: rgba(79, 140, 255, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(79, 140, 255, 0.3);
+}
+.g-muted {
+  color: var(--ink-2);
+}
+
+/* ---------- antd 组件玻璃化 ---------- */
+.ant-card {
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.4);
+  border-color: rgba(255, 255, 255, var(--line-a)) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, calc(var(--line-a) * 0.6));
+}
+.ant-input-affix-wrapper,
+.ant-input-outlined,
+.ant-input-number-outlined,
+.ant-select-outlined .ant-select-selector,
+.ant-picker-outlined {
+  box-shadow: inset 0 1px 2px rgba(var(--edge), calc(var(--edge-a) + 0.02));
+}
+.ant-input-outlined:focus,
+.ant-input-outlined:focus-within,
+.ant-input-affix-wrapper-focused,
+.ant-input-number-focused,
+.ant-select-focused .ant-select-selector,
+.ant-picker-focused {
+  box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.22), inset 0 1px 2px rgba(var(--edge), var(--edge-a)) !important;
+}
+.ant-btn-primary:not(:disabled):not(.ant-btn-dangerous) {
+  background: linear-gradient(180deg, #6aa0ff, #3f7cf6);
+  box-shadow: 0 4px 14px rgba(79, 140, 255, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.ant-btn-primary:not(:disabled):not(.ant-btn-dangerous):hover {
+  background: linear-gradient(180deg, #7cabff, #4f8cff);
+}
+/* 弹窗、下拉、气泡：更不透明的玻璃 */
+.ant-modal .ant-modal-content,
+.ant-dropdown .ant-dropdown-menu,
+.ant-select-dropdown,
+.ant-popover .ant-popover-inner,
+.ant-picker-dropdown .ant-picker-panel-container,
+.ant-message-notice-content {
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--sat));
+  backdrop-filter: blur(var(--blur)) saturate(var(--sat));
+  border: 1px solid rgba(255, 255, 255, var(--line-a));
+}
+.ant-modal .ant-modal-content {
+  border-radius: var(--r-lg);
+}
+
+/* 不支持模糊时退回实色，保证可读 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass {
+    background: var(--solid);
+  }
+}

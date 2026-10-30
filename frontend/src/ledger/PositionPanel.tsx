@@ -49,7 +49,7 @@ export function PositionPanel() {
           录入流水
         </Button>
       </div>
-      {rows.length === 0 && <div style={{ color: '#8c8c8c', marginBottom: 12 }}>暂无持仓，点击“录入流水”添加。</div>}
+      {rows.length === 0 && <div style={{ color: 'var(--ink-2)', marginBottom: 12 }}>暂无持仓，点击“录入流水”添加。</div>}
       {rows.map((p) => (
         <Card key={p.account.id} size="small" title={p.account.name + (p.closed ? '（已清仓）' : '')} style={{ marginBottom: 12 }}>
           <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
@@ -57,7 +57,7 @@ export function PositionPanel() {
             <div>
               摊薄成本：{money(p.diluted_unit)}
               <Tooltip title={HINT}>
-                <span role="img" aria-label="成本说明" style={{ marginLeft: 4, cursor: 'help', color: '#1677ff' }}>
+                <span role="img" aria-label="成本说明" style={{ marginLeft: 4, cursor: 'help', color: 'var(--accent)' }}>
                   (?)
                 </span>
               </Tooltip>

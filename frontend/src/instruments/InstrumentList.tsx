@@ -16,19 +16,17 @@ function Row({ inst, closed, onRemove }: { inst: Instrument; closed?: boolean; o
       tabIndex={0}
       onClick={() => select(inst)}
       onKeyDown={(e) => e.key === 'Enter' && select(inst)}
+      className={active ? 'g-row on' : 'g-row'}
       style={{
         cursor: 'pointer',
-        padding: '4px 6px',
-        borderRadius: 4,
         opacity: closed ? 0.5 : 1,
-        background: active ? 'rgba(22,119,255,0.12)' : undefined,
         display: 'flex',
         alignItems: 'center',
         gap: 4,
       }}
     >
       <span style={{ flex: 1, minWidth: 0 }}>
-        {inst.name} <span style={{ color: '#8c8c8c' }}>{inst.code}</span>
+        {inst.name} <span className="g-muted">{inst.code}</span>
       </span>
       <Tag style={{ margin: 0 }}>{KIND_LABEL[inst.kind]}</Tag>
       {closed && <Tag style={{ margin: 0 }}>已清仓</Tag>}
@@ -72,17 +70,17 @@ export function InstrumentList() {
         </Button>
       </div>
       <h4 style={{ margin: '12px 0 4px' }}>持仓</h4>
-      {groups.size === 0 && <div style={{ color: '#8c8c8c' }}>暂无持仓</div>}
+      {groups.size === 0 && <div className="g-muted">暂无持仓</div>}
       {[...groups].map(([account, list]) => (
         <div key={account}>
-          <div style={{ color: '#8c8c8c', fontSize: 12, margin: '6px 0 2px' }}>{account}</div>
+          <div className="g-muted" style={{ fontSize: 12, margin: '10px 0 4px' }}>{account}</div>
           {list.map((p) => (
             <Row key={p.instrument.id} inst={p.instrument} closed={p.closed} />
           ))}
         </div>
       ))}
       <h4 style={{ margin: '12px 0 4px' }}>关注</h4>
-      {watchList.length === 0 && <div style={{ color: '#8c8c8c' }}>暂无关注</div>}
+      {watchList.length === 0 && <div className="g-muted">暂无关注</div>}
       {watchList.map((w) => (
         <Row key={w.id} inst={w} onRemove={() => unwatch.mutate(w.id)} />
       ))}

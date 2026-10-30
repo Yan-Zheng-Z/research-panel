@@ -65,7 +65,7 @@ export function WorkspaceSwitcher() {
           },
         }}
       >
-        <Button>{current?.name ?? '…'} ▾</Button>
+        <Button className="g-pill">{current?.name ?? '…'} ▾</Button>
       </Dropdown>
       <Modal
         title="新建空间"

@@ -1,5 +1,4 @@
 import { useCallback, useRef, useState } from 'react'
-import { Layout as AntLayout, theme } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { WorkspaceList } from '../api/types'
@@ -29,7 +28,7 @@ function Splitter({ onDrag }: { onDrag: (dx: number) => void }) {
         onDrag(e.clientX - last.current)
         last.current = e.clientX
       }}
-      style={{ width: 4, cursor: 'col-resize', flex: 'none' }}
+      className="g-split"
     />
   )
 }
@@ -37,7 +36,6 @@ function Splitter({ onDrag }: { onDrag: (dx: number) => void }) {
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
 export function Shell() {
-  const { token } = theme.useToken()
   const { selected } = useSelection()
   const [module, setModule] = useState<ModuleId>('archive')
   const [layout, setLayout] = useState<Layout>(loadLayout)
@@ -54,34 +52,35 @@ export function Shell() {
   }, [])
 
   const active = MODULES.find((m) => m.id === module)!
-  const border = `1px solid ${token.colorBorderSecondary}`
 
   return (
-    <AntLayout style={{ height: '100vh', background: token.colorBgLayout }}>
-      <header style={{ height: 48, display: 'flex', alignItems: 'center', gap: 12, padding: '0 12px', borderBottom: border, background: token.colorBgContainer }}>
-        <strong>投研面板</strong>
-        <WorkspaceSwitcher />
+    <div className="shell">
+      <header className="glass g-top">
+        <span className="g-logo">投研面板</span>
+        <span style={{ marginLeft: 'auto' }}>
+          <WorkspaceSwitcher />
+        </span>
       </header>
-      <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-        <div style={{ borderRight: border, background: token.colorBgContainer }}>
+      <div className="g-body">
+        <div className="glass g-rail">
           <IconRail active={module} onChange={setModule} />
         </div>
         {WITH_INSTRUMENT_PANE.includes(module) && (
           <>
-            <div data-testid="instrument-pane" style={{ width: layout.listWidth, flex: 'none', padding: 12, boxSizing: 'border-box', background: token.colorBgContainer }}>
+            <div data-testid="instrument-pane" className="glass g-pane" style={{ width: layout.listWidth, flex: 'none', padding: 12 }}>
               <InstrumentList />
             </div>
             <Splitter onDrag={(dx) => update({ listWidth: clamp(layout.listWidth + dx, 180, 480) })} />
           </>
         )}
-        <main style={{ flex: 1, minWidth: 0, background: token.colorBgContainer }}>
+        <main className="glass g-main" style={{ flex: 1, minWidth: 0 }}>
           {module === 'settings' ? <SettingsPage key={currentWs} /> : module === 'archive' && selected ? <PositionPanel /> : <Placeholder phase={active.phase} />}
         </main>
-        {!layout.sidebarCollapsed && <Splitter onDrag={(dx) => update({ sidebarWidth: clamp(layout.sidebarWidth - dx, 240, 560) })} />}
-        <div style={{ width: layout.sidebarCollapsed ? 32 : layout.sidebarWidth, flex: 'none', borderLeft: border, background: token.colorBgContainer }}>
+        {layout.sidebarCollapsed ? <div className="g-gap" /> : <Splitter onDrag={(dx) => update({ sidebarWidth: clamp(layout.sidebarWidth - dx, 240, 560) })} />}
+        <div className="glass g-ai" style={{ width: layout.sidebarCollapsed ? 36 : layout.sidebarWidth, flex: 'none' }}>
           <AiSidebar collapsed={layout.sidebarCollapsed} onToggle={() => update({ sidebarCollapsed: !layout.sidebarCollapsed })} />
         </div>
       </div>
-    </AntLayout>
+    </div>
   )
 }

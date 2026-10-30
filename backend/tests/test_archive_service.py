@@ -130,6 +130,8 @@ def test_failed_refresh_records_error(ctx, stock, monkeypatch):
 
 
 def test_stale_block_returned_and_refreshed_in_background(ctx, stock, fake_fetch, clock):
+    # store.put_block stamps fetched_at with the real clock, so start from real time
+    clock["now"] = datetime.now(CN_TZ)
     service.refresh_block(ctx, stock, "valuation")
     fake_fetch.clear()
     r = service.read_block(ctx, stock, "valuation")

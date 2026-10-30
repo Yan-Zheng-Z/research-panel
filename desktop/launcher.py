@@ -19,7 +19,7 @@ if __package__ in (None, ""):  # run as `python desktop/launcher.py`
 
 import uvicorn
 
-from panel import settings_store, workspaces
+from panel import net, settings_store, workspaces
 from panel.context import AppContext
 from panel.main import create_app
 from panel.paths import load_data_root
@@ -146,6 +146,7 @@ def smoke() -> int:
             os.environ["RESEARCH_PANEL_APPDATA"] = str(Path(tmp) / "roaming")
             os.environ["LOCALAPPDATA"] = str(Path(tmp) / "local")
             _ensure_std_streams()
+            net.ensure_ascii_ca_bundle()
             try:
                 import akshare  # noqa: F401  (packaged build must bundle it fully)
             except Exception as e:  # noqa: BLE001
@@ -241,6 +242,7 @@ def main(argv=None) -> int:
     if args.smoke:
         return smoke()
     _ensure_std_streams()
+    net.ensure_ascii_ca_bundle()
 
     from desktop import single_instance, webview2
 

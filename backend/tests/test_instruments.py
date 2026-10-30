@@ -127,7 +127,7 @@ def test_search_api_offline(client):
 def test_selfcheck_api_disabled(client):
     client.patch("/api/settings", json={"network.akshare_enabled": False})
     j = client.post("/api/system/selfcheck").json()
-    assert {r["name"] for r in j} == {"stocks", "funds"} and not any(r["ok"] for r in j)
+    assert {r["name"] for r in j} == {"stocks", "funds", "trade_calendar"} and not any(r["ok"] for r in j)
 
 
 def test_search_with_cache_does_not_fetch_on_request_thread(

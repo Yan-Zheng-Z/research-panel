@@ -6,11 +6,13 @@ import pandas as pd
 
 from panel.data import akshare_universe
 from panel.data.source import DataUnavailable, call_source
+from panel.market.calendar import fetch_trade_calendar
 
 # name -> zero-arg adapter returning a DataFrame; later phases register more here.
 REGISTRY: dict[str, Callable[[], pd.DataFrame]] = {
     "stocks": akshare_universe.fetch_stocks,
     "funds": akshare_universe.fetch_funds,
+    "trade_calendar": fetch_trade_calendar,
 }
 
 

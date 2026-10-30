@@ -66,4 +66,4 @@ def test_selfcheck_reports_each_adapter(conn, monkeypatch):
 
 
 def test_selfcheck_registry_has_phase1_adapters():
-    assert set(selfcheck.REGISTRY) == {"stocks", "funds"}
+    assert set(selfcheck.REGISTRY) == {"stocks", "funds", "trade_calendar"}

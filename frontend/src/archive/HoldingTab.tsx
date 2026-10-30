@@ -9,6 +9,10 @@ import { TransactionDialog } from '../ledger/TransactionDialog'
 const HINT = '摊薄成本：把卖出收回的钱和分红都算进成本，与券商 App 显示一致。持仓均价：只按买入价格平均。'
 const KIND_TEXT: Record<PriceKind, string> = { realtime: '实时', close: '收盘', nav: '净值', estimate: '估算' }
 
+/** 净值 / 估算价按 4 位小数显示，其余 2 位 */
+const priceText = (v: string | null, kind: PriceKind | null) =>
+  v != null && v !== '' && (kind === 'nav' || kind === 'estimate') && Number.isFinite(Number(v)) ? Number(v).toFixed(4) : money(v)
+
 const signed = (v: string | null, text: string) => (v != null && Number(v) > 0 ? '+' + text : text)
 
 export function HoldingTab({ instrument }: { instrument: Instrument }) {
@@ -58,7 +62,7 @@ export function HoldingTab({ instrument }: { instrument: Instrument }) {
               </div>
               <div>持仓均价：{money(p.avg_unit)}</div>
               <div>
-                <span>{`现价：${money(p.price)}`}</span>
+                <span>{`现价：${priceText(p.price, p.price_kind)}`}</span>
                 {p.price != null && p.price_kind && (
                   <span className="g-muted" style={{ marginLeft: 6, fontSize: 12 }}>
                     <span style={{ border: '1px solid currentColor', borderRadius: 4, padding: '0 4px' }}>{KIND_TEXT[p.price_kind]}</span>

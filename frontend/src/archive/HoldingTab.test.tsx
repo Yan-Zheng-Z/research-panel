@@ -61,3 +61,13 @@ it('持仓页价格缺失显示 —', async () => {
   expect(await screen.findByText('现价：—')).toBeInTheDocument()
   expect(screen.getByText('浮动盈亏：—')).toBeInTheDocument()
 })
+
+it('基金净值/估算价格显示 4 位小数，股票 2 位', async () => {
+  holding.rows = [{ ...row, price: '1.23456', price_kind: 'nav' }]
+  const { unmount } = renderTab(fund)
+  expect(await screen.findByText('现价：1.2346')).toBeInTheDocument()
+  unmount()
+  holding.rows = [{ ...row, price: '12.3456', price_kind: 'close' }]
+  renderTab(stock)
+  expect(await screen.findByText('现价：12.35')).toBeInTheDocument()
+})

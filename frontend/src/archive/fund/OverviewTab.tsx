@@ -209,7 +209,7 @@ export function OverviewTab({ instrument }: { instrument: Instrument }) {
                 { title: '类别', dataIndex: 'kind' },
                 { title: '周期', dataIndex: 'period' },
                 { title: '收益', dataIndex: 'return_pct', render: (v: number | null) => <span style={{ color: pnlColor(v) }}>{pct(v)}</span> },
-                { title: '最大回撤', dataIndex: 'max_drawdown_pct', render: (v: number | null) => pct(v) },
+                { title: '最大回撤', dataIndex: 'max_drawdown_pct', render: (v: number | null) => pct(v == null ? v : -Math.abs(v)) }, // 与指标卡一致显示为负
                 { title: '排名', dataIndex: 'rank' },
               ]}
             />

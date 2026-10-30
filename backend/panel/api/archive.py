@@ -1,5 +1,6 @@
 """Archive API: cached dataset blocks plus derived blocks computed from them."""
 
+import logging
 from collections.abc import Callable
 from typing import Any, Literal
 
@@ -9,6 +10,8 @@ from panel.archive import datasets, metrics, service
 from panel.archive.datasets import Instrument, market_instrument
 from panel.errors import ApiError
 from panel.instruments import repo
+
+log = logging.getLogger("panel.archive")
 
 router = APIRouter()
 
@@ -140,18 +143,29 @@ def _check_name(inst: Instrument, name: str) -> None:
         raise ApiError(404, "该标的没有此数据")
 
 
+def _transformed(result: dict, name: str, fn: Callable[[], Any]) -> dict:
+    """Apply a transform; a failure fails only this block (spec 7.1), never a 500."""
+    try:
+        result["data"] = fn()
+    except Exception as e:  # noqa: BLE001
+        log.exception("archive transform %s failed", name)
+        result.update(status="error", data=None, stale=False, error=f"数据处理失败：{e!r}")
+    return result
+
+
 def _block(ctx, inst: Instrument, name: str, period: str, refresh: bool) -> dict:
     get = service.refresh_block if refresh else service.read_block
     if datasets.spec_for(inst["kind"], name) is not None:
         result = get(ctx, inst, name)
         if name == "kline" and result["data"] is not None:
-            result["data"] = metrics.resample(result["data"], period)
+            data = result["data"]
+            return _transformed(result, name, lambda: metrics.resample(data, period))
         return result
     deps, transform = DERIVED[inst["kind"]][name]
     blocks = [get(ctx, _dep_instrument(inst, scope, n), n) for scope, n in deps]
     result = _combine(blocks)
     if result["status"] == "ok":
-        result["data"] = transform(inst, blocks)
+        return _transformed(result, name, lambda: transform(inst, blocks))
     return result
 
 

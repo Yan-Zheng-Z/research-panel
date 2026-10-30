@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Radio, Switch } from 'antd'
+import { Button, Radio, Switch } from 'antd'
 import { Stat } from '../Stat'
 import type { EChartsOption } from 'echarts'
 import { Chart } from '../../charts/Chart'
@@ -164,6 +164,13 @@ export function OverviewTab({ instrument }: { instrument: Instrument }) {
         {() =>
           !sorted.length ? (
             <div className="g-muted">暂无</div>
+          ) : overlay && !indexRows && index.block?.status === 'error' ? (
+            <div>
+              <div className="g-muted">沪深 300 获取失败：{index.block.error ?? '数据暂不可用'}</div>
+              <Button size="small" style={{ marginTop: 8 }} onClick={() => void index.refresh().catch(() => undefined)}>
+                重试
+              </Button>
+            </div>
           ) : overlay && !indexRows ? (
             <div className="g-muted">正在获取沪深 300…</div>
           ) : (

@@ -57,7 +57,9 @@ it('切换标的后只剩一个头部，显示新标的', async () => {
   let pick: (i: Instrument) => void = () => {}
   function Switch() {
     const [inst, setInst] = useState(a)
-    pick = setInst
+    useEffect(() => {
+      pick = setInst
+    }, [])
     return <Pick inst={inst} />
   }
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })

@@ -38,7 +38,7 @@ vi.mock('../../api/client', () => {
       if (path.includes('/blocks/kline')) return ok([])
       if (path.includes('/blocks/metrics'))
         return ok({ returns: { '1m': 0.0123, '3m': -0.0456, '1y': 0.2, '3y': null, since_inception: 1.5 }, max_drawdown: -0.25, volatility: 0.18, sharpe: 0.87, based_on: 'acc' })
-      if (path.includes('/blocks/ranking')) return ok([{ kind: '同类', period: '近1年', return_pct: 12.3, max_drawdown_pct: -8.1, rank: '123/4567' }])
+      if (path.includes('/blocks/ranking')) return ok([{ kind: '同类', period: '近1年', return_pct: 12.3, max_drawdown_pct: 8.1, rank: '123/4567' }])
       if (path.includes('/blocks/overview'))
         return ok([{ full_name: '某某基金', fund_type: '混合型', issue_date: '', inception: '2010-01-01 / 1.5亿份', net_assets: '101.09亿元（截止至：2026年09月30日）', shares: '', company: '某基金公司', custodian: '', managers: '', dividends: '', mgmt_fee: '1.20%（每年）', custody_fee: '0.20%（每年）', sales_fee: '0.00%', max_subscribe_fee: '1.50%', benchmark: '沪深300*80%', tracking: '' }])
       if (path.includes('/blocks/premium')) return ok({ date: '2026-10-30', close: 1.234, nav: 1.231, premium_pct: 0.2439 })
@@ -122,6 +122,7 @@ it('概览显示费率与基金公司，原样展示', async () => {
 it('同类排名表显示 rank', async () => {
   renderIt(<OverviewTab instrument={fund} />)
   expect(await screen.findByText('123/4567')).toBeInTheDocument()
+  expect(screen.getByText('-8.10%')).toBeInTheDocument() // drawdown shown negative, like the metrics card
 })
 
 it('场外基金头部显示估算净值和估算标签', async () => {

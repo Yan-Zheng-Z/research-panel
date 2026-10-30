@@ -153,3 +153,18 @@ def test_akshare_disabled_api(client, stock_id, fake_fetch):
     # cached data is still served, with the reason the refresh failed
     assert r["status"] == "ok" and r["data"] and r["error"] == "联网取数已在设置中关闭"
     assert r["last_success_at"] is not None
+
+
+def test_derived_transform_failure_is_block_error_not_500(client, stock_id, fake_fetch, monkeypatch):
+    from panel.archive import metrics
+
+    def boom(rows):
+        raise KeyError("营业总收入")  # e.g. upstream renamed a column
+
+    monkeypatch.setattr(metrics, "financial_summary", boom)
+    r = client.post(f"/api/archive/{stock_id}/blocks/fin_summary/refresh")
+    assert r.status_code == 200
+    b = r.json()
+    assert b["status"] == "error" and b["data"] is None and "数据处理失败" in b["error"]
+    # other blocks are unaffected
+    assert client.get(f"/api/archive/{stock_id}/blocks/financials").json()["status"] == "ok"

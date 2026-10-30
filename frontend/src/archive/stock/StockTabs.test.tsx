@@ -10,7 +10,7 @@ import type { Instrument } from '../../api/types'
 const loading = { status: 'loading', data: null, fetched_at: null, source: null, error: null, last_success_at: null, stale: false }
 const ok = (data: unknown) => ({ ...loading, status: 'ok', data, fetched_at: '2026-10-30T15:31:00' })
 
-const state = vi.hoisted(() => ({ files: [] as unknown[], downloadError: null as string | null }))
+const state = vi.hoisted(() => ({ files: [] as unknown[], downloadError: null as string | null, indexError: false }))
 
 vi.mock('../../api/client', () => {
   class ApiError extends Error {}
@@ -25,6 +25,8 @@ vi.mock('../../api/client', () => {
           { date: '2026-10-28', open: 10, high: 11, low: 9, close: 10.5, volume: 100, amount: 1e8, turnover: 0.0121 },
           { date: '2026-10-29', open: 10.5, high: 12, low: 10, close: 11, volume: 120, amount: 2e8, turnover: 0.015 },
         ])
+      if (path.includes('/blocks/index') && state.indexError)
+        return { ...loading, status: 'error', error: '指数源超时' }
       if (path.includes('/blocks/index')) return ok([{ date: '2026-10-28', close: 4000 }, { date: '2026-10-29', close: 4040 }])
       if (path.includes('/blocks/valuation'))
         return ok([{ date: '2026-10-29', close: 11, pct: 50, total_mv: 1.2e12, float_mv: 1e12, pe_ttm: 20.5, pe_static: 21, pb: 7.1 }])
@@ -59,6 +61,7 @@ const setOptions = () => vi.mocked(echarts.init).mock.results.flatMap((r) => (r.
 beforeEach(() => {
   state.files = []
   state.downloadError = null
+  state.indexError = false
   vi.mocked(api).mockClear()
   vi.mocked(echarts.init).mockClear()
 })
@@ -111,4 +114,14 @@ it('研报不显示盈利预测，已有同源文档显示已保存', async () =
 it('非盘中换手率按小数换算为百分比', async () => {
   renderIt(<OverviewTab instrument={stock} />)
   expect(await screen.findByText('1.50%')).toBeInTheDocument()
+})
+
+it('沪深 300 获取失败时显示错误而不是一直等待', async () => {
+  state.indexError = true
+  renderIt(<OverviewTab instrument={stock} />)
+  await waitFor(() => expect(calls().some((p) => p.includes('/blocks/kline'))).toBe(true))
+  fireEvent.click(screen.getByRole('switch', { name: /叠加沪深 300/ }))
+  expect(await screen.findByText(/沪深 300 获取失败/)).toBeInTheDocument()
+  expect(screen.getByText(/指数源超时/)).toBeInTheDocument()
+  expect(screen.queryByText('正在获取沪深 300…')).toBeNull()
 })

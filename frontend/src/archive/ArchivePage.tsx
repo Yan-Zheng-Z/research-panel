@@ -1,5 +1,5 @@
 import { Tabs } from 'antd'
-import { Placeholder } from '../shell/Placeholder'
+import { Empty } from 'antd'
 import { useSelection } from '../state/selection'
 import { ArchiveHeader } from './ArchiveHeader'
 import { HoldingTab } from './HoldingTab'
@@ -12,7 +12,7 @@ const FUND_TABS = ['概览', '基金经理', '持仓穿透', '公告', '我的�
 function TabBody({ label, instrument }: { label: string; instrument: Instrument }) {
   if (label === '我的持仓') return <HoldingTab instrument={instrument} />
   if (label === '概览' && instrument.kind !== 'fund') return <IntradayPanel instrumentId={instrument.id} />
-  return <Placeholder phase="后续任务" />
+  return <Empty description="该标签页即将提供" />
 }
 
 export function ArchivePage() {

@@ -75,18 +75,19 @@ export function IntradayPanel({ instrumentId }: { instrumentId: number }) {
   const intraday = useQuery({
     queryKey: ['intraday', instrumentId],
     queryFn: () => api<Block<Intraday>>(`/api/quotes/${instrumentId}/intraday`),
-    refetchInterval: interval,
+    refetchInterval: (q) => (q.state.data?.status === 'loading' ? 2000 : interval),
   })
   const quote = useQuote(instrumentId)
   const q: Quote | null = quote.data?.data ?? null
-  const closed = market.data != null && market.data.session !== 'open'
+  const session = market.data?.session
+  const label = session === 'lunch' ? '午间休市' : session === 'pre' ? '未开盘' : session === 'post' || session === 'closed' ? '已收盘' : null
   const block = intraday.data
   const opt = useMemo(() => (block?.data ? option(block.data, q?.prev_close ?? null) : null), [block?.data, q?.prev_close])
 
   return (
     <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 8 }}>
       <div style={{ flex: '1 1 420px', minWidth: 0 }}>
-        <DataBlock title={closed ? '分时（已收盘）' : '分时'} block={block} onRetry={() => void intraday.refetch()}>
+        <DataBlock title={label ? `分时（${label}）` : '分时'} block={block} onRetry={() => void intraday.refetch()}>
           {(d) => (d.rows.length === 0 ? <div className="g-muted">暂无分时数据</div> : opt && <Chart option={opt} height={260} />)}
         </DataBlock>
       </div>

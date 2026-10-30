@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { Button, Tag } from 'antd'
+import { Button, Tag, message } from 'antd'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 import { KIND_LABEL, type Instrument, type QuoteListItem } from '../api/types'
 import { mdHm, pnlColor } from '../format'
 import { useBlock } from './useBlock'
@@ -60,10 +60,15 @@ export function ArchiveHeader({ instrument }: { instrument: Instrument }) {
   async function refreshAll() {
     setBusy(true)
     try {
-      await Promise.allSettled([
+      const res = await Promise.allSettled([
         api(`/api/archive/${instrument.id}/refresh`, { method: 'POST' }),
         api('/api/quotes/refresh', { method: 'POST' }),
       ])
+      const bad = res.find((r) => r.status === 'rejected')
+      if (bad) {
+        const e = (bad as PromiseRejectedResult).reason
+        void message.error(e instanceof ApiError ? e.message : '刷新失败')
+      }
       for (const key of ['block', 'quote', 'quotes', 'intraday', 'holding']) void qc.invalidateQueries({ queryKey: [key] })
     } finally {
       setBusy(false)

@@ -25,6 +25,6 @@ export function useQuote(instrumentId: number, enabled = true) {
     queryKey: ['quote', instrumentId],
     queryFn: () => api<Block<Quote>>(`/api/quotes/${instrumentId}`),
     enabled,
-    refetchInterval: interval,
+    refetchInterval: (q) => (q.state.data?.status === 'loading' ? 2000 : interval),
   })
 }

@@ -1,0 +1,195 @@
+"""Background jobs: intraday quotes, fund estimates, post-close update, calendar.
+
+One daemon thread runs `tick()` every few seconds; jobs run serially inside it. The
+runner caches nothing from `ctx` (connection / workspace are read fresh each tick) and
+the services it calls guard their own writes against a workspace switch.
+"""
+
+import logging
+import threading
+from collections.abc import Callable
+from datetime import date, datetime, time, timedelta
+
+from panel import net, settings_store
+from panel.archive import datasets
+from panel.archive import service as archive_service
+from panel.data import source as data_source
+from panel.market import calendar as cal
+from panel.clock import now_cn_aware, to_cn
+from panel.quotes import service as quotes_service
+
+log = logging.getLogger("panel.jobs")
+
+TICK_SECONDS = 5.0
+ESTIMATE_SECONDS = 300
+POST_CLOSE_AT = time(15, 30)
+POST_CLOSE_RETRY = timedelta(minutes=10)
+POST_CLOSE_KEY = "job:post_close"
+
+
+def beijing_now() -> datetime:
+    return now_cn_aware()
+
+
+class JobRunner:
+    def __init__(self, ctx, now: Callable[[], datetime] = beijing_now):
+        self.ctx = ctx
+        self.now = now
+        self._last_quotes: datetime | None = None
+        self._last_estimates: datetime | None = None
+        self._last_post_close_try: tuple[str, datetime] | None = None  # (workspace, when)
+        self._calendar_day: date | None = None
+        self._post_close_done: tuple[str, date] | None = None  # (workspace, target) finished
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # ---- lifecycle ----
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="job-runner", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        t = self._thread
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=5)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.tick()
+            except Exception:  # noqa: BLE001 - never leave the loop
+                log.exception("job tick failed")
+            self._stop.wait(TICK_SECONDS)
+
+    # ---- one pass ----
+
+    def tick(self) -> list[str]:
+        ctx = self.ctx
+        with ctx.lock:
+            if ctx.conn is None:
+                return []
+            ws = ctx.workspace_id
+            settings = settings_store.get_all(ctx.conn)
+            calendar = cal.load_calendar(ctx.conn)
+            fund_tracked = bool(quotes_service.tracked(ctx.conn, ("fund",)))
+            last_post = _date_of(data_source.last_success(ctx.conn, POST_CLOSE_KEY))
+        if not net.akshare_allowed(settings):
+            return []
+
+        done = self._post_close_done
+        if done and done[0] == ws and (last_post is None or last_post < done[1]):
+            last_post = done[1]
+        now = self.now()
+        local = to_cn(now)
+        today = local.date()
+        ran: list[str] = []
+
+        def run(name: str, fn) -> None:
+            ran.append(name)
+            try:
+                fn()
+            except Exception:  # noqa: BLE001 - one failing job must not stop the others
+                log.exception("job %s failed", name)
+
+        if self._calendar_day != today:
+            self._calendar_day = today
+            run("calendar", lambda: self._refresh_calendar(settings))
+            with ctx.lock:
+                if ctx.conn is not None:
+                    calendar = cal.load_calendar(ctx.conn)
+
+        session = calendar.session(now)
+        interval = timedelta(seconds=int(settings.get("refresh.intraday_seconds", 30)))
+        if session == "open":
+            if self._last_quotes is None or now - self._last_quotes >= interval:
+                self._last_quotes = now
+                run("quotes", lambda: quotes_service.refresh_quotes(ctx, today))
+            if fund_tracked and (
+                self._last_estimates is None
+                or now - self._last_estimates >= timedelta(seconds=ESTIMATE_SECONDS)
+            ):
+                self._last_estimates = now
+                run("estimates", lambda: quotes_service.refresh_estimates(ctx))
+
+        target = self._post_close_target(calendar, local)
+        if (
+            (last_post is None or last_post < target)
+            and (
+                self._last_post_close_try is None
+                or self._last_post_close_try[0] != ws
+                or now - self._last_post_close_try[1] >= POST_CLOSE_RETRY
+            )
+        ):
+            self._last_post_close_try = (ws, now)
+            run("post_close", lambda: self._post_close(today, target))
+        return ran
+
+    @staticmethod
+    def _post_close_target(calendar, local: datetime) -> date:
+        """The trading day whose close data must exist by now: today once it is a
+        trading day past 15:30, else the previous trading day."""
+        today = local.date()
+        if calendar.is_trading_day(today) and local.time() >= POST_CLOSE_AT:
+            return today
+        return calendar.last_trading_day(today - timedelta(days=1))
+
+    # ---- jobs ----
+
+    def _refresh_calendar(self, settings: dict) -> None:
+        with self.ctx.lock:
+            conn = self.ctx.conn
+        if conn is None:
+            return
+        cal.refresh_calendar(conn, settings, self.ctx.lock)
+
+    def _post_close(self, today: date, target: date) -> None:
+        ctx = self.ctx
+        with ctx.lock:
+            if ctx.conn is None:
+                return
+            ws = ctx.workspace_id
+            insts = quotes_service.tracked(ctx.conn, ("stock", "etf", "fund"))
+        work: list[tuple[dict, str, bool]] = []  # (instrument, dataset, forced)
+        for inst in insts:
+            for spec in datasets.SPECS.get(inst["kind"], []):
+                work.append((inst, spec.name, spec.daily))
+        for name in ("index_kline", "managers"):
+            work.append((datasets.market_instrument(datasets.MARKET_CODES[name]), name, True))
+
+        attempted = failed = 0
+        for inst, name, forced in work:
+            if self._stop.is_set():
+                return
+            if not forced and not archive_service.is_stale(ctx, inst, name):
+                continue
+            attempted += 1
+            try:
+                res = archive_service.refresh_block(ctx, inst, name)
+                if res.get("status") != "ok" or res.get("error"):
+                    failed += 1
+            except Exception:  # noqa: BLE001
+                log.exception("post-close %s/%s failed", inst["code"], name)
+                failed += 1
+        quotes_service.refresh_quotes(ctx, today)
+        if attempted and failed == attempted:
+            log.warning("post-close: every dataset failed, will retry")
+            return
+        with ctx.lock:
+            if ctx.workspace_id == ws and ctx.conn is not None:
+                data_source.mark_success(ctx.conn, POST_CLOSE_KEY)
+                self._post_close_done = (ws, target)
+
+
+def _date_of(ts: str | None) -> date | None:
+    """Beijing date of a stored stamp (naive stamps are Beijing, ruling P14)."""
+    if not ts:
+        return None
+    try:
+        return to_cn(datetime.fromisoformat(ts)).date()
+    except ValueError:
+        return None

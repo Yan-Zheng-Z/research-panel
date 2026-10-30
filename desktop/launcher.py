@@ -19,7 +19,7 @@ if __package__ in (None, ""):  # run as `python desktop/launcher.py`
 
 import uvicorn
 
-from panel import settings_store, workspaces
+from panel import net, settings_store, workspaces
 from panel.context import AppContext
 from panel.main import create_app
 from panel.paths import load_data_root
@@ -146,6 +146,9 @@ def smoke() -> int:
             os.environ["RESEARCH_PANEL_APPDATA"] = str(Path(tmp) / "roaming")
             os.environ["LOCALAPPDATA"] = str(Path(tmp) / "local")
             _ensure_std_streams()
+            if net.ensure_ascii_ca_bundle() is None:
+                print("SMOKE FAIL: no ASCII-safe CA bundle")
+                return 1
             try:
                 import akshare  # noqa: F401  (packaged build must bundle it fully)
             except Exception as e:  # noqa: BLE001
@@ -164,6 +167,14 @@ def smoke() -> int:
                 )
                 if r.status_code != 200:
                     print(f"SMOKE FAIL: /api/health returned {r.status_code}")
+                    return 1
+                r = httpx.get(
+                    f"http://127.0.0.1:{backend.port}/api/market/status",
+                    headers={"X-Panel-Token": token},
+                    timeout=10,
+                )
+                if r.status_code != 200:
+                    print(f"SMOKE FAIL: /api/market/status returned {r.status_code}")
                     return 1
                 print("SMOKE OK")
                 return 0
@@ -241,6 +252,7 @@ def main(argv=None) -> int:
     if args.smoke:
         return smoke()
     _ensure_std_streams()
+    net.ensure_ascii_ca_bundle()
 
     from desktop import single_instance, webview2
 
@@ -278,6 +290,10 @@ def main(argv=None) -> int:
         ctx = AppContext(data_root=root, workspace_id=ws.id, token=token)
         port = DEV_BACKEND_PORT if args.dev else _free_port()
         backend = start_backend(ctx, port, static_dir=None if args.dev else web_dir())
+        from panel.jobs.runner import JobRunner
+
+        job_runner = JobRunner(ctx)
+        job_runner.start()
     except Exception as e:  # noqa: BLE001
         log.exception("backend start failed")
         _message_box(STARTUP_FAIL_MSG.format(kind=type(e).__name__))
@@ -320,6 +336,7 @@ def main(argv=None) -> int:
             icon_holder["icon"].stop()
         except Exception:
             pass
+        job_runner.stop()
         backend.stop()
         guard.release()
         try:
@@ -347,6 +364,7 @@ def main(argv=None) -> int:
             icon.stop()
         except Exception:
             pass
+        job_runner.stop()
         backend.stop()
         guard.release()
     return 0

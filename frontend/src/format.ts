@@ -15,7 +15,25 @@ export function qty(v: string | null | undefined): string {
 }
 
 export function invalidateLedger(qc: QueryClient) {
-  for (const key of ['positions', 'watchlist', 'transactions']) {
+  for (const key of ['positions', 'watchlist', 'transactions', 'holding']) {
     void qc.invalidateQueries({ queryKey: [key] })
   }
+}
+
+/** 时间戳（YYYY-MM-DD[THH:MM[:SS]] / YYYYMMDDHHMMSS / YYYY-MM-DD）→ "MM-DD HH:mm"（纯日期只显示 MM-DD）；
+ * 按文本解析、不经 new Date()，所以显示的就是存储的北京时间；无法解析显示 "—" */
+export function mdHm(v: string | null | undefined): string {
+  if (!v) return '—'
+  const compact = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?$/.exec(v)
+  if (compact) return `${compact[2]}-${compact[3]} ${compact[4]}:${compact[5]}`
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?/.exec(v)
+  if (!iso) return '—'
+  return iso[4] ? `${iso[2]}-${iso[3]} ${iso[4]}:${iso[5]}` : `${iso[2]}-${iso[3]}`
+}
+
+/** 涨跌颜色：红涨绿跌（A 股惯例） */
+export function pnlColor(v: number | string | null | undefined): string | undefined {
+  const n = Number(v)
+  if (v == null || v === '' || !Number.isFinite(n) || n === 0) return undefined
+  return n > 0 ? '#cf1322' : '#389e0d'
 }

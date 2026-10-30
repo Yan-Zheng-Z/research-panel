@@ -47,6 +47,15 @@ def test_call_source_empty_is_failure(conn):
         call_source(conn, "e", lambda: pd.DataFrame(), settings=DEFAULTS, retries=0)
 
 
+def test_call_source_allow_empty(conn):
+    empty = pd.DataFrame(columns=["title"])
+    out = call_source(conn, "list", lambda: empty, settings=DEFAULTS, retries=0, allow_empty=True)
+    assert len(out) == 0
+    assert conn.execute("select last_success_at from source_status where source='list'").fetchone()[0]
+    with pytest.raises(DataUnavailable):  # None is still a failure
+        call_source(conn, "list", lambda: None, settings=DEFAULTS, retries=0, allow_empty=True)
+
+
 def test_call_source_min_interval(conn):
     call_source(conn, "r", lambda: df, settings=DEFAULTS)
     t = time.monotonic()
@@ -66,4 +75,4 @@ def test_selfcheck_reports_each_adapter(conn, monkeypatch):
 
 
 def test_selfcheck_registry_has_phase1_adapters():
-    assert set(selfcheck.REGISTRY) == {"stocks", "funds"}
+    assert set(selfcheck.REGISTRY) == {"stocks", "funds", "trade_calendar", "stock_kline", "stock_profile", "stock_valuation", "stock_financials", "stock_news", "stock_notices", "stock_research", "index_kline", "fund_nav", "etf_nav", "etf_kline", "fund_overview", "fund_ranking", "fund_holdings", "fund_industry", "fund_managers", "fund_announcements", "fund_estimates", "tencent_quote", "tencent_minute"}

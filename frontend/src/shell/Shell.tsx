@@ -1,3 +1,4 @@
+import { Empty } from 'antd'
 import { useCallback, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
@@ -9,7 +10,7 @@ import { Placeholder } from './Placeholder'
 import { SettingsPage } from '../settings/SettingsPage'
 import { MODULES, WITH_INSTRUMENT_PANE, type ModuleId } from './modules'
 import { InstrumentList } from '../instruments/InstrumentList'
-import { PositionPanel } from '../ledger/PositionPanel'
+import { ArchivePage } from '../archive/ArchivePage'
 import { useSelection } from '../state/selection'
 import { loadLayout, saveLayout, type Layout } from './layout'
 
@@ -74,7 +75,7 @@ export function Shell() {
           </>
         )}
         <main className="glass g-main" style={{ flex: 1, minWidth: 0 }}>
-          {module === 'settings' ? <SettingsPage key={currentWs} /> : module === 'archive' && selected ? <PositionPanel /> : <Placeholder phase={active.phase} />}
+          {module === 'settings' ? <SettingsPage key={currentWs} /> : module === 'archive' ? (selected ? <ArchivePage /> : <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}><Empty description="请在左侧选择一个标的" /></div>) : <Placeholder phase={active.phase} />}
         </main>
         {layout.sidebarCollapsed ? <div className="g-gap" /> : <Splitter onDrag={(dx) => update({ sidebarWidth: clamp(layout.sidebarWidth - dx, 240, 560) })} />}
         <div className="glass g-ai" style={{ width: layout.sidebarCollapsed ? 36 : layout.sidebarWidth, flex: 'none' }}>

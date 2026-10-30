@@ -127,7 +127,7 @@ def test_search_api_offline(client):
 def test_selfcheck_api_disabled(client):
     client.patch("/api/settings", json={"network.akshare_enabled": False})
     j = client.post("/api/system/selfcheck").json()
-    assert {r["name"] for r in j} == {"stocks", "funds"} and not any(r["ok"] for r in j)
+    assert {r["name"] for r in j} == {"stocks", "funds", "trade_calendar", "stock_kline", "stock_profile", "stock_valuation", "stock_financials", "stock_news", "stock_notices", "stock_research", "index_kline", "fund_nav", "etf_nav", "etf_kline", "fund_overview", "fund_ranking", "fund_holdings", "fund_industry", "fund_managers", "fund_announcements", "fund_estimates", "tencent_quote", "tencent_minute"} and not any(r["ok"] for r in j)
 
 
 def test_search_with_cache_does_not_fetch_on_request_thread(
@@ -174,10 +174,12 @@ def test_refresh_single_flight(conn, fixture_frames, monkeypatch):
 
 
 def test_failed_refresh_cools_down_5_minutes(conn_with_fixture_universe, monkeypatch):
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     now = [datetime(2026, 10, 30, 9, 0, 0)]
-    monkeypatch.setattr(repo, "_now", lambda: now[0])
+    from panel import clock
+
+    monkeypatch.setattr(clock, "_utcnow", lambda: clock.to_cn(now[0]).astimezone(timezone.utc))
     monkeypatch.setattr("time.sleep", lambda s: None)
     calls = []
 

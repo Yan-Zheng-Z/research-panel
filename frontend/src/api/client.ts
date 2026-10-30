@@ -27,10 +27,22 @@ function getToken(): string {
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('X-Panel-Token', getToken())
-  if (init.body != null && !headers.has('Content-Type')) {
+  if (init.body != null && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
   const res = await fetch(path, { ...init, headers })
+  await throwIfNotOk(res)
+  return (await res.json()) as T
+}
+
+/** 带令牌下载二进制内容（<a href> 不会带 X-Panel-Token，会得到 401） */
+export async function apiBlob(path: string): Promise<Blob> {
+  const res = await fetch(path, { headers: { 'X-Panel-Token': getToken() } })
+  await throwIfNotOk(res)
+  return await res.blob()
+}
+
+async function throwIfNotOk(res: Response): Promise<void> {
   if (!res.ok) {
     let message = '请求失败'
     let field: string | undefined
@@ -43,5 +55,4 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
     throw new ApiError(res.status, message, field)
   }
-  return (await res.json()) as T
 }

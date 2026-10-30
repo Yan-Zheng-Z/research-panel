@@ -28,3 +28,9 @@ vi.stubGlobal('ResizeObserver', ResizeObserverStub)
 // jsdom 未实现带伪元素参数的 getComputedStyle（antd 会这样调用），忽略伪元素参数以避免噪音
 const realGetComputedStyle = window.getComputedStyle.bind(window)
 window.getComputedStyle = ((el: Element) => realGetComputedStyle(el)) as typeof window.getComputedStyle
+
+// echarts 需要真实 canvas，jsdom 里换成带 setOption/resize/dispose 的假实例
+vi.mock('echarts', () => {
+  const init = vi.fn(() => ({ setOption: vi.fn(), resize: vi.fn(), dispose: vi.fn() }))
+  return { init, default: { init } }
+})

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from panel import net
+from panel.clock import now_cn, stamp, today_cn
 from panel.data import akshare_universe
 from panel.data.source import (
     DataUnavailable,
@@ -63,7 +64,6 @@ def replace_universe(conn, rows: list[tuple], lock=None) -> None:
     mark_success(conn, UNIVERSE_SOURCE, lock)
 
 
-_now = datetime.now  # injectable clock for tests
 COOLDOWN = timedelta(minutes=5)
 _refresh_lock = threading.Lock()  # single-flight: one universe download at a time
 _thread_lock = threading.Lock()
@@ -72,7 +72,7 @@ _thread: threading.Thread | None = None
 
 def _done_today(conn, lock) -> bool:
     done = last_success(conn, UNIVERSE_SOURCE, lock)
-    return bool(done) and done[:10] == _now().date().isoformat()
+    return bool(done) and done[:10] == today_cn().isoformat()
 
 
 def _in_cooldown(conn, lock) -> bool:
@@ -82,7 +82,7 @@ def _in_cooldown(conn, lock) -> bool:
         ).fetchone()
     if not row or not row[0]:
         return False
-    return _now() - datetime.fromisoformat(row[0]) < COOLDOWN
+    return now_cn() - datetime.fromisoformat(row[0]) < COOLDOWN
 
 
 def refresh_universe(conn, settings: dict, lock=None) -> None:
@@ -103,7 +103,7 @@ def refresh_universe(conn, settings: dict, lock=None) -> None:
             )
         except DataUnavailable as e:
             mark_error(
-                conn, UNIVERSE_SOURCE, e.reason, lock, at=_now().isoformat(timespec="seconds")
+                conn, UNIVERSE_SOURCE, e.reason, lock, at=stamp()
             )
             raise
         replace_universe(conn, build_rows(stocks, funds), lock)
@@ -213,7 +213,7 @@ def add_watch(conn, instrument_id: int, note: str = "") -> None:
     conn.execute(
         "INSERT INTO watchlist (instrument_id, note, added_at) VALUES (?,?,?)"
         " ON CONFLICT(instrument_id) DO UPDATE SET note=excluded.note",
-        (instrument_id, note, datetime.now().isoformat(timespec="seconds")),
+        (instrument_id, note, stamp()),
     )
     conn.commit()
 

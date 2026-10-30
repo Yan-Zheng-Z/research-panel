@@ -1,7 +1,8 @@
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 
+from panel.clock import stamp
 from panel.ledger.positions import Position, Tx, compute_position
 
 
@@ -66,7 +67,7 @@ def add_tx(conn, instrument_id: int, account_id: int, tx: Tx, note: str = "") ->
             str(tx.fee) if tx.type in ("BUY", "SELL") else None,
             str(tx.ratio) if tx.type == "SPLIT" else None,
             note,
-            datetime.now().isoformat(timespec="seconds"),
+            stamp(),
             1 if tx.is_dca else 0,
         ),
     )

@@ -1,7 +1,13 @@
+import logging
 import os
+import shutil
+import tempfile
 import urllib.request
+from pathlib import Path
 
 import httpx
+
+log = logging.getLogger("panel.net")
 
 _VARS = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
 _NO_PROXY = "127.0.0.1,localhost"
@@ -59,3 +65,46 @@ def llm_allowed(settings: dict) -> bool:
 
 def httpx_client(settings: dict) -> httpx.Client:
     return httpx.Client(proxy=_proxy_url(settings), trust_env=False, timeout=15.0)
+
+
+def _default_ca_candidates() -> list[Path]:
+    out: list[Path] = []
+    for var in ("ProgramData", "PUBLIC"):
+        base = os.environ.get(var)
+        if base:
+            out.append(Path(base) / "ResearchPanel")
+    out.append(Path(tempfile.gettempdir()) / "ResearchPanel")
+    return out
+
+
+def ensure_ascii_ca_bundle(
+    src: Path | None = None, candidates: list[Path] | None = None
+) -> Path | None:
+    """curl_cffi cannot open a CA file under a non-ASCII path; make sure one exists at an ASCII path."""
+    if src is None:
+        import certifi
+
+        src = Path(certifi.where())
+    src = Path(src)
+    chosen: Path | None = None
+    if str(src).isascii():
+        chosen = src
+    else:
+        for d in _default_ca_candidates() if candidates is None else candidates:
+            d = Path(d)
+            target = d / "cacert.pem"
+            if not str(target).isascii():
+                continue
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, target)
+            except OSError:
+                continue
+            chosen = target
+            break
+    if chosen is None:
+        log.warning("no ASCII-safe location for CA bundle: %s", src)
+        return None
+    os.environ["CURL_CA_BUNDLE"] = str(chosen)
+    os.environ["SSL_CERT_FILE"] = str(chosen)
+    return chosen

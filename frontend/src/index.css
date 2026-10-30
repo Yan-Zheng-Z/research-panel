@@ -246,3 +246,32 @@ body {
     background: var(--solid);
   }
 }
+
+/* 笔记编辑器 */
+.note-box {
+  border: 1px solid var(--ink-2);
+  border-radius: 8px;
+  padding: 4px 12px;
+  min-height: 200px;
+  color: var(--ink);
+}
+.note-box .note-editor {
+  outline: none;
+  min-height: 190px;
+  color: var(--ink);
+}
+.note-box .note-editor blockquote {
+  margin: 8px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--accent);
+  color: var(--ink-2);
+}
+.note-box .note-editor pre,
+.note-box .note-editor code {
+  background: rgba(127, 127, 127, 0.18);
+  color: var(--ink);
+  border-radius: 4px;
+}
+.note-box .note-editor pre {
+  padding: 8px 12px;
+}

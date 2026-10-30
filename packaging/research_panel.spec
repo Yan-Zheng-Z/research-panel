@@ -33,6 +33,8 @@ hiddenimports += [
     "webview.platforms.edgechromium",
     "pystray._win32",
     "keyring.backends.Windows",
+    "multipart",
+    "python_multipart",
 ]
 
 a = Analysis(

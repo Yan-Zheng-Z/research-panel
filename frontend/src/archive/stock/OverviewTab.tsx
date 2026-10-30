@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
-import { Card, Radio, Switch } from 'antd'
+import { Radio, Switch } from 'antd'
+import { Stat } from '../Stat'
 import type { EChartsOption } from 'echarts'
 import { Chart } from '../../charts/Chart'
 import { DataBlock } from '../DataBlock'
@@ -98,16 +99,6 @@ function finOption(annual: FinSummary['annual']): EChartsOption {
       { type: 'bar', name: '归母净利润', data: rows.map((r) => (r.net_profit == null ? null : +(r.net_profit / 1e8).toFixed(2))) },
     ],
   }
-}
-
-function Stat({ label, value, note }: { label: string; value: string; note?: string }) {
-  return (
-    <Card size="small" style={{ flex: '1 1 120px', minWidth: 120 }}>
-      <div className="g-muted" style={{ fontSize: 12 }}>{label}</div>
-      <div style={{ fontSize: 18, fontWeight: 600 }}>{value}</div>
-      {note && <div className="g-muted" style={{ fontSize: 11 }}>{note}</div>}
-    </Card>
-  )
 }
 
 export function OverviewTab({ instrument }: { instrument: Instrument }) {

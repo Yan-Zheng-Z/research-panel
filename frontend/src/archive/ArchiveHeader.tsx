@@ -8,7 +8,9 @@ import { useBlock } from './useBlock'
 import { useQuote } from './useMarket'
 
 type Row = Record<string, unknown>
-type Price = { price: number | null; change: number | null; pct: number | null; asOf: string | null; estimate: boolean; totalMv: number | null }
+type Price = { price: number | null; change: number | null; pct: number | null; asOf: string | null; estimate: boolean; totalMv: number | null; navLabel?: string }
+
+const beijingToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
 
 const num = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
 const str = (v: unknown): string | null => (v == null || v === '' ? null : String(v))
@@ -23,15 +25,20 @@ function latest(rows: Row[] | null | undefined): Row | null {
   return rows.reduce((a, b) => (String(b.date ?? '') >= String(a.date ?? '') ? b : a))
 }
 
-/** 头部：基金的估算价目前取自行情列表（price_kind=estimate），详细净值展示由基金页任务接管 */
+/** 头部：基金仅当估算时间为北京今日才显示估算，否则显示最近一期净值 */
 function usePrice(inst: Instrument): Price {
   const isFund = inst.kind === 'fund'
   const quote = useQuote(inst.id, !isFund)
   const list = useQuery({ queryKey: ['quotes'], queryFn: () => api<QuoteListItem[]>('/api/quotes'), enabled: isFund })
-  const val = useBlock<Row[]>(inst.id, 'valuation')
+  const val = useBlock<Row[]>(inst.id, 'valuation', undefined, !isFund)
+  const nav = useBlock<Row[]>(inst.id, 'nav', undefined, isFund)
   if (isFund) {
     const it = (Array.isArray(list.data) ? list.data : []).find((x) => x.instrument_id === inst.id)
-    return { price: it?.price ?? null, change: it?.change ?? null, pct: it?.pct ?? null, asOf: it?.time ?? null, estimate: it?.price_kind === 'estimate', totalMv: null }
+    if (it && it.price_kind === 'estimate' && it.price != null && it.time?.slice(0, 10) === beijingToday())
+      return { price: it.price, change: null, pct: it.pct, asOf: it.time, estimate: true, totalMv: null }
+    const last = latest(nav.block?.data)
+    if (last) return { price: num(last.unit), change: null, pct: num(last.daily_pct), asOf: null, estimate: false, totalMv: null, navLabel: `净值 ${String(last.date).slice(5)}` }
+    return { price: null, change: null, pct: null, asOf: null, estimate: false, totalMv: null }
   }
   const q = quote.data?.data
   const fallbackMv = inst.kind === 'stock' ? num(latest(val.block?.data)?.total_mv) : null
@@ -55,7 +62,7 @@ export function ArchiveHeader({ instrument }: { instrument: Instrument }) {
   const industry = isStock ? str(profile.block?.data?.[0]?.industry) : null
   const ov = !isStock ? (overview.block?.data?.[0] ?? null) : null
   const color = pnlColor(p.change ?? p.pct)
-  const digits = instrument.kind === 'stock' ? 2 : 3
+  const digits = instrument.kind === 'stock' ? 2 : instrument.kind === 'fund' ? 4 : 3
 
   async function refreshAll() {
     setBusy(true)
@@ -85,6 +92,7 @@ export function ArchiveHeader({ instrument }: { instrument: Instrument }) {
         <span style={{ color }}>{p.change != null ? (p.change > 0 ? '+' : '') + p.change.toFixed(digits) : '—'}</span>
         <span style={{ color }}>{p.pct != null ? (p.pct > 0 ? '+' : '') + p.pct.toFixed(2) + '%' : '—'}</span>
         {p.estimate && <Tag color="orange">估算</Tag>}
+        {p.navLabel && <span className="g-muted" style={{ fontSize: 12 }}>{p.navLabel}</span>}
         {p.asOf && <span className="g-muted" style={{ fontSize: 12 }}>更新于 {mdHm(p.asOf)}</span>}
         <Button size="small" loading={busy} onClick={() => void refreshAll()} style={{ marginLeft: 'auto' }}>
           刷新全部

@@ -7,13 +7,24 @@ import pandas as pd
 
 from datetime import date
 
-from panel.data import akshare_fund, akshare_stock, akshare_universe
+from panel import net, settings_store
+from panel.data import akshare_fund, akshare_stock, akshare_universe, http_quotes
 from panel.data.source import DataUnavailable, call_source
 from panel.market.calendar import fetch_trade_calendar
 
 _SAMPLE = "600519"
 _FUND = "110022"
 _ETF = "510300"
+
+def _tencent_quote() -> pd.DataFrame:
+    with net.httpx_client(dict(settings_store.DEFAULTS)) as c:
+        return http_quotes.fetch_quotes(["sh600519"], c)
+
+
+def _tencent_minute() -> pd.DataFrame:
+    with net.httpx_client(dict(settings_store.DEFAULTS)) as c:
+        return http_quotes.fetch_minutes("sh600519", c)
+
 
 # name -> zero-arg adapter returning a DataFrame; later phases register more here.
 REGISTRY: dict[str, Callable[[], pd.DataFrame]] = {
@@ -42,6 +53,8 @@ REGISTRY: dict[str, Callable[[], pd.DataFrame]] = {
     "fund_managers": akshare_fund.fetch_manager_table,
     "fund_announcements": partial(akshare_fund.fetch_announcements, _FUND),
     "fund_estimates": akshare_fund.fetch_estimates,
+    "tencent_quote": _tencent_quote,
+    "tencent_minute": _tencent_minute,
 }
 
 

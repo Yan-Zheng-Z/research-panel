@@ -1,0 +1,106 @@
+import { useState } from 'react'
+import { Button, Tag } from 'antd'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '../api/client'
+import { KIND_LABEL, type Instrument, type QuoteListItem } from '../api/types'
+import { mdHm, pnlColor } from '../format'
+import { useBlock } from './useBlock'
+import { useQuote } from './useMarket'
+
+type Row = Record<string, unknown>
+type Price = { price: number | null; change: number | null; pct: number | null; asOf: string | null; estimate: boolean; totalMv: number | null }
+
+const num = (v: unknown): number | null => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v))
+const str = (v: unknown): string | null => (v == null || v === '' ? null : String(v))
+
+function mv(v: number | null): string {
+  if (v == null) return '—'
+  return Math.abs(v) >= 1e8 ? (v / 1e8).toFixed(2) + ' 亿' : v.toFixed(0)
+}
+
+function latest(rows: Row[] | null | undefined): Row | null {
+  if (!rows?.length) return null
+  return rows.reduce((a, b) => (String(b.date ?? '') >= String(a.date ?? '') ? b : a))
+}
+
+/** 头部：基金的估算价目前取自行情列表（price_kind=estimate），详细净值展示由基金页任务接管 */
+function usePrice(inst: Instrument): Price {
+  const isFund = inst.kind === 'fund'
+  const quote = useQuote(inst.id, !isFund)
+  const list = useQuery({ queryKey: ['quotes'], queryFn: () => api<QuoteListItem[]>('/api/quotes'), enabled: isFund })
+  const val = useBlock<Row[]>(inst.id, 'valuation')
+  if (isFund) {
+    const it = (Array.isArray(list.data) ? list.data : []).find((x) => x.instrument_id === inst.id)
+    return { price: it?.price ?? null, change: it?.change ?? null, pct: it?.pct ?? null, asOf: it?.time ?? null, estimate: it?.price_kind === 'estimate', totalMv: null }
+  }
+  const q = quote.data?.data
+  const fallbackMv = inst.kind === 'stock' ? num(latest(val.block?.data)?.total_mv) : null
+  return {
+    price: q?.price ?? null,
+    change: q?.change ?? null,
+    pct: q?.pct ?? null,
+    asOf: q?.time ?? quote.data?.fetched_at ?? null,
+    estimate: false,
+    totalMv: q?.total_mv ?? fallbackMv,
+  }
+}
+
+export function ArchiveHeader({ instrument }: { instrument: Instrument }) {
+  const qc = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const p = usePrice(instrument)
+  const isStock = instrument.kind === 'stock'
+  const profile = useBlock<Row[]>(instrument.id, 'profile')
+  const overview = useBlock<Row[]>(instrument.id, 'overview')
+  const industry = isStock ? str(profile.block?.data?.[0]?.industry) : null
+  const ov = !isStock ? (overview.block?.data?.[0] ?? null) : null
+  const color = pnlColor(p.change ?? p.pct)
+  const digits = instrument.kind === 'stock' ? 2 : 3
+
+  async function refreshAll() {
+    setBusy(true)
+    try {
+      await Promise.allSettled([
+        api(`/api/archive/${instrument.id}/refresh`, { method: 'POST' }),
+        api('/api/quotes/refresh', { method: 'POST' }),
+      ])
+      for (const key of ['block', 'quote', 'quotes', 'intraday', 'holding']) void qc.invalidateQueries({ queryKey: [key] })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
+        <h3 style={{ margin: 0 }}>{instrument.name}</h3>
+        <span className="g-muted">{instrument.code}</span>
+        <Tag>{KIND_LABEL[instrument.kind]}</Tag>
+        <span style={{ fontSize: 24, fontWeight: 600, color }}>{p.price != null ? p.price.toFixed(digits) : '—'}</span>
+        <span style={{ color }}>{p.change != null ? (p.change > 0 ? '+' : '') + p.change.toFixed(digits) : '—'}</span>
+        <span style={{ color }}>{p.pct != null ? (p.pct > 0 ? '+' : '') + p.pct.toFixed(2) + '%' : '—'}</span>
+        {p.estimate && <Tag color="orange">估算</Tag>}
+        {p.asOf && <span className="g-muted" style={{ fontSize: 12 }}>更新于 {mdHm(p.asOf)}</span>}
+        <Button size="small" loading={busy} onClick={() => void refreshAll()} style={{ marginLeft: 'auto' }}>
+          刷新全部
+        </Button>
+      </div>
+      <div className="g-muted" style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 4, fontSize: 13 }}>
+        {isStock && (
+          <>
+            <span>行业：{industry ?? '—'}</span>
+            <span>总市值：{mv(p.totalMv)}</span>
+          </>
+        )}
+        {!isStock && (
+          <>
+            <span>基金类型：{str(ov?.fund_type) ?? '—'}</span>
+            <span>规模：{str(ov?.net_assets) ?? '—'}</span>
+            <span>成立日：{str(ov?.inception)?.split('/')[0].trim() ?? '—'}</span>
+            <span>基金公司：{str(ov?.company) ?? '—'}</span>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}

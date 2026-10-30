@@ -420,7 +420,41 @@ it('无新闻的标的显示"无新闻"', ...)
 
 ---
 
-### Task 11: 打包、冒烟与实机检查
+### Task 11: 数字快照历史（spec §7.3）
+
+**Files:**
+- Create: `backend/panel/migrations/006_snapshots.sql`、`backend/panel/archive/snapshots.py`、`backend/tests/test_snapshots.py`
+- Modify: `backend/panel/jobs/runner.py`（收盘后任务末尾调用）、`backend/panel/api/archive.py`（新增只读接口）
+
+**Interfaces:**
+- `006_snapshots.sql`：
+  ```sql
+  CREATE TABLE snapshots (kind TEXT NOT NULL, code TEXT NOT NULL, dataset TEXT NOT NULL, day TEXT NOT NULL,
+    payload_json TEXT NOT NULL, source TEXT NOT NULL, recorded_at TEXT NOT NULL,
+    PRIMARY KEY (kind, code, dataset, day));
+  ```
+- 需要记快照的"只有当前值"数据集（其余为完整历史序列，不记）：股票 / ETF 的 `quote`（只记收盘后那一份）、股票 `valuation` 的最新一行、基金 / ETF 的 `ranking`、`overview`、`estimate`（当天最后一次估算值，附当天公布的实际单位净值以便日后算偏差）、市场级 `managers`（只记与持仓 / 关注相关的经理行）。
+- `snapshots.record_daily(ctx, day: date) -> int`：对持仓（数量 > 0）与关注的每个标的，把上述数据集当前缓存的值写一行；`(kind, code, dataset, day)` 已存在则跳过（只增不改，重复运行无副作用）；写库经工作空间守卫；不触发任何网络请求（只读本地已缓存的块）。返回写入行数。
+- `JobRunner` 收盘后任务（第 2 阶段 `post_close`）成功后调用 `record_daily(ctx, 当天)`；补跑时用补跑对应的交易日。
+- `GET /api/archive/{id}/snapshots/{dataset}?limit=250` → `[{day, data, source}]`（倒序）。第 3 阶段不做界面，第 4 阶段的提醒与监控使用。
+
+- [ ] **Step 1: 写失败测试**
+
+```python
+def test_record_daily_writes_current_only_datasets(ctx): ...   # kline/nav 不写；ranking/overview/estimate 写
+def test_record_daily_is_append_only_and_idempotent(ctx): ...  # 同一天跑两次行数不变，旧值不被改
+def test_record_daily_no_network(ctx, monkeypatch): ...        # 适配函数被调用即失败
+def test_post_close_triggers_snapshot(runner_at): ...
+def test_snapshot_written_to_original_workspace_only(ctx): ...
+def test_snapshots_api(client): ...
+```
+
+- [ ] **Step 2–4:** 确认失败 → 实现 → 确认通过
+- [ ] **Step 5: 提交** `git commit -m "feat(archive): append-only daily snapshots for current-value datasets"`
+
+---
+
+### Task 12: 打包、冒烟与实机检查
 
 **Files:**
 - Modify: `desktop/launcher.py` `_smoke()`（额外请求 `GET /api/briefings` 与 `GET /api/templates/briefing` 并断言 200）、`packaging/research_panel.spec`（如有遗漏模块）

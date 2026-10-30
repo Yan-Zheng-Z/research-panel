@@ -18,6 +18,9 @@ type FileItem = {
 
 const SAVE_DELAY = 1000
 
+// 每个标的的保存串行化；读取笔记前先等待该标的未完成的保存，避免读到旧内容
+const saveChains = new Map<number, Promise<unknown>>()
+
 function hms(d: Date) {
   const p = (n: number) => String(n).padStart(2, '0')
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
@@ -38,13 +41,24 @@ type SaveState =
 function NoteEditor({ instrument }: { instrument: Instrument }) {
   const id = instrument.id
   const path = `/api/instruments/${id}/note`
-  const note = useQuery({ queryKey: ['note', id], queryFn: () => api<Note>(path), staleTime: Infinity })
+  const qc = useQueryClient()
+  const note = useQuery({
+    queryKey: ['note', id],
+    queryFn: async () => {
+      await (saveChains.get(id) ?? Promise.resolve()).catch(() => undefined)
+      return api<Note>(path)
+    },
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: 'always',
+  })
   const [state, setState] = useState<SaveState>({ kind: 'idle' })
   const [ready, setReady] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const dirty = useRef(false)
   const loaded = useRef(false)
   const mounted = useRef(true)
+  const seq = useRef(0)
 
   const editor = useEditor({
     extensions: [StarterKit],
@@ -54,18 +68,29 @@ function NoteEditor({ instrument }: { instrument: Instrument }) {
   })
 
   const flush = useCallback(
-    async (html: string) => {
+    (html: string) => {
       dirty.current = false
+      const mine = ++seq.current
       if (mounted.current) setState({ kind: 'saving' })
-      try {
-        await api<Note>(path, { method: 'PUT', body: JSON.stringify({ html }) })
-        if (mounted.current) setState({ kind: 'saved', at: hms(new Date()) })
-      } catch (e) {
-        dirty.current = true
-        if (mounted.current) setState({ kind: 'error', msg: e instanceof ApiError ? e.message : '保存失败' })
-      }
+      const run = (saveChains.get(id) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+        try {
+          const saved = await api<Note>(path, { method: 'PUT', body: JSON.stringify({ html }) })
+          qc.setQueryData(['note', id], saved)
+          if (mounted.current && mine === seq.current) setState({ kind: 'saved', at: hms(new Date()) })
+        } catch (e) {
+          const reason = e instanceof ApiError ? e.message : '保存失败'
+          if (mine === seq.current) dirty.current = true
+          if (mounted.current) {
+            if (mine === seq.current) setState({ kind: 'error', msg: reason })
+          } else {
+            void message.error('笔记保存失败：' + reason)
+          }
+        }
+      })
+      saveChains.set(id, run)
+      return run
     },
-    [path],
+    [id, path, qc],
   )
 
   // 载入已有笔记（仅一次，且不触发保存）
@@ -73,7 +98,7 @@ function NoteEditor({ instrument }: { instrument: Instrument }) {
     if (!editor || !note.data || loaded.current) return
     loaded.current = true
     editor.commands.setContent(note.data.html || '', { emitUpdate: false })
-    editor.setEditable(true)
+    editor.setEditable(true, false)
     if (note.data.updated_at) setState({ kind: 'saved', at: note.data.updated_at.slice(11, 19) })
     setReady(true)
   }, [editor, note.data])

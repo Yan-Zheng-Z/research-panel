@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Editor } from '@tiptap/react'
+import { message } from 'antd'
 import { NotesTab } from './NotesTab'
 import type { Instrument } from '../api/types'
 
@@ -10,6 +11,8 @@ const state = vi.hoisted(() => ({
   puts: [] as { path: string; body: string }[],
   posts: [] as string[],
   deletes: [] as string[],
+  note: '<p>旧笔记</p>',
+  failPut: false,
 }))
 
 vi.mock('../api/client', () => ({
@@ -20,9 +23,11 @@ vi.mock('../api/client', () => ({
     if (path.endsWith('/note')) {
       if (method === 'PUT') {
         state.puts.push({ path, body: String(init?.body) })
-        return { html: '', updated_at: '2026-10-30T10:00:00' }
+        if (state.failPut) throw Object.assign(new Error('磁盘已满'), { status: 500 })
+        state.note = JSON.parse(String(init?.body)).html
+        return { html: state.note, updated_at: '2026-10-30T10:00:00' }
       }
-      return { html: '<p>旧笔记</p>', updated_at: '2026-10-30T09:00:00' }
+      return { html: state.note, updated_at: '2026-10-30T09:00:00' }
     }
     if (path.endsWith('/files') && method === 'POST') {
       state.posts.push(path)
@@ -63,6 +68,8 @@ beforeEach(() => {
   state.puts = []
   state.posts = []
   state.deletes = []
+  state.note = '<p>旧笔记</p>'
+  state.failPut = false
 })
 afterEach(() => vi.useRealTimers())
 
@@ -129,4 +136,33 @@ it('删除需要确认', async () => {
   const ok = document.querySelector('.ant-popconfirm .ant-btn-primary') as HTMLElement
   fireEvent.click(ok)
   await waitFor(() => expect(state.deletes).toEqual(['/api/files/5']))
+})
+
+it('保存后重新挂载显示编辑内容且不会用旧内容覆盖', async () => {
+  const first = mount()
+  const editor = await loadedEditor(first.container)
+  act(() => {
+    editor.commands.insertContent('新内容')
+  })
+  first.unmount()
+  await waitFor(() => expect(state.puts).toHaveLength(1))
+  const second = mount()
+  await loadedEditor(second.container)
+  await waitFor(() => expect(second.container.querySelector('.ProseMirror')?.textContent).toContain('新内容'))
+  await new Promise((r) => setTimeout(r, 1300))
+  expect(state.puts).toHaveLength(1)
+})
+
+it('卸载时保存失败会提示', async () => {
+  const spy = vi.spyOn(message, 'error').mockImplementation((() => undefined) as never)
+  state.failPut = true
+  const { container, unmount } = mount()
+  const editor = await loadedEditor(container)
+  act(() => {
+    editor.commands.insertContent('x')
+  })
+  unmount()
+  await waitFor(() => expect(spy).toHaveBeenCalled())
+  expect(String(spy.mock.calls[0][0])).toContain('笔记保存失败')
+  spy.mockRestore()
 })

@@ -280,6 +280,10 @@ def main(argv=None) -> int:
         ctx = AppContext(data_root=root, workspace_id=ws.id, token=token)
         port = DEV_BACKEND_PORT if args.dev else _free_port()
         backend = start_backend(ctx, port, static_dir=None if args.dev else web_dir())
+        from panel.jobs.runner import JobRunner
+
+        job_runner = JobRunner(ctx)
+        job_runner.start()
     except Exception as e:  # noqa: BLE001
         log.exception("backend start failed")
         _message_box(STARTUP_FAIL_MSG.format(kind=type(e).__name__))
@@ -322,6 +326,7 @@ def main(argv=None) -> int:
             icon_holder["icon"].stop()
         except Exception:
             pass
+        job_runner.stop()
         backend.stop()
         guard.release()
         try:
@@ -349,6 +354,7 @@ def main(argv=None) -> int:
             icon.stop()
         except Exception:
             pass
+        job_runner.stop()
         backend.stop()
         guard.release()
     return 0

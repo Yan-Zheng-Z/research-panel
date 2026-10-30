@@ -1,0 +1,187 @@
+from datetime import date, datetime, timedelta
+
+import pytest
+
+from panel import settings_store
+from panel.archive import service as archive_service
+from panel.data import source
+from panel.instruments import repo as irepo
+from panel.jobs import runner as runner_mod
+from panel.jobs.runner import POST_CLOSE_KEY, JobRunner
+from panel.market import calendar as cal
+from panel.market.calendar import CN_TZ, Calendar
+from panel.quotes import service as quotes_service
+
+# 10-29 pretend holiday, 10-31/11-01 weekend
+DAYS = {date(2026, 10, 28), date(2026, 10, 30), date(2026, 11, 2)}
+
+
+def at(s):
+    return datetime.fromisoformat(s).replace(tzinfo=CN_TZ)
+
+
+class Clock:
+    def __init__(self, s):
+        self.t = at(s)
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def calls(monkeypatch):
+    log = []
+    monkeypatch.setattr(quotes_service, "refresh_quotes", lambda ctx, today=None: log.append("rq") or 0)
+    monkeypatch.setattr(quotes_service, "refresh_estimates", lambda ctx: log.append("re") or 0)
+    monkeypatch.setattr(cal, "refresh_calendar", lambda conn, settings, lock=None: log.append("rc"))
+    monkeypatch.setattr(cal, "load_calendar", lambda conn, lock=None: Calendar(set(DAYS)))
+    monkeypatch.setattr(
+        archive_service, "refresh_block",
+        lambda ctx, inst, name: log.append(f"blk:{inst['kind']}:{inst['code']}:{name}")
+        or {"status": "ok", "error": None},
+    )
+    monkeypatch.setattr(archive_service, "is_stale", lambda ctx, inst, name: False)
+    return log
+
+
+@pytest.fixture
+def runner_at(ctx, calls):
+    ctx.ensure_connection()
+
+    def make(s, last_post=None):
+        if last_post:
+            with ctx.lock:
+                source.mark_success(ctx.conn, POST_CLOSE_KEY)
+                ctx.conn.execute(
+                    "UPDATE source_status SET last_success_at=? WHERE source=?",
+                    (last_post, POST_CLOSE_KEY),
+                )
+                ctx.conn.commit()
+        r = JobRunner(ctx, now=Clock(s))
+        r._calendar_day = at(s).date()  # keep "calendar" out of unrelated tests
+        r._post_close_done = at(s).date()  # and post_close, unless a test resets it
+        return r
+
+    return make
+
+
+
+def test_quotes_run_only_in_session(runner_at):
+    assert "quotes" in runner_at("2026-10-30T10:00").tick()
+    assert "quotes" not in runner_at("2026-10-30T12:00").tick()
+    assert "quotes" not in runner_at("2026-10-31T10:00").tick()
+
+
+def test_quotes_respect_interval(runner_at):
+    r = runner_at("2026-10-30T10:00:00")
+    assert "quotes" in r.tick()
+    r.now.t += timedelta(seconds=10)
+    assert "quotes" not in r.tick()
+    r.now.t += timedelta(seconds=20)
+    assert "quotes" in r.tick()
+
+
+def test_estimates_every_300s_only_with_funds(ctx, runner_at, monkeypatch):
+    r = runner_at("2026-10-30T10:00:00")
+    assert "estimates" not in r.tick()
+    monkeypatch.setattr(quotes_service, "tracked", lambda conn, kinds: [{"kind": "fund"}] if kinds == ("fund",) else [])
+    r.now.t += timedelta(seconds=31)
+    assert "estimates" in r.tick()
+    r.now.t += timedelta(seconds=120)
+    assert "estimates" not in r.tick()
+    r.now.t += timedelta(seconds=200)
+    assert "estimates" in r.tick()
+
+
+def test_post_close_runs_once_after_1530(ctx, runner_at, calls):
+    r = runner_at("2026-10-30T15:29:00", last_post="2026-10-28T16:00:00")
+    r._post_close_done = None
+    assert "post_close" not in r.tick()  # before 15:30 the target is still 10-28, already done
+    r2 = runner_at("2026-10-30T15:31:00", last_post="2026-10-28T16:00:00")
+    r2._post_close_done = None
+    assert "post_close" in r2.tick()
+    assert "blk:market:000300:index_kline" in calls and "blk:market::managers" in calls
+    r2.now.t += timedelta(minutes=1)
+    assert "post_close" not in r2.tick()
+    with ctx.lock:
+        assert source.last_success(ctx.conn, POST_CLOSE_KEY)
+
+
+def test_post_close_covers_tracked_and_stale_blocks(ctx, runner_at, calls, monkeypatch):
+    monkeypatch.setattr(
+        quotes_service, "tracked",
+        lambda conn, kinds: [{"id": 1, "kind": "stock", "code": "600519", "name": "x", "exchange": "SH"}],
+    )
+    r = runner_at("2026-10-30T16:00:00")
+    r._post_close_done = None
+    assert "post_close" in r.tick()
+    assert "blk:stock:600519:kline" in calls and "blk:stock:600519:profile" not in calls
+    monkeypatch.setattr(archive_service, "is_stale", lambda ctx, inst, name: name == "profile")
+    r.now.t += timedelta(days=3)  # Monday 11-02 16:00, new target
+    r.now.t = at("2026-11-02T16:00:00")
+    calls.clear()
+    assert "post_close" in r.tick()
+    assert "blk:stock:600519:profile" in calls and "blk:stock:600519:financials" not in calls
+    assert "rq" in calls
+
+
+def test_post_close_catch_up_on_startup(runner_at, calls):
+    r = runner_at("2026-10-30T08:00:00", last_post="2026-10-27T16:00:00")
+    r._post_close_done = None
+    assert "post_close" in r.tick()  # target = 10-28 (previous trading day)
+    calls.clear()
+    r2 = runner_at("2026-10-30T08:00:00", last_post="2026-10-28T16:00:00")
+    r2._post_close_done = None
+    assert "post_close" not in r2.tick()
+
+
+def test_calendar_on_first_tick_and_new_day(ctx, runner_at):
+    r = runner_at("2026-10-30T10:00:00")
+    r._calendar_day = None
+    assert "calendar" in r.tick()
+    assert "calendar" not in r.tick()
+    r.now.t = at("2026-11-02T08:00:00")
+    assert "calendar" in r.tick()
+
+
+def test_all_jobs_skipped_when_akshare_disabled(ctx, runner_at, calls):
+    r = runner_at("2026-10-30T16:00:00")
+    r._post_close_done = None
+    r._calendar_day = None
+    with ctx.lock:
+        settings_store.set_many(ctx.conn, {"network.akshare_enabled": False})
+    assert r.tick() == []
+    assert calls == []
+
+
+def test_tick_survives_job_exception(runner_at, calls, monkeypatch):
+    def boom(ctx, today=None):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(quotes_service, "refresh_quotes", boom)
+    r = runner_at("2026-10-30T10:00:00")
+    assert "quotes" in r.tick()
+    r._last_quotes = None
+    assert "quotes" in r.tick()
+
+
+def test_post_close_not_marked_when_everything_fails(ctx, runner_at, monkeypatch):
+    monkeypatch.setattr(archive_service, "refresh_block", lambda c, i, n: {"status": "error", "error": "down"})
+    r = runner_at("2026-10-30T16:00:00")
+    r._post_close_done = None
+    assert "post_close" in r.tick()
+    with ctx.lock:
+        assert source.last_success(ctx.conn, POST_CLOSE_KEY) is None
+    r.now.t += timedelta(minutes=1)
+    assert "post_close" not in r.tick()  # retry backoff
+    r.now.t += timedelta(minutes=11)
+    assert "post_close" in r.tick()
+
+
+def test_start_stop(ctx, calls, monkeypatch):
+    monkeypatch.setattr(runner_mod, "TICK_SECONDS", 0.01)
+    r = JobRunner(ctx, now=Clock("2026-10-31T10:00:00"))
+    ctx.ensure_connection()
+    r.start()
+    r.stop()
+    assert not r._thread.is_alive()

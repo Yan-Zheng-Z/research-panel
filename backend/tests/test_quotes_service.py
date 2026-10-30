@@ -176,9 +176,23 @@ def test_quote_api_no_refresh_when_network_off(ctx, client, fake_quotes):
     iid = _hold(ctx, "stock", "600519", "SH")
     with ctx.lock:
         settings_store.set_many(ctx.conn, {"network.akshare_enabled": False})
-    assert client.get(f"/api/quotes/{iid}").json()["status"] == "loading"
+    r = client.get(f"/api/quotes/{iid}").json()
+    assert r["status"] == "error" and r["error"] == "联网取数已在设置中关闭"
     service.join_all(10)
     assert fake_quotes == []
+
+
+def test_batch_failure_marks_intraday_error(ctx, client, monkeypatch):
+    iid = _hold(ctx, "stock", "600519", "SH")
+
+    def boom(symbols, c):
+        raise ConnectionError("tencent down")
+
+    monkeypatch.setattr(http_quotes, "fetch_quotes", boom)
+    client.get(f"/api/quotes/{iid}")
+    service.join_all(10)
+    r = client.get(f"/api/quotes/{iid}/intraday").json()
+    assert r["status"] == "error" and "tencent down" in r["error"]
 
 
 def test_quote_api_unknown_and_fund(ctx, client):

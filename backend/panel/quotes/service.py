@@ -118,6 +118,7 @@ def _refresh_insts(ctx, ws, settings, insts, today) -> int:
             guarded_error(ctx, ws, "tencent_quote", e.reason)
             for inst in by_symbol.values():
                 guarded_error(ctx, ws, status_key(inst["kind"], inst["code"], "quote"), e.reason)
+                guarded_error(ctx, ws, status_key(inst["kind"], inst["code"], "intraday"), e.reason)
             return 0
         refreshed: list[dict] = []
         try:
@@ -215,10 +216,13 @@ def read_block(ctx, inst: dict, name: str) -> dict:
     with ctx.lock:
         block = store.get_block(ctx.conn, kind, code, name)
         st = archive_service._status(ctx.conn, status_key(kind, code, name))
+        online = net.akshare_allowed(settings_store.get_all(ctx.conn))
     error = st["last_error"]
     if block is not None:
         stale = archive_service._older_than(block.fetched_at, STALE_AFTER)
         return archive_service._result("ok", block, st, stale=stale, error=error)
+    if not online:
+        return archive_service._result("error", st=st, error="联网取数已在设置中关闭")
     may_retry = error is None or archive_service._older_than(
         st["last_error_at"], archive_service.RETRY_COOLDOWN
     )

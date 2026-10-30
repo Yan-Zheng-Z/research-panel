@@ -57,24 +57,23 @@ def refresh(request: Request):
     return {"quotes": service.refresh_quotes(ctx), "estimates": service.refresh_estimates(ctx)}
 
 
-def _block(request: Request, instrument_id: int, name: str):
+def _envelope(request: Request, instrument_id: int, name: str):
     ctx = request.app.state.ctx
     with ctx.lock:
         inst = _inst(ctx.conn, instrument_id)
-        b = store.get_block(ctx.conn, inst["kind"], inst["code"], name)
-    if b is None:
-        raise ApiError(404, "暂无行情数据")
-    return b.data
+    if inst["kind"] not in ("stock", "etf"):
+        raise ApiError(404, "该标的没有此数据")
+    return service.read_block(ctx, inst, name)
 
 
 @router.get("/api/quotes/{instrument_id}")
 def get_quote(instrument_id: int, request: Request):
-    return _block(request, instrument_id, "quote")
+    return _envelope(request, instrument_id, "quote")
 
 
 @router.get("/api/quotes/{instrument_id}/intraday")
 def get_intraday(instrument_id: int, request: Request):
-    return _block(request, instrument_id, "intraday")
+    return _envelope(request, instrument_id, "intraday")
 
 
 @router.get("/api/archive/{instrument_id}/holding")

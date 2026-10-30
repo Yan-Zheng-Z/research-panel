@@ -6,13 +6,15 @@ through the workspace guard.
 """
 
 import logging
-from datetime import date, datetime
+import threading
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
 from panel import net, settings_store
+from panel.archive import service as archive_service
 from panel.archive.service import guarded_error, guarded_put, status_key, to_records
-from panel.data import akshare_fund, http_quotes
+from panel.data import akshare_fund, http_quotes, store
 from panel.data import source as data_source
 from panel.data.source import DataUnavailable
 from panel.instruments import repo as instruments_repo
@@ -80,7 +82,8 @@ def _fallback_minutes(symbol: str, today: date) -> pd.DataFrame:
         {
             "time": raw["day"].astype(str).str.slice(11, 16).values,
             "price": raw["close"].astype(float).values,
-            "volume": raw["volume"].astype(float).values,
+            # AKShare reports shares; Tencent (and our rows) use lots (手)
+            "volume": raw["volume"].astype(float).values / 100,
             "amount": amount,
         }
     )
@@ -93,12 +96,15 @@ def refresh_quotes(ctx, today: date | None = None) -> int:
     if snap is None:
         return 0
     ws, settings, insts = snap
+    return _refresh_insts(ctx, ws, settings, insts, today or beijing_today())
+
+
+def _refresh_insts(ctx, ws, settings, insts, today) -> int:
     if not net.akshare_allowed(settings):
         return 0
     by_symbol = {s: i for i in insts if (s := _symbol(i))}
     if not by_symbol:
         return 0
-    today = today or beijing_today()
     client = net.httpx_client(settings)
     try:
         try:
@@ -110,21 +116,118 @@ def refresh_quotes(ctx, today: date | None = None) -> int:
             )
         except DataUnavailable as e:
             guarded_error(ctx, ws, "tencent_quote", e.reason)
+            for inst in by_symbol.values():
+                guarded_error(ctx, ws, status_key(inst["kind"], inst["code"], "quote"), e.reason)
             return 0
         refreshed: list[dict] = []
-        for rec in to_records(df):
-            inst = by_symbol.get(rec["symbol"])
+        try:
+            records = to_records(df)
+        except Exception as e:  # noqa: BLE001 - malformed frame
+            guarded_error(ctx, ws, "tencent_quote", f"{type(e).__name__}: {e}")
+            return 0
+        for rec in records:
+            inst = by_symbol.get(rec.get("symbol"))
             if inst is None:
                 continue
-            rec["trade_date"] = _trade_date(rec.get("time"))
-            if guarded_put(ctx, ws, inst["kind"], inst["code"], "quote", rec, "tencent_quote"):
-                refreshed.append(inst)
+            try:
+                rec["trade_date"] = _trade_date(rec.get("time"))
+                if guarded_put(ctx, ws, inst["kind"], inst["code"], "quote", rec, "tencent_quote"):
+                    refreshed.append(inst)
+            except Exception as e:  # noqa: BLE001
+                log.exception("quote %s failed", inst["code"])
+                guarded_error(
+                    ctx, ws, status_key(inst["kind"], inst["code"], "quote"),
+                    f"{type(e).__name__}: {e}",
+                )
         _ok(ctx, ws, "tencent_quote")
         for inst in refreshed:
             _refresh_intraday(ctx, ws, settings, client, inst, today)
         return len(refreshed)
     finally:
         client.close()
+
+
+# ---- single-instrument background refresh (cache miss on the read endpoints) ----
+
+_flight_lock = threading.Lock()
+_inflight: set[tuple[str, int]] = set()
+_threads: set[threading.Thread] = set()
+
+
+def refresh_in_background(ctx, inst: dict, today: date | None = None) -> bool:
+    """Refresh quote + intraday of one instrument on a daemon thread (single flight).
+    Skipped (False) when networking is off, the instrument has no SH/SZ symbol, or a
+    refresh for it is already running."""
+    if _symbol(inst) is None:
+        return False
+    with ctx.lock:
+        if ctx.conn is None:
+            return False
+        ws = ctx.workspace_id
+        settings = settings_store.get_all(ctx.conn)
+    if not net.akshare_allowed(settings):
+        return False
+    key = (ws, inst["id"])
+
+    def run():
+        try:
+            _refresh_insts(ctx, ws, settings, [inst], today or beijing_today())
+        except Exception:  # noqa: BLE001
+            log.exception("quote refresh %s failed", inst["code"])
+        finally:
+            with _flight_lock:
+                _inflight.discard(key)
+                _threads.discard(threading.current_thread())
+
+    with _flight_lock:
+        if key in _inflight:
+            return False
+        _inflight.add(key)
+        t = threading.Thread(target=run, name=f"quote-{inst['code']}", daemon=True)
+        _threads.add(t)
+    t.start()
+    return True
+
+
+def join_all(timeout: float = 10.0) -> None:
+    """Test hook."""
+    with _flight_lock:
+        threads = list(_threads)
+    for t in threads:
+        t.join(timeout)
+
+
+def in_flight(ctx, inst: dict) -> bool:
+    with ctx.lock:
+        ws = ctx.workspace_id
+    with _flight_lock:
+        return (ws, inst["id"]) in _inflight
+
+
+STALE_AFTER = timedelta(minutes=2)
+
+
+def read_block(ctx, inst: dict, name: str) -> dict:
+    """Envelope like `archive.service.read_block` for the `quote` / `intraday` blocks.
+    A cache miss starts a background refresh and answers "loading"; a miss with a
+    recorded failure answers "error" (retried after the archive cooldown)."""
+    kind, code = inst["kind"], inst["code"]
+    with ctx.lock:
+        block = store.get_block(ctx.conn, kind, code, name)
+        st = archive_service._status(ctx.conn, status_key(kind, code, name))
+    error = st["last_error"]
+    if block is not None:
+        stale = archive_service._older_than(block.fetched_at, STALE_AFTER)
+        return archive_service._result("ok", block, st, stale=stale, error=error)
+    may_retry = error is None or archive_service._older_than(
+        st["last_error_at"], archive_service.RETRY_COOLDOWN
+    )
+    if may_retry:
+        refresh_in_background(ctx, inst)
+        return archive_service._result("loading", st=st)
+    if in_flight(ctx, inst):
+        return archive_service._result("loading", st=st)
+    return archive_service._result("error", st=st, error=error)
 
 
 def _refresh_intraday(ctx, ws, settings, client, inst, today) -> None:
@@ -147,6 +250,11 @@ def _refresh_intraday(ctx, ws, settings, client, inst, today) -> None:
                 settings=settings, retries=0, throttle_key="akshare",
             )
             source = "akshare"
+        trade_date = df.attrs.get("date") or today.isoformat()
+        guarded_put(
+            ctx, ws, inst["kind"], inst["code"], "intraday",
+            {"trade_date": trade_date, "rows": to_records(df)}, source,
+        )
     except DataUnavailable as e:
         guarded_error(ctx, ws, key, e.reason)
         return
@@ -154,11 +262,6 @@ def _refresh_intraday(ctx, ws, settings, client, inst, today) -> None:
         log.exception("intraday %s failed", symbol)
         guarded_error(ctx, ws, key, f"{type(e).__name__}: {e}")
         return
-    trade_date = df.attrs.get("date") or today.isoformat()
-    guarded_put(
-        ctx, ws, inst["kind"], inst["code"], "intraday",
-        {"trade_date": trade_date, "rows": to_records(df)}, source,
-    )
     if source == "tencent_minute":
         _ok(ctx, ws, "tencent_minute")
 

@@ -140,7 +140,94 @@ def test_quotes_api(ctx, client, fake_quotes):
     assert client.post("/api/quotes/refresh").json()["quotes"] == 1
     lst = client.get("/api/quotes").json()
     assert lst[0]["instrument_id"] == iid and lst[0]["price_kind"] == "realtime" and lst[0]["price"] == 10.0
-    assert len(client.get(f"/api/quotes/{iid}").json()["bids"]) == 5
-    assert len(client.get(f"/api/quotes/{iid}/intraday").json()["rows"]) == 2
+    q = client.get(f"/api/quotes/{iid}").json()
+    assert q["status"] == "ok" and len(q["data"]["bids"]) == 5 and q["fetched_at"]
+    i = client.get(f"/api/quotes/{iid}/intraday").json()
+    assert i["status"] == "ok" and len(i["data"]["rows"]) == 2
     h = client.get(f"/api/archive/{iid}/holding").json()
     assert Decimal(h[0]["quantity"]) == 100 and client.get("/api/quotes/9999").status_code == 404
+
+
+def test_quote_api_loading_then_ok(ctx, client, fake_quotes):
+    iid = _hold(ctx, "stock", "600519", "SH")
+    first = client.get(f"/api/quotes/{iid}").json()
+    assert first["status"] == "loading" and first["data"] is None
+    service.join_all(10)
+    assert fake_quotes == [["sh600519"]]
+    again = client.get(f"/api/quotes/{iid}").json()
+    assert again["status"] == "ok" and again["data"]["price"] == 10.0
+    assert client.get(f"/api/quotes/{iid}/intraday").json()["status"] == "ok"
+
+
+def test_quote_api_error_state(ctx, client, monkeypatch):
+    iid = _hold(ctx, "stock", "600519", "SH")
+
+    def boom(symbols, c):
+        raise ConnectionError("tencent down")
+
+    monkeypatch.setattr(http_quotes, "fetch_quotes", boom)
+    assert client.get(f"/api/quotes/{iid}").json()["status"] == "loading"
+    service.join_all(10)
+    r = client.get(f"/api/quotes/{iid}").json()
+    assert r["status"] == "error" and "tencent down" in r["error"] and r["data"] is None
+
+
+def test_quote_api_no_refresh_when_network_off(ctx, client, fake_quotes):
+    iid = _hold(ctx, "stock", "600519", "SH")
+    with ctx.lock:
+        settings_store.set_many(ctx.conn, {"network.akshare_enabled": False})
+    assert client.get(f"/api/quotes/{iid}").json()["status"] == "loading"
+    service.join_all(10)
+    assert fake_quotes == []
+
+
+def test_quote_api_unknown_and_fund(ctx, client):
+    fid = _hold(ctx, "fund", "000001", None)
+    assert client.get("/api/quotes/9999").status_code == 404
+    assert client.get(f"/api/quotes/{fid}").status_code == 404
+    assert client.get(f"/api/quotes/{fid}/intraday").status_code == 404
+
+
+def test_fallback_minutes_real_mapping_in_lots(monkeypatch):
+    import sys
+    import types
+
+    raw = pd.DataFrame(
+        {
+            "day": ["2026-10-29 15:00:00", "2026-10-30 09:31:00", "2026-10-30 09:32:00"],
+            "open": [1, 2, 3], "high": [1, 2, 3], "low": [1, 2, 3],
+            "close": ["1", "2.5", "2.6"], "volume": ["900", "20000", "30000"],
+            "amount": ["1", "50000", "78000"],
+        }
+    )
+    fake = types.SimpleNamespace(stock_zh_a_minute=lambda symbol, period: raw)
+    monkeypatch.setitem(sys.modules, "akshare", fake)
+    df = service._fallback_minutes("sh600519", TODAY)
+    assert list(df["time"]) == ["09:31", "09:32"]
+    assert list(df["volume"]) == [200.0, 300.0]  # shares -> lots
+    assert list(df["price"]) == [2.5, 2.6] and df.attrs["date"] == "2026-10-30"
+
+
+def test_malformed_intraday_does_not_abort_others(ctx, fake_quotes, monkeypatch):
+    _hold(ctx, "stock", "600519", "SH")
+    _hold(ctx, "stock", "000001", "SZ")
+    n = {"i": 0}
+
+    def fm(s, c):
+        n["i"] += 1
+        if n["i"] == 1:
+            return pd.DataFrame({"time": ["09:30"]})  # fine frame but force failure below
+        return minute_df()
+
+    real = service.to_records
+    def flaky(df):
+        if "price" not in df.columns:
+            raise ValueError("bad frame")
+        return real(df)
+
+    monkeypatch.setattr(http_quotes, "fetch_minutes", fm)
+    monkeypatch.setattr(service, "to_records", flaky)
+    assert service.refresh_quotes(ctx, TODAY) == 2
+    with ctx.lock:
+        got = [store.get_block(ctx.conn, "stock", c, "intraday") for c in ("600519", "000001")]
+    assert sum(b is not None for b in got) == 1

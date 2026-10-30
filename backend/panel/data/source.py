@@ -66,6 +66,44 @@ def _throttle(source: str) -> None:
         _last_call[source] = time.monotonic()
 
 
+DISABLED_REASON = "联网取数已在设置中关闭"
+
+
+def fetch_frame(
+    source: str,
+    fn: Callable[[], pd.DataFrame],
+    *,
+    settings: dict,
+    retries: int = 2,
+    backoff_s: float = 1.0,
+    allow_empty: bool = False,
+    throttle_key: str | None = None,
+) -> pd.DataFrame:
+    """Run an adapter with rate limit and retry. No DB access at all.
+
+    Raises `DataUnavailable(source, reason)` with `last_success_at=None`; callers that
+    keep bookkeeping fill it in (`call_source`, `panel.archive.service`).
+    `allow_empty=True` accepts an empty frame (list datasets where "none" is valid data).
+    `throttle_key` (default: `source`) groups calls that share the minimum interval.
+    """
+    if not net.akshare_allowed(settings):
+        raise DataUnavailable(source, DISABLED_REASON)
+    error = ""
+    for attempt in range(retries + 1):
+        if attempt:
+            time.sleep(backoff_s * 2 ** (attempt - 1))
+        _throttle(throttle_key or source)
+        try:
+            df = fn()
+            if df is None or (len(df) == 0 and not allow_empty):
+                raise ValueError("数据源返回空结果")
+        except Exception as e:  # noqa: BLE001 - any adapter failure is a source failure
+            error = f"{type(e).__name__}: {e}"
+            continue
+        return df
+    raise DataUnavailable(source, error)
+
+
 def call_source(
     conn,
     source: str,
@@ -75,28 +113,20 @@ def call_source(
     retries: int = 2,
     backoff_s: float = 1.0,
     lock=None,
+    allow_empty: bool = False,
 ) -> pd.DataFrame:
     """Run an AKShare adapter with rate limit, retry and status bookkeeping.
 
     `lock` (the AppContext lock) guards only the DB writes, never the network call.
     """
-    if not net.akshare_allowed(settings):
-        raise DataUnavailable(
-            source, "联网取数已在设置中关闭", last_success(conn, source, lock)
+    try:
+        df = fetch_frame(
+            source, fn, settings=settings, retries=retries, backoff_s=backoff_s,
+            allow_empty=allow_empty,
         )
-    error = ""
-    for attempt in range(retries + 1):
-        if attempt:
-            time.sleep(backoff_s * 2 ** (attempt - 1))
-        _throttle(source)
-        try:
-            df = fn()
-            if df is None or len(df) == 0:
-                raise ValueError("数据源返回空结果")
-        except Exception as e:  # noqa: BLE001 - any adapter failure is a source failure
-            error = f"{type(e).__name__}: {e}"
-            continue
-        mark_success(conn, source, lock)
-        return df
-    mark_error(conn, source, error, lock)
-    raise DataUnavailable(source, error, last_success(conn, source, lock))
+    except DataUnavailable as e:
+        if e.reason != DISABLED_REASON:
+            mark_error(conn, source, e.reason, lock)
+        raise DataUnavailable(source, e.reason, last_success(conn, source, lock)) from None
+    mark_success(conn, source, lock)
+    return df

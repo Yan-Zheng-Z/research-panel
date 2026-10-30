@@ -23,7 +23,7 @@ dev = ["pytest", "pytest-asyncio", "pyinstaller"]
 
 [tool.setuptools]
 package-dir = {"" = "backend"}
-packages = ["panel", "panel.api", "panel.llm", "panel.data", "panel.instruments", "panel.ledger", "panel.system"]
+packages = ["panel", "panel.api", "panel.llm", "panel.data", "panel.instruments", "panel.ledger", "panel.system", "panel.market", "panel.archive"]
 
 [tool.setuptools.package-data]
 panel = ["migrations/*.sql"]

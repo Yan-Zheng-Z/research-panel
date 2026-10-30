@@ -3,7 +3,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Editor } from '@tiptap/react'
 import { message } from 'antd'
-import { NotesTab } from './NotesTab'
+import { NotesTab, flushPendingNotes } from './NotesTab'
+import { apiBlob } from '../api/client'
 import type { Instrument } from '../api/types'
 
 const state = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const state = vi.hoisted(() => ({
   deletes: [] as string[],
   note: '<p>旧笔记</p>',
   failPut: false,
+  putsDone: 0,
 }))
 
 vi.mock('../api/client', () => ({
@@ -25,7 +27,9 @@ vi.mock('../api/client', () => ({
         state.puts.push({ path, body: String(init?.body) })
         if (state.failPut) throw Object.assign(new Error('磁盘已满'), { status: 500 })
         state.note = JSON.parse(String(init?.body)).html
-        return { html: state.note, updated_at: '2026-10-30T10:00:00' }
+        await new Promise((r) => setTimeout(r, 20))
+        state.putsDone += 1
+        return { html: state.note, updated_at: '2026-10-30T10:00:07' }
       }
       return { html: state.note, updated_at: '2026-10-30T09:00:00' }
     }
@@ -70,6 +74,7 @@ beforeEach(() => {
   state.deletes = []
   state.note = '<p>旧笔记</p>'
   state.failPut = false
+  state.putsDone = 0
 })
 afterEach(() => vi.useRealTimers())
 
@@ -164,5 +169,73 @@ it('卸载时保存失败会提示', async () => {
   unmount()
   await waitFor(() => expect(spy).toHaveBeenCalled())
   expect(String(spy.mock.calls[0][0])).toContain('笔记保存失败')
+  spy.mockRestore()
+})
+
+it('已保存时间取自服务器返回的 updated_at（北京时间）', async () => {
+  const { container } = mount()
+  const editor = await loadedEditor(container)
+  expect(await screen.findByText('已保存 09:00:00')).toBeInTheDocument()
+  act(() => {
+    editor.commands.insertContent('新')
+  })
+  await act(async () => {
+    await flushPendingNotes()
+  })
+  expect(await screen.findByText('已保存 10:00:07')).toBeInTheDocument()
+})
+
+it('flushPendingNotes 保存未保存内容并等到保存完成', async () => {
+  const { container, unmount } = mount()
+  const editor = await loadedEditor(container)
+  act(() => {
+    editor.commands.insertContent('切换前')
+  })
+  await act(async () => {
+    await flushPendingNotes()
+  })
+  expect(state.puts).toHaveLength(1)
+  expect(state.putsDone).toBe(1)
+  expect(JSON.parse(state.puts[0].body).html).toContain('切换前')
+  unmount() // already saved: unmounting after the switch must not PUT again
+  await new Promise((r) => setTimeout(r, 50))
+  expect(state.puts).toHaveLength(1)
+})
+
+it('flushPendingNotes 在保存失败时拒绝（调用方据此取消切换）', async () => {
+  vi.spyOn(message, 'error').mockImplementation((() => undefined) as never)
+  state.failPut = true
+  const { container } = mount()
+  const editor = await loadedEditor(container)
+  act(() => {
+    editor.commands.insertContent('x')
+  })
+  let failed = false
+  await act(async () => {
+    await flushPendingNotes().catch(() => {
+      failed = true
+    })
+  })
+  expect(failed).toBe(true)
+  vi.restoreAllMocks()
+})
+
+it('打开附件在当前窗口下载，不使用 target=_blank', async () => {
+  state.files = [
+    { id: 5, category: 'attachment', title: 'r', filename: 'a.pdf', size: 100, created_at: '2026-10-30T08:00:00' },
+  ]
+  vi.mocked(apiBlob).mockResolvedValue(new Blob(['x']))
+  const created = vi.fn(() => 'blob:x')
+  Object.assign(URL, { createObjectURL: created, revokeObjectURL: vi.fn() })
+  const clicks: HTMLAnchorElement[] = []
+  const spy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    clicks.push(this)
+  })
+  const { container } = mount()
+  await loadedEditor(container)
+  fireEvent.click(await screen.findByRole('button', { name: /^打\s*开$/ }))
+  await waitFor(() => expect(clicks).toHaveLength(1))
+  expect(clicks[0].download).toBe('a.pdf')
+  expect(clicks[0].target).toBe('')
   spy.mockRestore()
 })

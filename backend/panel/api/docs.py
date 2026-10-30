@@ -142,6 +142,7 @@ def research_download(iid: int, body: ResearchBody, request: Request):
     with ctx.lock:
         _require_instrument(ctx.conn, iid)
         settings = settings_store.get_all(ctx.conn)
+        ws = ctx.workspace_id
         files_dir = _files_dir(ctx)
     if not net.akshare_allowed(settings):
         raise ApiError(422, "联网取数已关闭，无法下载研报")
@@ -150,6 +151,11 @@ def research_download(iid: int, body: ResearchBody, request: Request):
         raise ApiError(422, "下载内容不是 PDF 文件")
     title = f"{body.date} {body.title}".strip()
     with ctx.lock:
+        # the download ran outside the lock: if the user switched workspace meanwhile,
+        # `iid` and files_dir belong to the old one -- write nothing (save_file writes
+        # file and row together and removes the file if the row fails)
+        if ctx.workspace_id != ws:
+            raise ApiError(409, "工作空间已切换，研报未保存")
         _require_instrument(ctx.conn, iid)
         return docs.save_file(
             ctx.conn, files_dir, iid, "research", title,

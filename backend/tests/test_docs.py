@@ -177,3 +177,22 @@ def test_dedupe_backfills_source_url(client, iid, fake_httpx):
     assert b["id"] == a["id"] and b["source_url"] == url and b["category"] == "research"
     items = client.get(f"/api/instruments/{iid}/files").json()["items"]
     assert len(items) == 1 and items[0]["source_url"] == url
+
+
+def test_research_download_aborts_after_workspace_switch(client, ctx, iid, monkeypatch):
+    from panel.api import docs as docs_api
+
+    def switching_download(settings, url):
+        ctx.switch_workspace("work")  # the user switches while the PDF downloads
+        with ctx.lock:  # same instrument id exists in the other workspace too
+            repo.add_instrument(ctx.conn, "fund", "110011", "别的标的", None)
+        return b"%PDF-1.4 report"
+
+    monkeypatch.setattr(docs_api, "_download", switching_download)
+    r = _research(client, iid)
+    assert r.status_code == 409 and r.json()["message"] == "工作空间已切换，研报未保存"
+    with ctx.lock:
+        assert ctx.conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 0
+    for ws in ("personal", "work"):
+        files = workspace_dir(ctx.data_root, ws) / "files"
+        assert not files.exists() or not any(p.is_file() for p in files.rglob("*"))

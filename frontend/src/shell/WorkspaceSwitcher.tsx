@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
 import type { Workspace, WorkspaceList } from '../api/types'
 import { useSelection } from '../state/selection'
+import { flushPendingNotes, NotesUnsavedError } from '../archive/noteSaves'
 
 const NEW_KEY = '__new__'
 
@@ -26,13 +27,17 @@ export function WorkspaceSwitcher() {
   })
 
   const activate = useMutation({
-    mutationFn: (id: string) => api('/api/workspaces/' + id + '/activate', { method: 'POST' }),
+    mutationFn: async (id: string) => {
+      await flushPendingNotes() // 未保存的笔记先写入当前空间
+      return api('/api/workspaces/' + id + '/activate', { method: 'POST' })
+    },
     onSuccess: reset,
-    onError: (e) => message.error(e instanceof ApiError ? e.message : '切换失败'),
+    onError: (e) => message.error(e instanceof ApiError || e instanceof NotesUnsavedError ? e.message : '切换失败'),
   })
 
   const create = useMutation({
     mutationFn: async (n: string) => {
+      await flushPendingNotes()
       const ws = await api<Workspace>('/api/workspaces', { method: 'POST', body: JSON.stringify({ name: n }) })
       await api('/api/workspaces/' + ws.id + '/activate', { method: 'POST' })
       return ws
@@ -43,7 +48,7 @@ export function WorkspaceSwitcher() {
       setError(null)
       reset()
     },
-    onError: (e) => setError(e instanceof ApiError ? e.message : '创建失败'),
+    onError: (e) => setError(e instanceof ApiError || e instanceof NotesUnsavedError ? e.message : '创建失败'),
   })
 
   const current = data?.workspaces.find((w) => w.id === data.current)

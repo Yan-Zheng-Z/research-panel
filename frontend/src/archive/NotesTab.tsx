@@ -5,6 +5,9 @@ import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { api, apiBlob, ApiError } from '../api/client'
 import type { Instrument } from '../api/types'
+import { registerEditor, saveChains } from './noteSaves'
+
+export { flushPendingNotes } from './noteSaves'
 
 type Note = { html: string; updated_at: string | null }
 type FileItem = {
@@ -17,14 +20,6 @@ type FileItem = {
 }
 
 const SAVE_DELAY = 1000
-
-// 每个标的的保存串行化；读取笔记前先等待该标的未完成的保存，避免读到旧内容
-const saveChains = new Map<number, Promise<unknown>>()
-
-function hms(d: Date) {
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
-}
 
 function sizeText(n: number) {
   if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
@@ -76,7 +71,7 @@ function NoteEditor({ instrument }: { instrument: Instrument }) {
         try {
           const saved = await api<Note>(path, { method: 'PUT', body: JSON.stringify({ html }) })
           qc.setQueryData(['note', id], saved)
-          if (mounted.current && mine === seq.current) setState({ kind: 'saved', at: hms(new Date()) })
+          if (mounted.current && mine === seq.current) setState({ kind: 'saved', at: (saved.updated_at ?? '').slice(11, 19) })
         } catch (e) {
           const reason = e instanceof ApiError ? e.message : '保存失败'
           if (mine === seq.current) dirty.current = true
@@ -115,6 +110,19 @@ function NoteEditor({ instrument }: { instrument: Instrument }) {
     return () => {
       editor.off('update', onUpdate)
     }
+  }, [editor, flush])
+
+  // 切换工作空间前由 flushPendingNotes 立即保存
+  useEffect(() => {
+    if (!editor) return
+    return registerEditor({
+      flushNow: () => {
+        if (timer.current) clearTimeout(timer.current)
+        timer.current = null
+        if (dirty.current && !editor.isDestroyed) void flush(editor.getHTML())
+      },
+      isDirty: () => dirty.current,
+    })
   }, [editor, flush])
 
   // 卸载（切换标的 / 切换标签页）时先保存未保存内容
@@ -179,8 +187,7 @@ function Attachments({ instrument }: { instrument: Instrument }) {
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = f.filename
-      a.target = '_blank'
+      a.download = f.filename // 当前窗口下载；不用 target=_blank（WebView2 可能弹出空白窗口）
       document.body.appendChild(a)
       a.click()
       a.remove()

@@ -22,8 +22,8 @@ vi.mock('../../api/client', () => {
       if (path.startsWith('/api/quotes')) return ok({ rows: [], trade_date: null, bids: [], asks: [] })
       if (path.includes('/blocks/kline'))
         return ok([
-          { date: '2026-10-28', open: 10, high: 11, low: 9, close: 10.5, volume: 100, amount: 1e8, turnover: 1.2 },
-          { date: '2026-10-29', open: 10.5, high: 12, low: 10, close: 11, volume: 120, amount: 2e8, turnover: 1.5 },
+          { date: '2026-10-28', open: 10, high: 11, low: 9, close: 10.5, volume: 100, amount: 1e8, turnover: 0.0121 },
+          { date: '2026-10-29', open: 10.5, high: 12, low: 10, close: 11, volume: 120, amount: 2e8, turnover: 0.015 },
         ])
       if (path.includes('/blocks/index')) return ok([{ date: '2026-10-28', close: 4000 }, { date: '2026-10-29', close: 4040 }])
       if (path.includes('/blocks/valuation'))
@@ -106,4 +106,9 @@ it('研报不显示盈利预测，已有同源文档显示已保存', async () =
   expect(await screen.findByText('深度报告')).toBeInTheDocument()
   expect(await screen.findByText('已保存')).toBeInTheDocument()
   expect(screen.queryByText(/盈利预测/)).toBeNull()
+})
+
+it('非盘中换手率按小数换算为百分比', async () => {
+  renderIt(<OverviewTab instrument={stock} />)
+  expect(await screen.findByText('1.50%')).toBeInTheDocument()
 })

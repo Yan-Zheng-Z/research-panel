@@ -187,7 +187,7 @@ export function OverviewTab({ instrument }: { instrument: Instrument }) {
             <Stat label="PE(TTM)" value={num(q ? q.pe_ttm : val?.pe_ttm)} note={src} />
             <Stat label="PB" value={num(q ? q.pb : val?.pb)} note={src} />
             <Stat label="总市值" value={q ? yuan(q.total_mv != null ? q.total_mv * 1e8 : null) : yuan(val?.total_mv)} note={src} />
-            <Stat label="换手率" value={pct(q ? q.turnover_pct : lastK?.turnover)} note={kSrc} />
+            <Stat label="换手率" value={pct(q ? q.turnover_pct : lastK?.turnover != null ? lastK.turnover * 100 : null)} note={kSrc} />
             <Stat label="成交额" value={yuan(q ? (q.amount != null ? q.amount * 1e4 : null) : lastK?.amount)} note={kSrc} />
           </div>
         )}

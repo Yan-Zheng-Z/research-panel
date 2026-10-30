@@ -29,6 +29,12 @@
 - 数字核对规则（`guard.verify`，§8.1 规则 4，程序做）：见 Task 2，口径写死在那里；界面统计"共 X 个数字，已核实 Y 个，未核实 Z 个"。
 - 自一致性（§8.1 规则 5）：只对"今日要点"做，且仅当设置 `consistency.scenes` 含 `briefing_highlights`（默认含）。方法：一次独立复核调用。结果写入晨报并在界面显示"已做 / 未做自一致性检查"。
 - 晨报时间窗：从"上一交易日 15:00（北京时间）"到生成时刻。周一的窗口从上周五 15:00 开始；节假日后第一天从节前最后一个交易日 15:00 开始。
+- **上下文与 token 控制（spec §8.2）**，本阶段落地以下几项，后续阶段沿用同一套设施：
+  - token 估算 `estimate_tokens(text) = ceil(len(text) / 1.5)`（保守）。
+  - 场景预算（输入上限 / `max_tokens` 输出上限）：`briefing.classify`（每批）12000 / 2000；`briefing.highlights` 24000 / 1500；`briefing.review` 16000 / 1000。超出时用 `guard.select_sources` 按优先级挑选，记录被舍弃条数。
+  - 送给模型的新闻 / 快讯 / 公告只含标题 + 正文前 300 字；全文仍完整保存在来源表里，引用可点开原文。
+  - 结果缓存：键 = sha256(模型 + 完整消息)，命中直接复用，不再调用、不计入当日用量。
+  - 用量记账：每次真实调用写一条（场景、模型、输入 / 输出 token、是否命中缓存、时间）；设置 `llm.daily_token_cap` 默认 3000000（0 = 不限），当日累计输入 + 输出 token 达到上限后，新调用直接返回 `LlmError("quota")`，文案"已达今日 token 上限（可在设置中调整）"。
 - 晨报只在交易日生成（交易日历来自第 2 阶段 `market/calendar.py`）；每个工作空间每天自动生成最多一次；手动"重新生成"会覆盖当天那份（旧的整份保留在 `briefing_versions` 历史里，不删除原始数据）。
 
 ## Review Focus
@@ -38,6 +44,7 @@
 3. **节假日与周末**：不生成；节后第一天的新闻窗口从节前最后交易日 15:00 开始。→ Task 4 `test_window_after_holiday`、Task 5 `test_no_briefing_on_non_trading_day`
 4. **08:30 时应用没开**：当天第一次打开时补生成；同一天同一工作空间不会生成两次（含两个触发同时到达）。→ Task 5 `test_catch_up_once_per_day`、`test_single_flight_generation`
 5. **生成过程中切换工作空间**：生成结果不能写进另一个空间；新空间照常按自己的规则生成。→ Task 4 `test_generation_dropped_after_workspace_switch`
+6. **资料太多（持仓多、新闻多）**：任何一次请求的估算输入都不超过该场景预算；被舍弃的资料条数在界面注明；重新生成同一天晨报时，已处理过的新闻命中缓存、不重复计费；达到每日上限后 AI 部分暂停并说明原因。→ Task 1 `test_daily_cap_blocks_calls`、`test_cache_hit_not_billed`，Task 4 `test_every_request_within_budget`、`test_regenerate_reuses_cache`
 
 ---
 
@@ -52,6 +59,7 @@
 - **E7 "结构化抽取"（§8.1 规则 3）放到第 5 阶段**：规则 3 针对上传文件和长文资料；晨报的来源是短新闻和数据表，本阶段直接按编号引用原文并核对。
 - **E8 晨报模板只做"晨报"一个内置模板**，在晨报页的"模板设置"里修改（要点条数 3–5、口吻、关注重点、补充要求、使用的模型），可恢复默认。通用的模板管理界面（📝）在第 5 阶段。
 - **E9 美元兑人民币用腾讯外汇行情**（`qt.gtimg.cn/q=fxUSDCNY`，与第 2 阶段 D1 同一个接口家族）：AKShare 的 `fx_spot_quote` 只有买卖价、没有涨跌。
+- **E11 每日 token 上限默认 300 万**（可在设置中改为任意值或 0 = 不限）。按本阶段预算估算，一份晨报约 5–10 万 token，默认上限远高于日常用量，只防意外失控。
 - **E10 MACD 与分钟周期按 `2026-10-30-phase2b-macd-minute-kline.md` 原样实施**（用户决定与第 3 阶段一起做）。
 
 ---
@@ -106,11 +114,11 @@ frontend/src/
 
 ---
 
-### Task 1: DeepSeek 调用层与默认模型
+### Task 1: DeepSeek 调用层、默认模型、token 预算 / 缓存 / 用量记账
 
 **Files:**
-- Create: `backend/panel/llm/client.py`、`backend/tests/test_llm_client.py`
-- Modify: `backend/panel/settings_store.py`（`llm.default_model` → `"deepseek-flash"`）、`frontend/src/settings/SettingsPage.tsx`（`MODEL_OPTIONS = [{value:'deepseek-flash'},{value:'deepseek-v4-pro'}]`）、相关已有测试中的默认值断言
+- Create: `backend/panel/llm/client.py`、`backend/panel/llm/service.py`、`backend/panel/migrations/004_llm.sql`、`backend/panel/api/llm.py`、`backend/tests/test_llm_client.py`、`backend/tests/test_llm_service.py`
+- Modify: `backend/panel/settings_store.py`（`llm.default_model` → `"deepseek-flash"`；新增 `llm.daily_token_cap` 默认 `3000000`，整数，≥ 0）、`backend/panel/main.py`（挂路由）、`frontend/src/settings/SettingsPage.tsx`（`MODEL_OPTIONS = [{value:'deepseek-flash'},{value:'deepseek-v4-pro'}]`；"大模型"卡片增加"每日 token 上限"输入框和"今日用量 / 本月用量"显示）、相关已有测试中的默认值断言
 
 **Interfaces:**
 - Produces:
@@ -123,6 +131,23 @@ frontend/src/
     - HTTP 401→auth，402→balance，429→rate（重试），5xx→server（重试），超时→timeout（重试），重试最多 2 次，退避 1s、2s；不重试 auth / balance。
     - 客户端默认用 `net.httpx_client(settings)`（走代理设置），调用方可注入。
     - 日志只记模型名、耗时、token 数、错误种类。
+    - 新增参数 `max_tokens: int | None`（非空时放入请求体）。
+  - `estimate_tokens(text: str) -> int`（`ceil(len(text) / 1.5)`）；`estimate_messages(messages) -> int`。
+  - `004_llm.sql`：
+    ```sql
+    CREATE TABLE llm_usage (id INTEGER PRIMARY KEY, at TEXT NOT NULL, scene TEXT NOT NULL, model TEXT NOT NULL,
+      prompt_tokens INTEGER, completion_tokens INTEGER, estimated INTEGER NOT NULL, cached INTEGER NOT NULL);
+    CREATE TABLE llm_cache (key TEXT PRIMARY KEY, model TEXT NOT NULL, text TEXT NOT NULL,
+      prompt_tokens INTEGER, completion_tokens INTEGER, created_at TEXT NOT NULL);
+    ```
+  - `llm/service.py`：`call(ctx, scene: str, messages: list[dict], *, model: str | None = None, max_tokens: int, input_budget: int, use_cache: bool = True, on_delta=None) -> ChatResult`：
+    1. 锁内读设置与 Key（`secrets.get_api_key(workspace_id)`）、记下 workspace_id。
+    2. `estimate_messages(messages) > input_budget` → `ValueError`（调用方必须先用 `guard.select_sources` 控制资料量，这里是兜底断言）。
+    3. 缓存：键 `sha256(model + json.dumps(messages, ensure_ascii=False, sort_keys=True))`；命中 → 记一条 `cached=1`、token 记 0 的用量，直接返回。
+    4. 当日（北京时间）`SUM(prompt_tokens + completion_tokens)`（缺失时用估算值）≥ `llm.daily_token_cap`（> 0 时）→ `LlmError("quota")`。
+    5. 锁外调用 `client.chat`；成功后在锁内经工作空间守卫写 `llm_usage`（usage 缺失时用估算值并 `estimated=1`）和 `llm_cache`。
+  - `GET /api/llm/usage` → `{"today": {"tokens", "calls", "cached_calls"}, "month": {...}, "cap": int}`。
+  - `LlmError` 增加 `kind="quota"`。
 
 - [ ] **Step 1: 写失败测试**（用 `httpx.MockTransport`）
 
@@ -135,10 +160,19 @@ def test_chat_retries_429_and_5xx_then_succeeds(): ...               # 第 3 次
 def test_chat_disabled_and_no_key(): ...
 def test_chat_never_logs_prompt(caplog): ...                         # 日志里没有消息原文
 def test_default_model_is_deepseek_flash(): ...
+def test_max_tokens_sent_when_given(): ...
+# test_llm_service.py
+def test_usage_recorded_per_call(ctx): ...
+def test_cache_hit_not_billed(ctx): ...              # 第二次相同请求不发 HTTP，today.tokens 不增加
+def test_daily_cap_blocks_calls(ctx): ...            # 累计达到上限 → LlmError("quota")，不发 HTTP
+def test_cap_zero_means_unlimited(ctx): ...
+def test_over_input_budget_raises(ctx): ...
+def test_usage_written_to_original_workspace_only(ctx): ...
+def test_usage_api(client): ...
 ```
 
 - [ ] **Step 2–4:** 确认失败 → 实现 → 确认通过（`pytest backend/tests/test_llm_client.py -q`，再全量）；前端 `npx vitest run` 通过
-- [ ] **Step 5: 提交** `git commit -m "feat(llm): deepseek chat client with streaming, retry and error mapping"`
+- [ ] **Step 5: 提交** `git commit -m "feat(llm): deepseek client, token budget, cache and usage ledger"`
 
 ---
 
@@ -162,6 +196,8 @@ def test_default_model_is_deepseek_flash(): ...
   - `summary(checks) -> {"total","verified","unverified"}`
   - `strip_unverified(text: str, checks: list[NumberCheck]) -> str`：按 E5 把每个未核实数字（含单位）替换为 `〔未核实数字已删除〕`（从后往前替换，保持偏移正确）。
   - `parse_json(text: str) -> Any`：从模型输出中提取第一个 JSON 对象或数组（容忍 ```json 代码块和前后说明文字），失败抛 `ValueError`。
+  - `brief_text(text: str, limit: int = 300) -> str`：送给模型用的摘要（标题之外的正文只取前 `limit` 字，超出加"…"）。`format_sources` 对 `kind in ("news","notice","announcement","flash")` 的来源使用它；来源表本身保存全文。
+  - `select_sources(sources: list[Source], budget_tokens: int, priority: Callable[[Source], tuple]) -> tuple[list[Source], int]`：按 `priority` 升序（越小越优先）逐条加入，直到 `estimate_tokens(format_sources(已选))` 将超过预算为止；返回（已选，舍弃条数）。保持已选来源原有编号不变（编号是整份晨报的全局编号）。
 
 - [ ] **Step 1: 建样例集** `known_answer.json`：至少 20 条 `{text, sources, expect: [{raw, status, reason?}]}`，覆盖：正确引用、改一位数字、无引用、引用不存在编号、亿/万换算、百分数 vs 小数、四舍五入、"个百分点"与 bp、负数、日期、列表序号不计、`[n]` 内数字不计、同句多引用其中一个命中、分析句里的数字。
 - [ ] **Step 2: 写失败测试**
@@ -174,6 +210,8 @@ def test_unit_conversion_yi_to_yuan(): ...   # "营收 1.2 亿元[1]" 对来源 
 def test_strip_unverified_replaces_only_bad_numbers(): ...
 def test_parse_json_tolerates_code_fence_and_prose(): ...
 def test_system_prompt_contains_rules(): ... # 含 "[n]"、"资料中未提及"、"分析："
+def test_select_sources_respects_budget_and_priority(): ...  # 预算内按优先级选，返回舍弃数，编号不变
+def test_format_sources_briefs_long_news(): ...              # 新闻正文截到 300 字，数据表不截
 ```
 
 - [ ] **Step 3–5:** 确认失败 → 实现 → 确认通过 → 提交 `git commit -m "feat(ai): anti-hallucination guard: sources, number extraction and verification"`
@@ -212,11 +250,11 @@ def test_macro_calendar_importance_int(patch_ak): ...
 ### Task 4: 晨报组装与生成
 
 **Files:**
-- Create: `backend/panel/migrations/004_briefing.sql`、`backend/panel/briefing/{__init__,window,collect,rank,generate,repo,service}.py`、`backend/panel/ai/consistency.py`
+- Create: `backend/panel/migrations/005_briefing.sql`、`backend/panel/briefing/{__init__,window,collect,rank,generate,repo,service}.py`、`backend/panel/ai/consistency.py`
 - Test: `backend/tests/test_briefing_window.py`、`test_briefing_rank.py`、`test_briefing_generate.py`、`test_briefing_service.py`
 
 **Interfaces:**
-- `004_briefing.sql`：
+- `005_briefing.sql`（`004` 已被 Task 1 的 `004_llm.sql` 使用）：
   ```sql
   CREATE TABLE briefings (day TEXT PRIMARY KEY, status TEXT NOT NULL, created_at TEXT NOT NULL,
     window_start TEXT NOT NULL, window_end TEXT NOT NULL, model TEXT, prompt_tokens INTEGER,
@@ -237,6 +275,7 @@ def test_macro_calendar_importance_int(patch_ak): ...
   3. **自一致性复核**（`consistency.review_highlights(settings, api_key, sources, highlights) -> list[{"index", "consistent": bool, "reason": str}]`）：仅当 `briefing_highlights` 在 `consistency.scenes` 中；提示词要求逐条判断"该要点与所引资料是否一致、是否夸大或遗漏关键限定"，输出 JSON。
   4. 对每条 `impact` 和每条要点跑 `guard.verify`，结果随文字一起存。
   5. 任一步 `LlmError`：记录原因到对应板块，其余继续；模型完全不可用时跳过所有 AI 步骤。
+  - **预算与精简（spec §8.2）**：所有模型调用都经 `llm.service.call`（场景名与预算见 Global Constraints）。新闻分类按批控制在 `briefing.classify` 预算内（批大小按估算 token 动态切分，而非固定 30 条）。今日要点**不送全部原文**，只送精简资料：被判为"重要"的持仓新闻（含其影响句与原编号）、市场要闻前 10、重要性 ≥ 2 的宏观事件、隔夜市场表；仍超预算时用 `guard.select_sources`，优先级：持仓"重要"新闻 < 隔夜市场 < 宏观 < 市场要闻 < 关注标的新闻（越前越优先），时间新的优先。复核调用只送要点所引用的来源。每次舍弃的条数写入 content（`omitted: {"classify": n, "highlights": n, "review": n}`）。`content` 另记 `usage: {"prompt_tokens","completion_tokens","calls","cached_calls"}`（本份晨报合计）。
   - `content` 结构：`{"highlights": {"items": [{"text","checks","consistent","consistency_reason"}], "error": str|null, "consistency_done": bool}, "holdings": [{"instrument", "group": "持仓"|"关注", "news": [{"source", "title","time","url","importance","impact","checks"}], "error": str|null}], "macro": {"items": [...], "error"}, "overnight": {"items": [...], "error"}, "market_news": {"items": [...], "error"}, "verification": {"total","verified","unverified"}}`；`holdings` 先持仓（按账户分组顺序）后关注；没有新闻的标的 `news=[]`（界面显示"无新闻"）。
 - `repo`：`get(conn, day)`、`list_days(conn, limit=60)`、`save(conn, day, record)`（已存在则先把旧记录整份写入 `briefing_versions`）、`get_template(conn, "briefing")`（无则返回内置默认）、`save_template(conn, params)`（校验 3 ≤ highlight_count ≤ 5，tone/focus/extra 各 ≤ 500 字）、`reset_template(conn)`。
 - `service`：`generate_in_background(ctx, day, reason: "auto"|"manual") -> bool`（单飞键 `(workspace_id, day)`；已在生成中返回 False）、`status(ctx, day) -> {"state": "idle"|"running"|"done"|"error", "started_at", "message"}`、写库走工作空间守卫（开始时记下 workspace_id，写前在锁内比对，不同则丢弃）。状态 `running` 时 `briefings.status="running"` 先写一行占位，完成后覆盖为 `"done"`（AI 部分失败也是 done，原因在 content 里）或 `"error"`（取数全部失败）。
@@ -258,6 +297,10 @@ def test_regenerate_archives_previous_version(): ...
 def test_single_flight_generation(): ...           # 两次并发触发只生成一次
 def test_generation_dropped_after_workspace_switch(): ...
 def test_template_validation(): ...                # highlight_count=6 → 422 字段错误
+def test_every_request_within_budget(): ...        # 构造 40 只持仓 × 50 条新闻：每次 call 的估算输入 ≤ 场景预算，omitted 正确
+def test_highlights_receive_digest_not_raw_news(): ...  # 要点调用的资料里没有"一般"新闻原文
+def test_regenerate_reuses_cache(): ...            # 同一天重新生成：未变化的新闻批次命中缓存，不发请求
+def test_quota_reached_reason_shown(): ...         # LlmError("quota") → AI 板块 error 为上限文案，数据板块照常
 ```
 
 - [ ] **Step 2–4:** 确认失败 → 实现 → 确认通过（`pytest backend/tests/test_briefing_*.py -q`，再全量）
@@ -306,7 +349,7 @@ def test_catch_up_once_per_day(runner_at): ...                      # 10:00 首�
 
 **Interfaces / 内容:**
 - 页面布局：左侧历史日期列表（今天在最上，显示核实统计小标签），右侧当天晨报。没有今天的晨报时显示"今天的晨报尚未生成"+"立即生成"按钮（非交易日显示"今天不是交易日"）。
-- 顶部状态条：生成时间、时间窗（"新闻范围：10-29 15:00 – 10-30 08:30"）、模型、token 数、"共 X 个数字，已核实 Y 个，未核实 Z 个"、"已做 / 未做自一致性检查"、按钮"重新生成"（确认框）、"删除所有未核实数字" / "恢复原文"、"模板设置"。生成中显示进度提示并每 2 秒轮询 `status`，完成后刷新。
+- 顶部状态条：生成时间、时间窗（"新闻范围：10-29 15:00 – 10-30 08:30"）、模型、本份晨报 token 数（含"缓存命中 N 次"）、有资料因篇幅未送给模型时显示"另有 N 条资料因篇幅未送给模型"、"共 X 个数字，已核实 Y 个，未核实 Z 个"、"已做 / 未做自一致性检查"、按钮"重新生成"（确认框）、"删除所有未核实数字" / "恢复原文"、"模板设置"。生成中显示进度提示并每 2 秒轮询 `status`，完成后刷新。
 - 五个板块按 spec 顺序：今日要点 → 我的持仓 · 隔夜相关新闻（按"持仓 / 关注"分组，每个标的一个小节；无新闻显示"无新闻"；每条新闻：重要 / 一般标签、标题（可点开原文）、时间、AI 影响句）→ 今日 / 今晚宏观数据日历（表格：时间、地区、事件、公布、预期、前值、重要性星级）→ 隔夜市场（卡片：名称、价格 / 收益率、涨跌、涨跌幅，红涨绿跌；10 年美债显示 bp 变化）→ 市场要闻（10 条，标题、来源、时间，可展开正文与原文链接）。某板块 `error` 非空时显示原因（例如"外部大模型已在设置中关闭"），不影响其他板块。
 - `AiText`：把 `[n]` 渲染成可点击上标，点击弹出来源卡（类型、标题、时间、正文片段 / 字段表、"打开原文"）；未核实数字加红色下划线背景，悬停显示原因；`consistent === false` 的要点整条加黄色底并显示复核理由；`stripped` 时显示 `stripped_text`。
 - 外链打开方式沿用第 2 阶段（`window.open`）。

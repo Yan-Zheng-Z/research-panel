@@ -60,6 +60,8 @@
 
 不可用（不要使用）：`stock_bid_ask_em`、`stock_zh_a_hist`、`stock_zh_a_hist_min_em`、`stock_intraday_em`、`stock_individual_info_em`、`fund_etf_hist_min_em`、`fund_etf_spot_em`、`index_zh_a_hist`（东方财富 push2 系列被拒绝连接），以及全部 `*_xq` 行情/公司接口（需要登录），`stock_*_sheet_by_report_em`（可用但每只约 40 秒以上，本阶段不用）。
 
+复测：同日用 AKShare 1.20.6（当时最新）在纯 ASCII 路径的临时环境里重跑上述失败接口，结果相同（东方财富拒绝连接 / 雪球要求登录），因此保持 `akshare==1.20.2`。该环境里 `stock_news_em` 成功，印证 Review Focus 2 的证书路径原因。
+
 ---
 
 ## 本计划替用户做的决定（交付时向用户说明）

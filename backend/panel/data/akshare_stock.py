@@ -1,10 +1,11 @@
 """AKShare stock adapters: call the source, rename Chinese columns to English,
 convert numbers/dates. No DB access, no caching (callers go through call_source)."""
 
-from datetime import date, timedelta
+from datetime import timedelta
 
 import pandas as pd
 
+from panel.clock import today_cn
 from panel.instruments.classify import stock_exchange
 
 _KLINE_COLS = ["date", "open", "high", "low", "close", "volume", "amount", "turnover"]
@@ -29,7 +30,7 @@ def _nonempty(raw, label: str):
 
 def recent_window(days: int) -> tuple[str, str]:
     """(start, end) as YYYYMMDD ending today; used by selfcheck."""
-    today = date.today()
+    today = today_cn()
     return (today - timedelta(days=days)).strftime("%Y%m%d"), today.strftime("%Y%m%d")
 
 
@@ -174,7 +175,7 @@ def fetch_index_kline(symbol: str = "sh000300") -> pd.DataFrame:
             ak.stock_zh_index_daily_tx(
                 symbol=symbol,
                 start_date="20000101",
-                end_date=date.today().strftime("%Y%m%d"),
+                end_date=today_cn().strftime("%Y%m%d"),
             ),
             "腾讯",
         )

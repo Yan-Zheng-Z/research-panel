@@ -2,11 +2,11 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
-from datetime import datetime
 
 import pandas as pd
 
 from panel import net
+from panel.clock import stamp
 
 MIN_INTERVAL_S = 0.5
 _gate = threading.Lock()
@@ -22,7 +22,7 @@ class DataUnavailable(Exception):
 
 
 def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return stamp()
 
 
 def last_success(conn, source: str, lock=None) -> str | None:

@@ -5,6 +5,7 @@ from datetime import date
 
 import pandas as pd
 
+from panel.clock import today_cn
 from panel.data.akshare_stock import _dates, _nonempty
 from panel.instruments.classify import fund_exchange
 
@@ -67,8 +68,9 @@ def fetch_fund_nav(code: str) -> pd.DataFrame:
 def fetch_etf_nav(code: str) -> pd.DataFrame:
     import akshare as ak
 
-    start = f"{date.today().year - 5}0101"
-    end = date.today().strftime("%Y%m%d")
+    today = today_cn()
+    start = f"{today.year - 5}0101"
+    end = today.strftime("%Y%m%d")
     raw = _nonempty(ak.fund_etf_fund_info_em(fund=code, start_date=start, end_date=end), "ETF净值")
     df = _nav_frame(
         raw,

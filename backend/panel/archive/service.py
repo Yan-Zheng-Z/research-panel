@@ -21,7 +21,7 @@ from panel.archive.datasets import Instrument, Spec
 from panel.data import source as data_source
 from panel.data import store
 from panel.data.source import DataUnavailable
-from panel.market.calendar import CN_TZ
+from panel.clock import to_cn
 
 log = logging.getLogger("panel.archive")
 
@@ -48,11 +48,13 @@ def _spec(inst: Instrument, name: str) -> Spec:
 
 
 def _parse(ts: str | None) -> datetime | None:
-    """Stored timestamps are naive local time (store.put_block, source.mark_*)."""
+    """Stored timestamps are naive Beijing time (ruling P14: store.put_block,
+    source.mark_* use panel.clock.stamp); a naive value is read as Beijing, an aware
+    one converted to Beijing."""
     if not ts:
         return None
     try:
-        return datetime.fromisoformat(ts).astimezone(CN_TZ)
+        return to_cn(datetime.fromisoformat(ts))
     except ValueError:
         return None
 

@@ -15,7 +15,7 @@ from panel.archive import datasets
 from panel.archive import service as archive_service
 from panel.data import source as data_source
 from panel.market import calendar as cal
-from panel.market.calendar import CN_TZ
+from panel.clock import now_cn_aware, to_cn
 from panel.quotes import service as quotes_service
 
 log = logging.getLogger("panel.jobs")
@@ -28,7 +28,7 @@ POST_CLOSE_KEY = "job:post_close"
 
 
 def beijing_now() -> datetime:
-    return datetime.now(CN_TZ)
+    return now_cn_aware()
 
 
 class JobRunner:
@@ -85,7 +85,7 @@ class JobRunner:
         if done and done[0] == ws and (last_post is None or last_post < done[1]):
             last_post = done[1]
         now = self.now()
-        local = now.astimezone(CN_TZ) if now.tzinfo else now
+        local = to_cn(now)
         today = local.date()
         ran: list[str] = []
 
@@ -186,9 +186,10 @@ class JobRunner:
 
 
 def _date_of(ts: str | None) -> date | None:
+    """Beijing date of a stored stamp (naive stamps are Beijing, ruling P14)."""
     if not ts:
         return None
     try:
-        return datetime.fromisoformat(ts).date()
+        return to_cn(datetime.fromisoformat(ts)).date()
     except ValueError:
         return None

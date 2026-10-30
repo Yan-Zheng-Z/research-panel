@@ -8,7 +8,7 @@ from panel import workspaces
 from panel.archive import datasets, service
 from panel.data import akshare_stock, source, store
 from panel.instruments import repo
-from panel.market.calendar import CN_TZ
+from panel.clock import CN_TZ
 
 
 @pytest.fixture(autouse=True)
@@ -33,8 +33,11 @@ def fake_fetch(monkeypatch):
 
 @pytest.fixture
 def clock(monkeypatch):
+    from panel import clock as app_clock
+
     state = {"now": datetime(2026, 10, 30, 16, 0, tzinfo=CN_TZ)}
-    monkeypatch.setattr(datasets, "now", lambda: state["now"])
+    # freeze the one Beijing clock (ruling P14): datasets.now and every stored stamp
+    monkeypatch.setattr(app_clock, "_utcnow", lambda: app_clock.to_cn(state["now"]))
     return state
 
 
@@ -130,8 +133,6 @@ def test_failed_refresh_records_error(ctx, stock, monkeypatch):
 
 
 def test_stale_block_returned_and_refreshed_in_background(ctx, stock, fake_fetch, clock):
-    # store.put_block stamps fetched_at with the real clock, so start from real time
-    clock["now"] = datetime.now(CN_TZ)
     service.refresh_block(ctx, stock, "valuation")
     fake_fetch.clear()
     r = service.read_block(ctx, stock, "valuation")
@@ -142,7 +143,8 @@ def test_stale_block_returned_and_refreshed_in_background(ctx, stock, fake_fetch
     assert r["status"] == "ok" and r["stale"] is True and r["data"]
     service.join_all(10)
     assert fake_fetch == ["fetch_valuation"]
-    assert service.is_stale(ctx, stock, "valuation") is True  # clock is still 2 days ahead
+    # the background refresh stamped fetched_at with the same (frozen) Beijing clock
+    assert service.is_stale(ctx, stock, "valuation") is False
 
 
 def test_single_flight(ctx, stock, monkeypatch):

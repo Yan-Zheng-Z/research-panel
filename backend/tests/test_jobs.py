@@ -197,3 +197,27 @@ def test_post_close_done_is_per_workspace(ctx, runner_at, calls):
     ctx.switch_workspace(b.id)
     r.now.t += timedelta(seconds=1)
     assert "post_close" in r.tick()
+
+
+def test_late_post_close_success_does_not_suppress_next_day(ctx, runner_at, calls, cn_clock, monkeypatch):
+    """Ruling P14: a post-close success at 21:30 Beijing on day D is stamped D (the
+    machine is UTC+11, where it is already D+1) and so D+1's 15:30 run still happens."""
+    monkeypatch.setattr(cal, "load_calendar", lambda conn, lock=None: Calendar(None))  # weekdays
+    cn_clock.now = datetime(2026, 11, 2, 21, 30)
+    ctx.ensure_connection()
+    with ctx.lock:
+        source.mark_success(ctx.conn, POST_CLOSE_KEY)
+        assert source.last_success(ctx.conn, POST_CLOSE_KEY) == "2026-11-02T21:30:00"
+    assert runner_mod._date_of("2026-11-02T21:30:00") == date(2026, 11, 2)
+    assert runner_mod._date_of("2026-11-02T13:30:00+00:00") == date(2026, 11, 2)
+    r = runner_at("2026-11-03T15:20:00")
+    r._post_close_done = None
+    assert "post_close" not in r.tick()  # before 15:30: target is 11-02, done
+    r.now.t = at("2026-11-03T15:31:00")
+    assert "post_close" in r.tick()
+
+
+def test_default_runner_clock_is_beijing(cn_clock):
+    cn_clock.now = datetime(2026, 11, 2, 21, 30)
+    n = runner_mod.beijing_now()
+    assert n.utcoffset() == timedelta(hours=8) and n.replace(tzinfo=None) == cn_clock.now

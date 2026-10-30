@@ -1,8 +1,7 @@
-from datetime import datetime
-
 from fastapi import APIRouter, Request
 
-from panel.market.calendar import CN_TZ, load_calendar
+from panel.clock import now_cn_aware
+from panel.market.calendar import load_calendar
 
 router = APIRouter()
 
@@ -11,7 +10,7 @@ router = APIRouter()
 def market_status(request: Request):
     ctx = request.app.state.ctx
     cal = load_calendar(ctx.conn, ctx.lock)
-    now = datetime.now(CN_TZ)
+    now = now_cn_aware()
     return {
         "trading_day": cal.is_trading_day(now.date()),
         "session": cal.session(now),

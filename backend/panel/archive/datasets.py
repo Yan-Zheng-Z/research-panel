@@ -12,7 +12,7 @@ from typing import Any
 import pandas as pd
 
 from panel.data import akshare_fund, akshare_stock
-from panel.market.calendar import CN_TZ
+from panel.clock import now_cn_aware
 
 Instrument = dict[str, Any]  # {"id", "kind", "code", "name", "exchange"}
 
@@ -24,8 +24,8 @@ INDEX_CODE = "000300"
 
 
 def now() -> datetime:
-    """Beijing time; the single clock of the archive package (tests patch it)."""
-    return datetime.now(CN_TZ)
+    """Beijing time, tz-aware (routes through panel.clock; tests patch the clock)."""
+    return now_cn_aware()
 
 
 def today() -> date:

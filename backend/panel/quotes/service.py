@@ -7,7 +7,7 @@ through the workspace guard.
 
 import logging
 import threading
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 
 import pandas as pd
 
@@ -19,7 +19,7 @@ from panel.data import source as data_source
 from panel.data.source import DataUnavailable
 from panel.instruments import repo as instruments_repo
 from panel.ledger import repo as ledger_repo
-from panel.market.calendar import CN_TZ
+from panel.clock import today_cn
 
 log = logging.getLogger("panel.quotes")
 
@@ -29,7 +29,7 @@ THROTTLE_KEY = "tencent"
 
 
 def beijing_today() -> date:
-    return datetime.now(CN_TZ).date()
+    return today_cn()
 
 
 def _symbol(inst: dict) -> str | None:

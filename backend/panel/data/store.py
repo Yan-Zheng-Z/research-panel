@@ -1,7 +1,8 @@
 import json
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
+
+from panel.clock import stamp
 
 
 @dataclass
@@ -12,7 +13,7 @@ class Block:
 
 
 def put_block(conn, kind: str, code: str, dataset: str, data: Any, source: str) -> str:
-    fetched_at = datetime.now().isoformat(timespec="seconds")
+    fetched_at = stamp()
     conn.execute(
         "INSERT INTO datasets (kind, code, dataset, payload_json, fetched_at, source)"
         " VALUES (?, ?, ?, ?, ?, ?)"

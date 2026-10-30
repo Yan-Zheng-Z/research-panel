@@ -20,17 +20,15 @@ export function invalidateLedger(qc: QueryClient) {
   }
 }
 
-const pad = (n: number) => String(n).padStart(2, '0')
-
-/** 时间戳（ISO / YYYYMMDDHHMMSS / YYYY-MM-DD）→ "MM-DD HH:mm"（纯日期只显示 MM-DD）；无法解析显示 "—" */
+/** 时间戳（YYYY-MM-DD[THH:MM[:SS]] / YYYYMMDDHHMMSS / YYYY-MM-DD）→ "MM-DD HH:mm"（纯日期只显示 MM-DD）；
+ * 按文本解析、不经 new Date()，所以显示的就是存储的北京时间；无法解析显示 "—" */
 export function mdHm(v: string | null | undefined): string {
   if (!v) return '—'
-  const compact = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(v)
+  const compact = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?$/.exec(v)
   if (compact) return `${compact[2]}-${compact[3]} ${compact[4]}:${compact[5]}`
-  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v.slice(5)
-  const d = new Date(v)
-  if (Number.isNaN(d.getTime())) return '—'
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?/.exec(v)
+  if (!iso) return '—'
+  return iso[4] ? `${iso[2]}-${iso[3]} ${iso[4]}:${iso[5]}` : `${iso[2]}-${iso[3]}`
 }
 
 /** 涨跌颜色：红涨绿跌（A 股惯例） */

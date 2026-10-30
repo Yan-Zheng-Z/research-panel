@@ -134,3 +134,21 @@ def _join_universe_refresh():
     t = repo.refresh_in_flight()
     if t is not None:
         t.join(10)
+
+
+@pytest.fixture
+def cn_clock(monkeypatch):
+    """Freeze the app's Beijing clock (panel.clock) at `cn_clock.now`.
+
+    `now` is a Beijing wall time (naive = Beijing). The frozen value is fed in as a UTC
+    instant, so nothing depends on the machine's own zone (it runs AUS Eastern)."""
+    from datetime import datetime, timezone
+
+    from panel import clock
+
+    class _Clock:
+        now = datetime(2030, 1, 2, 21, 30, 0)
+
+    c = _Clock()
+    monkeypatch.setattr(clock, "_utcnow", lambda: clock.to_cn(c.now).astimezone(timezone.utc))
+    return c

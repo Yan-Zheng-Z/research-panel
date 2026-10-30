@@ -1,13 +1,13 @@
 from contextlib import nullcontext
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from typing import Literal
 
 import pandas as pd
 
+from panel.clock import CN_TZ, now_cn_aware, to_cn
 from panel.data import store
 from panel.data.source import call_source
 
-CN_TZ = timezone(timedelta(hours=8))
 SOURCE = "trade_calendar"
 REFRESH_AFTER = timedelta(days=30)
 
@@ -35,9 +35,7 @@ class Calendar:
         return d in self.days
 
     def _local(self, now: datetime) -> datetime:
-        if now.tzinfo is None:
-            return now.replace(tzinfo=CN_TZ)
-        return now.astimezone(CN_TZ)
+        return to_cn(now)
 
     def session(self, now: datetime) -> Session:
         now = self._local(now)
@@ -91,7 +89,7 @@ def refresh_calendar(conn, settings: dict, lock=None) -> None:
         block = store.get_block(conn, "market", "", "trade_calendar")
     if block is not None:
         try:
-            age = datetime.now() - datetime.fromisoformat(block.fetched_at)
+            age = now_cn_aware() - to_cn(datetime.fromisoformat(block.fetched_at))
             if age <= REFRESH_AFTER:
                 return
         except ValueError:

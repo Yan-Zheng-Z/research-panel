@@ -3,9 +3,9 @@
 import hashlib
 import re
 import uuid
-from datetime import datetime
 from pathlib import Path
 
+from panel.clock import stamp
 from panel.errors import ApiError
 
 MAX_NOTE_CHARS = 2 * 1024 * 1024
@@ -20,7 +20,7 @@ _BAD_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
 
 
 def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return stamp()
 
 
 def get_note(conn, iid: int) -> dict | None:

@@ -174,10 +174,12 @@ def test_refresh_single_flight(conn, fixture_frames, monkeypatch):
 
 
 def test_failed_refresh_cools_down_5_minutes(conn_with_fixture_universe, monkeypatch):
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     now = [datetime(2026, 10, 30, 9, 0, 0)]
-    monkeypatch.setattr(repo, "_now", lambda: now[0])
+    from panel import clock
+
+    monkeypatch.setattr(clock, "_utcnow", lambda: clock.to_cn(now[0]).astimezone(timezone.utc))
     monkeypatch.setattr("time.sleep", lambda s: None)
     calls = []
 

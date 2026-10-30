@@ -87,7 +87,10 @@
 
 ```
 backend/panel/
-  migrations/004_briefing.sql       # briefings, briefing_versions, templates
+  migrations/004_llm.sql            # llm_usage, llm_cache
+  migrations/005_briefing.sql       # briefings, briefing_versions, templates
+  llm/service.py                    # call(): 预算断言、缓存、每日上限、用量记账
+  api/llm.py                        # GET /api/llm/usage
   settings_store.py                 # llm.default_model 默认值改为 deepseek-flash
   llm/client.py                     # chat(): 流式、重试、usage、错误文案
   ai/__init__.py
@@ -270,7 +273,7 @@ def test_macro_calendar_importance_int(patch_ak): ...
 - `collect.gather(ctx, now) -> Collected`：锁内快照持仓（数量 > 0，按账户顺序）与关注列表、设置、各标的行业信息（读第 2 阶段已缓存的 `profile` / `overview` / `industry` 块，不触发网络）；锁外调用：每只股票 `fetch_news`、每只基金 / ETF `fetch_announcements`（只保留时间窗内的条目）、`fetch_macro_calendar(今天)`（保留今天全部条目）、隔夜市场 5 个函数、`fetch_flash_news`（只保留时间窗内）。每个调用经 `fetch_frame`，失败记入 `Collected.errors[板块或标的]`（中文原因），不中断其他。产出带连续编号的 `sources: list[Source]` 和各板块原始条目（引用编号）。
 - `rank.top_market_news(items, keywords: dict[str, list[str]], n=10) -> list[item]`：E2 规则；`keywords` 为每个标的的名称、代码、行业词。
 - `generate.run(ctx, collected, template, settings, api_key) -> dict`（content），步骤：
-  1. **持仓新闻分类**（有新闻的标的才调用；每批最多 30 条）：消息为 `SYSTEM_PROMPT` + 资料（该批新闻的来源）+ 指令"对每条新闻输出 JSON 数组 `[{"source": n, "importance": "重要"|"一般", "impact": "一句话说明对该持仓的影响，带来源编号"}]`"。`parse_json` 失败重试一次，仍失败则该批标为 AI 失败（原因 `大模型返回内容无法解析`），新闻照常列出。
+  1. **持仓新闻分类**（有新闻的标的才调用；按 `briefing.classify` 预算动态分批，见下方"预算与精简"）：消息为 `SYSTEM_PROMPT` + 资料（该批新闻的来源）+ 指令"对每条新闻输出 JSON 数组 `[{"source": n, "importance": "重要"|"一般", "impact": "一句话说明对该持仓的影响，带来源编号"}]`"。`parse_json` 失败重试一次，仍失败则该批标为 AI 失败（原因 `大模型返回内容无法解析`），新闻照常列出。
   2. **今日要点**：资料 = 全部来源；指令按模板（条数、口吻、关注重点、补充要求）要求输出 JSON `[{"text": "..."}]`（每条带来源编号）。
   3. **自一致性复核**（`consistency.review_highlights(settings, api_key, sources, highlights) -> list[{"index", "consistent": bool, "reason": str}]`）：仅当 `briefing_highlights` 在 `consistency.scenes` 中；提示词要求逐条判断"该要点与所引资料是否一致、是否夸大或遗漏关键限定"，输出 JSON。
   4. 对每条 `impact` 和每条要点跑 `guard.verify`，结果随文字一起存。

@@ -17,7 +17,7 @@ Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗�
 | 1 | 骨架：工作空间、标的列表、持仓台账、设置、打包 | ✅ 已完成，已合并 master | `docs/superpowers/plans/2026-10-30-phase1-skeleton.md` | `docs/superpowers/phase1-decisions.md`（R1–R12） |
 | 2 | 标的档案（股票 / 基金 / ETF，含盘中行情、分时、K 线、财务、新闻公告研报、笔记） | ✅ 已完成，已合并 master（合并提交 `37f412f`） | `docs/superpowers/plans/2026-10-30-phase2-archive.md` | `docs/superpowers/phase2-decisions.md`（P1–P14） |
 | 2b | K 线 MACD + 5/15/30/60 分钟周期 | 📝 只有计划，**已并入第 3 阶段 Task 9–10**，不单独执行 | `docs/superpowers/plans/2026-10-30-phase2b-macd-minute-kline.md` | — |
-| 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ⏸ **计划已写完，等用户批准后执行**（代码一行没写） | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | 执行时新建 `docs/superpowers/phase3-decisions.md` |
+| 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | 🔄 **执行中**：Task 1 ✅（提交 `c81fa89`），Task 2–12 待做 | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | 执行时新建 `docs/superpowers/phase3-decisions.md` |
 | 4 | 监控 / 基金筛选 | 未开始 | — | — |
 | 5 | AI 工作区、模板管理、资料库（RAG）、导出 | 未开始（设计规则已写进 spec §6.5） | — | — |
 
@@ -33,13 +33,13 @@ Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗�
 
 ## 4. 下一步（按顺序）
 
-1. **等用户确认第 3 阶段计划**。上一次问用户"第 3 阶段计划可以开始执行了吗？"，用户还没回答。没有明确的"开始做 / 可以执行"之前，不写任何代码。
-2. 用户批准后，在 `phase3-briefing` 分支上按计划 Task 1 → Task 12 依次执行（执行方式见 `AGENTS.md` 第 4 节）。
-   - Task 1–8：晨报、LLM 层、防幻觉
+1. 用户已于 2026-10-31 批准第 3 阶段，在 `phase3-briefing` 分支上按计划 Task 1 → Task 12 依次执行（执行方式见 `AGENTS.md` 第 4 节）。
+   - **已完成**：Task 1 ✅（DeepSeek 调用层、token 预算 / 缓存 / 用量记账，提交 `c81fa89`）。
+   - Task 2–8：防幻觉、晨报、LLM 层
    - Task 9–10：MACD + 分钟 K 线（需求原文在 2b 计划里）
    - Task 11：数字快照历史（migration `006_snapshots`）
    - Task 12：打包、冒烟、实机检查
-3. 全部完成后做整分支审查，向用户汇报，**问过用户后**才合并到 master。
+2. 全部完成后做整分支审查，向用户汇报，**问过用户后**才合并到 master。
 
 ## 5. 第 3 阶段已定的关键事项（执行时别改）
 

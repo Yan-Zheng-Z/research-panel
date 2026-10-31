@@ -1,0 +1,86 @@
+# 投研面板 · 交接进度（PROGRESS）
+
+> 最后更新：2026-10-31。给接手的 Agent 看：先读本文件，再读 `AGENTS.md`（工作规则）。
+> 本文件只记"现在到哪了、下一步做什么、有哪些坑"；需求细节以设计文档和计划为准，不在这里重复。
+
+## 1. 项目是什么
+
+Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗前练习用。后端 Python（FastAPI，仅监听 127.0.0.1），前端 React，pywebview 包成桌面窗口，PyInstaller 打包。
+
+- 设计文档（唯一需求来源）：`docs/superpowers/specs/2026-10-29-research-panel-design.md`
+- 用户最初的想法：`思考.txt`（只作背景，不作需求）
+
+## 2. 阶段进度
+
+| 阶段 | 内容 | 状态 | 计划 | 实施决定记录 |
+|------|------|------|------|--------------|
+| 1 | 骨架：工作空间、标的列表、持仓台账、设置、打包 | ✅ 已完成，已合并 master | `docs/superpowers/plans/2026-10-30-phase1-skeleton.md` | `docs/superpowers/phase1-decisions.md`（R1–R12） |
+| 2 | 标的档案（股票 / 基金 / ETF，含盘中行情、分时、K 线、财务、新闻公告研报、笔记） | ✅ 已完成，已合并 master（合并提交 `37f412f`） | `docs/superpowers/plans/2026-10-30-phase2-archive.md` | `docs/superpowers/phase2-decisions.md`（P1–P14） |
+| 2b | K 线 MACD + 5/15/30/60 分钟周期 | 📝 只有计划，**已并入第 3 阶段 Task 9–10**，不单独执行 | `docs/superpowers/plans/2026-10-30-phase2b-macd-minute-kline.md` | — |
+| 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ⏸ **计划已写完，等用户批准后执行**（代码一行没写） | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | 执行时新建 `docs/superpowers/phase3-decisions.md` |
+| 4 | 监控 / 基金筛选 | 未开始 | — | — |
+| 5 | AI 工作区、模板管理、资料库（RAG）、导出 | 未开始（设计规则已写进 spec §6.5） | — | — |
+
+## 3. 当前 git 状态
+
+- 本地仓库，**没有远程，没有推送过**。用户明确说"先不推送"。
+- 分支：
+  - `master`：第 1、2 阶段代码，测试全绿。
+  - `phase3-briefing`（当前分支）：比 master 多 7 个**纯文档**提交（第 2b、3 阶段计划、spec §6.5 / §7.3 / §8.2 的补充）。外加本交接文档。
+- 用户的 GitHub 账号是 **Yan-Zheng-Z**；本机 `gh` 登录的是另一个账号 `zyz122302-lang`，**不要用它给本项目建仓库或推送**。
+- 测试基线（master 与 phase3-briefing 相同）：pytest 328 通过；vitest 69 通过；`packaging/build.ps1` 打包 + `packaging/smoke_test.ps1` 冒烟通过。
+- 已知偶发失败：`test_search_returns_both_for_colliding_code`（约 2/20），原因见第 6 节，不是新改动导致。
+
+## 4. 下一步（按顺序）
+
+1. **等用户确认第 3 阶段计划**。上一次问用户"第 3 阶段计划可以开始执行了吗？"，用户还没回答。没有明确的"开始做 / 可以执行"之前，不写任何代码。
+2. 用户批准后，在 `phase3-briefing` 分支上按计划 Task 1 → Task 12 依次执行（执行方式见 `AGENTS.md` 第 4 节）。
+   - Task 1–8：晨报、LLM 层、防幻觉
+   - Task 9–10：MACD + 分钟 K 线（需求原文在 2b 计划里）
+   - Task 11：数字快照历史（migration `006_snapshots`）
+   - Task 12：打包、冒烟、实机检查
+3. 全部完成后做整分支审查，向用户汇报，**问过用户后**才合并到 master。
+
+## 5. 第 3 阶段已定的关键事项（执行时别改）
+
+- 模型：**只用 `deepseek-flash`**（服务端当前是 DeepSeek-V4.1-Flash-1017）。**不用 `deepseek-v4-pro`**。`deepseek-chat` / `deepseek-reasoner` 已从官方文档消失。
+- DeepSeek 用 `httpx` 直调 `POST {base_url}/chat/completions`，不引入 openai SDK，不依赖 `response_format`。
+- token 控制：场景预算、规则抽关键句（≤300 字）、sha256 结果缓存、用量记账、每日上限 300 万、截断时 2× 重试（最多 8000）。详见计划 Global Constraints 与 spec §8.2。
+- 防幻觉：共用系统提示（全文在计划里，模板不能关）、编号来源表、程序核对数字、未核实数字替换为"〔未核实数字已删除〕"、今日要点做一次复核调用。
+- 计划替用户做的决定 E1–E11 列在计划正文"本计划替用户做的决定"一节，交付时要向用户说明。
+- 迁移编号：`004_llm`、`005_briefing`、`006_snapshots`（001–003 已存在）。
+
+## 6. 环境与已知坑（踩过的，别再踩）
+
+| 问题 | 处理办法 |
+|------|----------|
+| 本机有两个 Python：项目 venv 是 3.12，系统里还有 VeighNa 的 3.13 | **永远用 `.venv/Scripts/python.exe`**，不要用裸 `python` |
+| 本机时区是澳大利亚东部（UTC+11），不是北京时间 | 所有存储时间和时间比较都用 `backend/panel/clock.py`（规则 P14），不要用 `datetime.now()` |
+| 项目路径含中文（`操作面板`），curl_cffi 读不了非 ASCII 路径的 CA 证书 | 已有 `ensure_ascii_ca_bundle` 处理；新增数据源走 `panel/data/` 现有入口即可 |
+| 东方财富 push2、雪球接口在本机被拦 | 已换源：K 线 / 指数 / 分钟线用新浪，行情与五档用腾讯 `qt.gtimg.cn`，公司资料用巨潮 |
+| AKShare 版本 | 固定 `==1.20.2`（试过 1.20.6，东财照样被拦，没升级） |
+| 研报 PDF 在 `pdf.dfcfw.com` | 下载白名单已含 `*.dfcfw.com`（P12） |
+| 调外部数据的探测脚本会卡死 | 每次调用加超时（如 `timeout 60`），脚本放 scratchpad，不入库 |
+| `python -` 加 heredoc 在本机会卡住 | 改用写临时脚本文件或用 Edit 工具 |
+| 打包失败"文件被占用" | 用户开着 `dist/ResearchPanel/ResearchPanel.exe`，请用户关掉再打包 |
+| 5173 端口上有一个旧 vite（没有代理配置） | 自己起的 vite 用 5174；旧进程没动过，不要擅自杀进程，需要时请用户处理 |
+| 后台有 `C:\veighna_studio\python.exe -` 进程 | 来源不明，与本项目无关，不要碰 |
+| Inno Setup 未安装 | 安装器那一步会自动跳过；安装它需要用户同意（许可证） |
+
+暂缓未修的问题：
+- 证券代码表后台刷新"先删后插"没加锁 → 上面那个偶发测试失败；刷新瞬间搜索可能短暂为空。第 1 阶段遗留。
+- 第 2 阶段终审留下的小问题（K 线默认缩放、持仓页重复请求、Chart ref 等），见 `docs/superpowers/phase2-decisions.md`。
+
+## 7. 常用命令（在项目根目录执行）
+
+```bash
+.venv/Scripts/python.exe -m pytest -q                 # 后端全量测试
+cd frontend && npx vitest run && cd ..                # 前端测试
+npm --prefix frontend run build                       # 前端构建（含 tsc 类型检查）
+powershell -File packaging/build.ps1                  # 打包（前端 → PyInstaller → 便携 zip）
+powershell -File packaging/smoke_test.ps1             # 打包后冒烟
+```
+
+## 8. 交接时要更新本文件
+
+每完成一个 Task、每次合并、每个新发现的坑，都在本文件对应位置更新一行，并把"最后更新"日期改掉。

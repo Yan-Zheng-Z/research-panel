@@ -16,3 +16,4 @@
 | Q10 | `consistency.review_highlights(ctx, settings, api_key, sources, highlights, ...)` 以 `ctx` 开头，而不是计划写的 `(settings, api_key, sources, highlights)` | 它必须经 `llm.service.call` 调用，而该函数需要 `ctx`（预算、缓存、用量记账都在 ctx 上）；计划这个接口没写全 | Task 5 按真实签名调用；错的话改一个调用点 |
 | Q11 | JobRunner 的 `briefing` 任务对同一 (工作空间, 日期) 最多每 10 分钟重试一次（沿用收盘后任务的重试冷却），即使当天晨报是 error 状态 | 计划只说“没有 running/done 就生成”；若取数失败留下 error，5 秒一次的 tick 会无限重试、重复计费；加冷却后行为可预期 | 失败后最多等 10 分钟再试；错的话改一个常量 |
 | Q12 | “删除未核实数字”只作用于 AI 文本（要点 `text`、持仓新闻 `impact`）：每项另存 `stripped_text`，顶层 content 记 `stripped: true`；`restore` 只去掉 `stripped_text` 和标记，原文 `text`/`impact` 永不覆盖 | 计划要求原文保留、可恢复；覆盖原文会违反“原始数据只追加” | 字段结构小改；错的话前端读错字段 |
+| Q13 | Task 7 允许修改 `frontend/src/briefing/BriefingPage.tsx`，把已有的“模板设置”按钮接到 `TemplateDrawer` | 计划 Task 7 的 Files 只列两个新文件，但抽屉必须由晨报页的按钮打开；否则功能不可达。改动只是挂载与开关状态 | 一处挂载；错的话按钮无反应 |

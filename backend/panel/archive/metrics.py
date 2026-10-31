@@ -131,6 +131,40 @@ def _period_key(d: str, period: str) -> tuple[int, int]:
     return dt.year, dt.month
 
 
+def macd(
+    rows: list[Row], fast: int = 12, slow: int = 26, signal: int = 9
+) -> list[Row]:
+    """Append `dif`, `dea`, `macd` (4 decimals) computed on the whole series.
+
+    The first EMA is the first close, `DIF = EMA_fast - EMA_slow`, the first DEA is
+    the first DIF, and the bar is `2 * (DIF - DEA)` (Chinese charting convention).
+    Rows with a blank close get None and are skipped by the EMA recursion.
+    """
+    out = [dict(r) for r in rows]
+    a_fast, a_slow, a_signal = 2 / (fast + 1), 2 / (slow + 1), 2 / (signal + 1)
+    ema_fast = ema_slow = dea = None
+    for row in out:
+        raw = row.get("close")
+        try:
+            close = None if raw is None or _isnan(raw) else float(raw)
+        except (TypeError, ValueError):
+            close = None
+        if close is None:
+            row.update(dif=None, dea=None, macd=None)
+            continue
+        if ema_fast is None:
+            ema_fast = ema_slow = close
+        else:
+            ema_fast += a_fast * (close - ema_fast)
+            ema_slow += a_slow * (close - ema_slow)
+        dif = ema_fast - ema_slow
+        dea = dif if dea is None else dea + a_signal * (dif - dea)
+        row.update(
+            dif=round(dif, 4), dea=round(dea, 4), macd=round(2 * (dif - dea), 4)
+        )
+    return out
+
+
 def resample(kline: list[Row], period: str) -> list[Row]:
     """Daily kline -> "week" | "month" bars ("day" returns the input).
 

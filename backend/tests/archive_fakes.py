@@ -22,6 +22,25 @@ def kline_frame(n: int = 30, start: str = "2026-09-01") -> pd.DataFrame:
     )
 
 
+def minute_frame(n: int = 30, period: str = "60") -> pd.DataFrame:
+    dates = pd.date_range("2026-10-30 09:30", periods=n, freq=f"{period}min").strftime(
+        "%Y-%m-%d %H:%M"
+    )
+    close = [10 + i * 0.01 for i in range(n)]
+    return pd.DataFrame(
+        {
+            "date": dates,
+            "open": close,
+            "high": [c + 0.02 for c in close],
+            "low": [c - 0.02 for c in close],
+            "close": close,
+            "volume": [1000.0] * n,
+            "amount": [10000.0] * n,
+            "turnover": [None] * n,
+        }
+    )
+
+
 def nav_frame(n: int = 30, start: str = "2026-09-01") -> pd.DataFrame:
     dates = pd.bdate_range(start, periods=n).strftime("%Y-%m-%d")
     unit = [1 + i * 0.01 for i in range(n)]
@@ -37,6 +56,9 @@ def _frame(**cols):
 FAKES = {
     (akshare_stock, "fetch_profile"): lambda code: _frame(company=["贵州茅台"], industry=["酒"]),
     (akshare_stock, "fetch_kline"): lambda code, start, end: kline_frame(),
+    (akshare_stock, "fetch_minute_kline"): lambda code, kind, period: minute_frame(
+        period=period
+    ),
     (akshare_stock, "fetch_valuation"): lambda code: _frame(date=["2026-10-30"], pe_ttm=[20.0]),
     (akshare_stock, "fetch_financials"): lambda code: _frame(
         category=["常用指标"], indicator=["营业总收入"], period=["2025-12-31"], value=[1.0]

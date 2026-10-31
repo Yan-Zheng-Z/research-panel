@@ -1,7 +1,7 @@
 import pytest
 
-from archive_fakes import FAKES
-from panel.archive import service
+from archive_fakes import FAKES, kline_frame
+from panel.archive import metrics, service
 from panel.data import akshare_stock, source
 from panel.instruments import repo
 
@@ -48,7 +48,10 @@ def test_one_dataset_error_does_not_break_archive(ctx, client, stock_id, fake_fe
     monkeypatch.setattr(akshare_stock, "fetch_news", boom)
     r = client.get(f"/api/archive/{stock_id}").json()
     assert r["instrument"]["code"] == "600519"
-    assert set(r["blocks"]) == {"profile", "kline", "valuation", "financials", "news", "notices", "research"}
+    assert set(r["blocks"]) == {
+        "profile", "kline", "kline_60m", "kline_30m", "kline_15m", "kline_5m",
+        "valuation", "financials", "news", "notices", "research",
+    }
     assert all(b["status"] == "loading" for b in r["blocks"].values())
     service.join_all(10)
     r = client.get(f"/api/archive/{stock_id}").json()
@@ -81,6 +84,62 @@ def test_block_refresh_and_kline_resample(client, stock_id, fake_fetch):
     month = client.get(f"/api/archive/{stock_id}/blocks/kline?period=month").json()
     assert [m["date"][:7] for m in month["data"]] == ["2026-09", "2026-10"]
     assert client.get(f"/api/archive/{stock_id}/blocks/kline?period=year").status_code == 422
+
+
+def test_macd_computed_on_full_series_before_slice(client, stock_id, fake_fetch, monkeypatch):
+    full = kline_frame(n=120)
+    monkeypatch.setattr(akshare_stock, "fetch_kline", lambda code, start, end: full)
+    r = client.post(f"/api/archive/{stock_id}/blocks/kline/refresh").json()
+    assert r["status"] == "ok" and len(r["data"]) == 120
+    expected = metrics.macd(full.to_dict(orient="records"))
+    assert [row["dif"] for row in r["data"][-30:]] == [
+        row["dif"] for row in expected[-30:]
+    ]
+    # Recomputing on the displayed slice would give a different value.
+    rescored = metrics.macd(r["data"][-30:])
+    assert r["data"][-1]["dif"] != rescored[-1]["dif"]
+
+
+def test_minute_kline_returns_macd(client, stock_id, fake_fetch):
+    r = client.post(f"/api/archive/{stock_id}/blocks/kline/refresh?period=60m").json()
+    assert r["status"] == "ok" and len(r["data"]) == 30
+    assert {"dif", "dea", "macd"} <= set(r["data"][0])
+    assert r["data"][0]["dif"] == 0
+    five = client.post(f"/api/archive/{stock_id}/blocks/kline/refresh?period=5m").json()
+    assert five["status"] == "ok" and len(five["data"]) == 30
+    assert {"dif", "dea", "macd"} <= set(five["data"][0])
+
+
+def test_minute_dataset_error_isolated(client, stock_id, fake_fetch, monkeypatch):
+    def boom(code, kind, period):
+        raise ConnectionError("minute down")
+
+    monkeypatch.setattr(akshare_stock, "fetch_minute_kline", boom)
+    minute = client.post(
+        f"/api/archive/{stock_id}/blocks/kline/refresh?period=60m"
+    ).json()
+    assert minute["status"] == "error" and minute["data"] is None
+    assert "minute down" in minute["error"]
+    day = client.post(f"/api/archive/{stock_id}/blocks/kline/refresh?period=day").json()
+    assert day["status"] == "ok" and day["data"]
+
+
+def test_week_macd_after_resample(client, stock_id, fake_fetch):
+    week = client.post(f"/api/archive/{stock_id}/blocks/kline/refresh?period=week").json()
+    assert week["status"] == "ok" and len(week["data"]) == 7
+    day = client.post(f"/api/archive/{stock_id}/blocks/kline/refresh?period=day").json()
+    expected = metrics.macd(metrics.resample(day["data"], "week"))
+    assert [row["dif"] for row in week["data"]] == [row["dif"] for row in expected]
+    assert [row["date"] for row in week["data"]] == [row["date"] for row in expected]
+
+
+def test_kline_period_unknown_422(client, stock_id):
+    assert client.get(
+        f"/api/archive/{stock_id}/blocks/kline?period=1m"
+    ).status_code == 422
+    assert client.post(
+        f"/api/archive/{stock_id}/blocks/kline/refresh?period=1m"
+    ).status_code == 422
 
 
 def test_stock_metrics_based_on_close(client, stock_id, fake_fetch):

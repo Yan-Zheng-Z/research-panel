@@ -246,7 +246,7 @@ def read_block(ctx, inst: Instrument, name: str, *, trigger: bool = True) -> dic
     in_flight = _in_flight(_flight_key(ws, inst, name))
 
     if block is not None:
-        stale = _older_than(block.fetched_at, spec.max_age)
+        stale = _older_than(block.fetched_at, spec.current_max_age())
         if stale and trigger and may_retry:
             refresh_in_background(ctx, inst, name)
         return _result("ok", block, st, stale=stale, error=error)
@@ -265,4 +265,4 @@ def is_stale(ctx, inst: Instrument, name: str) -> bool:
     spec = _spec(inst, name)
     with ctx.lock:
         block = store.get_block(ctx.conn, inst["kind"], inst["code"], name)
-    return block is None or _older_than(block.fetched_at, spec.max_age)
+    return block is None or _older_than(block.fetched_at, spec.current_max_age())

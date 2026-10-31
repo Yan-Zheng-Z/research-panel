@@ -255,11 +255,31 @@ def test_unknown_dataset_raises(ctx, stock):
 
 def test_specs_registry():
     names = {k: [s.name for s in v] for k, v in datasets.SPECS.items()}
-    assert names["stock"] == ["profile", "kline", "valuation", "financials", "news", "notices", "research"]
-    assert set(names["etf"]) == {"kline", "nav", "overview", "holdings", "industry", "announcements", "ranking"}
+    assert names["stock"] == [
+        "profile", "kline", "kline_60m", "kline_30m", "kline_15m", "kline_5m",
+        "valuation", "financials", "news", "notices", "research",
+    ]
+    assert set(names["etf"]) == {
+        "kline", "kline_60m", "kline_30m", "kline_15m", "kline_5m",
+        "nav", "overview", "holdings", "industry", "announcements", "ranking",
+    }
     assert set(names["fund"]) == {"nav", "overview", "ranking", "holdings", "industry", "announcements"}
     assert names["market"] == ["index_kline", "managers"]
     spec = datasets.spec_for("stock", "kline")
     assert spec.daily and spec.max_age == timedelta(days=1)
     assert datasets.spec_for("stock", "research").max_age == timedelta(days=7)
     assert datasets.spec_for("fund", "research") is None
+    minute = datasets.spec_for("stock", "kline_60m")
+    assert minute is not None and minute.daily
+
+
+def test_minute_age_uses_beijing_trading_session(cn_clock):
+    from datetime import datetime
+
+    spec = datasets.spec_for("stock", "kline_5m")
+    cn_clock.now = datetime(2026, 10, 30, 10, 0)  # Friday morning session
+    assert spec.current_max_age() == timedelta(minutes=5)
+    cn_clock.now = datetime(2026, 10, 30, 12, 0)  # lunch break
+    assert spec.current_max_age() == timedelta(days=1)
+    cn_clock.now = datetime(2026, 10, 31, 10, 0)  # Saturday
+    assert spec.current_max_age() == timedelta(days=1)

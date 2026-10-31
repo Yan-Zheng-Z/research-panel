@@ -2,13 +2,15 @@
 convert numbers/dates. No DB access, no caching (callers go through call_source)."""
 
 from datetime import timedelta
+from typing import Literal
 
 import pandas as pd
 
 from panel.clock import today_cn
-from panel.instruments.classify import stock_exchange
+from panel.instruments.classify import fund_exchange, stock_exchange
 
 _KLINE_COLS = ["date", "open", "high", "low", "close", "volume", "amount", "turnover"]
+_MINUTE_PERIODS = ("60", "30", "15", "5")
 
 
 def _prefixed(code: str) -> str:
@@ -72,6 +74,38 @@ def fetch_kline(code: str, start: str, end: str) -> pd.DataFrame:
     for c in _KLINE_COLS[1:]:
         df[c] = pd.to_numeric(df[c], errors="coerce").astype("float64")
     df.attrs["source"] = source
+    return df.reset_index(drop=True)
+
+
+def fetch_minute_kline(
+    code: str, kind: Literal["stock", "etf"], period: Literal["60", "30", "15", "5"]
+) -> pd.DataFrame:
+    """Sina intraday bars; `date` is YYYY-MM-DD HH:MM, turnover is always None."""
+    import akshare as ak
+
+    if period not in _MINUTE_PERIODS:
+        raise ValueError(f"不支持的分钟周期：{period}")
+    if kind == "stock":
+        symbol, adjust = _prefixed(code), "qfq"
+    elif kind == "etf":
+        exchange = fund_exchange(code)
+        if exchange is None:
+            raise ValueError(f"不是场内基金代码：{code}")
+        symbol, adjust = exchange.lower() + code, ""
+    else:
+        raise ValueError(f"不支持的标的类型：{kind}")
+    raw = _nonempty(
+        ak.stock_zh_a_minute(symbol=symbol, period=period, adjust=adjust), "新浪"
+    )
+    df = raw.rename(columns={"day": "date"}).reindex(columns=_KLINE_COLS).copy()
+    df["date"] = pd.to_datetime(df["date"], errors="coerce").dt.strftime("%Y-%m-%d %H:%M")
+    for c in _KLINE_COLS[1:]:
+        df[c] = (
+            None
+            if c == "turnover"
+            else pd.to_numeric(df[c], errors="coerce").astype("float64")
+        )
+    df.attrs["source"] = "sina"
     return df.reset_index(drop=True)
 
 

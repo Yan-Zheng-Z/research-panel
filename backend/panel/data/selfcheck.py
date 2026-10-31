@@ -48,6 +48,7 @@ REGISTRY: dict[str, Callable[[], pd.DataFrame]] = {
     "stock_kline": lambda: akshare_stock.fetch_kline(
         _SAMPLE, *akshare_stock.recent_window(10)
     ),
+    "minute_kline": lambda: akshare_stock.fetch_minute_kline(_SAMPLE, "stock", "60"),
     "stock_profile": partial(akshare_stock.fetch_profile, _SAMPLE),
     "stock_valuation": partial(akshare_stock.fetch_valuation, _SAMPLE),
     "stock_financials": partial(akshare_stock.fetch_financials, _SAMPLE),

@@ -6,7 +6,7 @@ are looked up on their module at call time so tests can monkeypatch them.
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 import pandas as pd
@@ -18,14 +18,24 @@ Instrument = dict[str, Any]  # {"id", "kind", "code", "name", "exchange"}
 
 DAY = timedelta(days=1)
 WEEK = timedelta(days=7)
+MINUTE = timedelta(minutes=5)
 KLINE_YEARS = 5
 NOTICE_DAYS = 180
 INDEX_CODE = "000300"
+_SESSIONS = ((time(9, 30), time(11, 30)), (time(13, 0), time(15, 0)))
 
 
 def now() -> datetime:
     """Beijing time, tz-aware (routes through panel.clock; tests patch the clock)."""
     return now_cn_aware()
+
+
+def _minute_age() -> timedelta:
+    """Intraday bars go stale after 5 minutes during a Beijing weekday session,
+    otherwise after a day (Q14: holiday weekdays use the 5-minute age)."""
+    t = now()
+    in_session = any(start <= t.time() <= end for start, end in _SESSIONS)
+    return MINUTE if t.weekday() < 5 and in_session else DAY
 
 
 def today() -> date:
@@ -57,9 +67,22 @@ def _notice_window() -> tuple[str, str]:
 class Spec:
     name: str
     fetch: Callable[[Instrument], pd.DataFrame]
-    max_age: timedelta
+    max_age: timedelta | Callable[[], timedelta]
     daily: bool
     allow_empty: bool = False  # list datasets: an empty list is valid data ("暂无")
+
+    def current_max_age(self) -> timedelta:
+        """Resolve a callable `max_age` (the minute datasets depend on the session)."""
+        return self.max_age() if callable(self.max_age) else self.max_age
+
+
+def _minute_spec(name: str, kind: str, period: str) -> Spec:
+    return Spec(
+        name,
+        lambda i: akshare_stock.fetch_minute_kline(i["code"], kind, period),
+        _minute_age,
+        True,
+    )
 
 
 def market_instrument(code: str) -> Instrument:
@@ -70,6 +93,10 @@ SPECS: dict[str, list[Spec]] = {
     "stock": [
         Spec("profile", lambda i: akshare_stock.fetch_profile(i["code"]), WEEK, False),
         Spec("kline", lambda i: akshare_stock.fetch_kline(i["code"], *_kline_window()), DAY, True),
+        _minute_spec("kline_60m", "stock", "60"),
+        _minute_spec("kline_30m", "stock", "30"),
+        _minute_spec("kline_15m", "stock", "15"),
+        _minute_spec("kline_5m", "stock", "5"),
         Spec("valuation", lambda i: akshare_stock.fetch_valuation(i["code"]), DAY, True),
         Spec("financials", lambda i: akshare_stock.fetch_financials(i["code"]), WEEK, False),
         Spec("news", lambda i: akshare_stock.fetch_news(i["code"]), DAY, True, True),
@@ -84,6 +111,10 @@ SPECS: dict[str, list[Spec]] = {
     ],
     "etf": [
         Spec("kline", lambda i: akshare_fund.fetch_etf_kline(i["code"], *_kline_window()), DAY, True),
+        _minute_spec("kline_60m", "etf", "60"),
+        _minute_spec("kline_30m", "etf", "30"),
+        _minute_spec("kline_15m", "etf", "15"),
+        _minute_spec("kline_5m", "etf", "5"),
         Spec("nav", lambda i: akshare_fund.fetch_etf_nav(i["code"]), DAY, True),
         Spec("overview", lambda i: akshare_fund.fetch_overview(i["code"]), WEEK, False),
         Spec("holdings", lambda i: akshare_fund.fetch_holdings(i["code"], today()), WEEK, False, True),

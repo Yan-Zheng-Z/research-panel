@@ -8,6 +8,8 @@ from panel.data import akshare_stock
 
 FX = Path(__file__).parent / "fixtures" / "akshare"
 
+_MINUTE_FILES = {"sh600519": "stock_minute_60.csv", "sh510300": "etf_minute_5.csv"}
+
 _FUNCS = {
     "stock_zh_a_daily": "stock_kline.csv",
     "stock_zh_a_hist_tx": "stock_kline_tx.csv",
@@ -43,6 +45,35 @@ def patch_ak(monkeypatch, calls):
             return pd.read_csv(FX / _fx, dtype=str)
 
         monkeypatch.setattr(akshare, func, fake)
+
+    def fake_minute(*, symbol, period, adjust):
+        calls["stock_zh_a_minute"] = {"symbol": symbol, "period": period, "adjust": adjust}
+        return pd.read_csv(FX / _MINUTE_FILES[symbol], dtype=str)
+
+    monkeypatch.setattr(akshare, "stock_zh_a_minute", fake_minute)
+
+
+def test_fetch_minute_kline_normalizes(patch_ak, calls):
+    df = akshare_stock.fetch_minute_kline("600519", "stock", "60")
+    assert list(df.columns) == [
+        "date", "open", "high", "low", "close", "volume", "amount", "turnover"
+    ]
+    assert df.attrs["source"] == "sina"
+    assert calls["stock_zh_a_minute"] == {
+        "symbol": "sh600519", "period": "60", "adjust": "qfq"
+    }
+    assert len(df) == 300
+    assert df["date"].str.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}").all()
+    assert df["turnover"].isna().all()
+    assert df["close"].dtype == "float64" and df["close"].iloc[0] > 0
+
+    etf = akshare_stock.fetch_minute_kline("510300", "etf", "5")
+    assert calls["stock_zh_a_minute"] == {
+        "symbol": "sh510300", "period": "5", "adjust": ""
+    }
+    assert len(etf) == 300 and etf["date"].str.fullmatch(
+        r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}"
+    ).all()
 
 
 def test_kline_normalizes_sina(patch_ak):

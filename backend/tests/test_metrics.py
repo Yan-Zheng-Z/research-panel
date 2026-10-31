@@ -49,6 +49,30 @@ def test_sharpe_flat_is_none():
     assert metrics.sharpe([1.0] * 30) is None
 
 
+def test_macd_known_values():
+    rows = [{"date": f"d{i}", "close": c} for i, c in enumerate([10, 11, 12, 11, 13])]
+    out = metrics.macd(rows)
+    assert len(out) == len(rows)
+    assert out[0]["dif"] == 0 and out[0]["dea"] == 0 and out[0]["macd"] == 0
+    # 手算：EMA12_1 = 10 + 2/13*(11-10) = 10.153846；EMA26_1 = 10 + 2/27*1 = 10.074074
+    assert out[1]["dif"] == pytest.approx(0.0798, abs=1e-4)
+
+
+def test_macd_skips_missing_close():
+    rows = [{"close": 10}, {"close": None}, {"close": 11}]
+    out = metrics.macd(rows)
+    assert out[1]["dif"] is None and out[1]["dea"] is None and out[1]["macd"] is None
+    assert out[2]["dif"] is not None
+
+
+def test_macd_short_series():
+    rows = [{"close": 10}, {"close": 10.5}, {"close": 11}]
+    out = metrics.macd(rows)
+    assert len(out) == 3
+    assert out[0]["dif"] == 0
+    assert out[-1]["dif"] is not None and out[-1]["dea"] is not None
+
+
 def test_resample_week():
     days = [
         {"date": "2026-10-26", "open": 1, "high": 2, "low": 0.5, "close": 1.5, "volume": 10, "amount": 100},

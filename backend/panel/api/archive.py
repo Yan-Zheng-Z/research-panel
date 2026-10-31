@@ -15,7 +15,14 @@ log = logging.getLogger("panel.archive")
 
 router = APIRouter()
 
-Period = Literal["day", "week", "month"]
+Period = Literal["day", "week", "month", "60m", "30m", "15m", "5m"]
+
+_MINUTE_DATASETS = {
+    "60m": "kline_60m",
+    "30m": "kline_30m",
+    "15m": "kline_15m",
+    "5m": "kline_5m",
+}
 
 _INDEX = ("market", "index_kline")
 _MANAGERS = ("market", "managers")
@@ -155,11 +162,20 @@ def _transformed(result: dict, name: str, fn: Callable[[], Any]) -> dict:
 
 def _block(ctx, inst: Instrument, name: str, period: str, refresh: bool) -> dict:
     get = service.refresh_block if refresh else service.read_block
+    minute_name = _MINUTE_DATASETS.get(period) if name == "kline" else None
+    if minute_name is not None:
+        result = get(ctx, inst, minute_name)
+        if result["data"] is not None:
+            data = result["data"]
+            return _transformed(result, minute_name, lambda: metrics.macd(data))
+        return result
     if datasets.spec_for(inst["kind"], name) is not None:
         result = get(ctx, inst, name)
         if name == "kline" and result["data"] is not None:
             data = result["data"]
-            return _transformed(result, name, lambda: metrics.resample(data, period))
+            return _transformed(
+                result, name, lambda: metrics.macd(metrics.resample(data, period))
+            )
         return result
     deps, transform = DERIVED[inst["kind"]][name]
     blocks = [get(ctx, _dep_instrument(inst, scope, n), n) for scope, n in deps]

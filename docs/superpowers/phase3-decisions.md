@@ -18,3 +18,6 @@
 | Q12 | “删除未核实数字”只作用于 AI 文本（要点 `text`、持仓新闻 `impact`）：每项另存 `stripped_text`，顶层 content 记 `stripped: true`；`restore` 只去掉 `stripped_text` 和标记，原文 `text`/`impact` 永不覆盖 | 计划要求原文保留、可恢复；覆盖原文会违反“原始数据只追加” | 字段结构小改；错的话前端读错字段 |
 | Q13 | Task 7 允许修改 `frontend/src/briefing/BriefingPage.tsx`，把已有的“模板设置”按钮接到 `TemplateDrawer` | 计划 Task 7 的 Files 只列两个新文件，但抽屉必须由晨报页的按钮打开；否则功能不可达。改动只是挂载与开关状态 | 一处挂载；错的话按钮无反应 |
 | Q14 | 分钟 K 线的 `max_age` 用 `panel/clock.py` 的北京时间按“工作日 + 交易时段（9:30–11:30 / 13:00–15:00）”判断：盘中 5 分钟，否则 1 天；节假日的工作日会按盘中处理 | `Spec.max_age` 是静态 `timedelta`，取数路径拿不到数据库连接；为了节假日也精确需要把日历注入数据集，改动远大于收益。节假日多刷新几次不影响正确性（有节流与缓存） | 节假日盘中会多几次后台刷新；错的话可改成可调用 max_age |
+| Q15 | `Spec.max_age` 允许是可调用对象（返回 `timedelta`），由 `archive/service.py` 在读取/判断过期时解析成当前值 | 分钟数据集需要“盘中 5 分钟 / 盘后 1 天”的动态过期时间，2b 计划要求按交易时段计算，而 `Spec` 原本只有静态 `max_age`；在 service 层解析是改动最小、所有调用方自动受益的做法 | 一处类型扩展；错的话改回静态值，盘中刷新变慢 |
+| Q16 | 新增 `minute_kline` 后同步更新 `test_archive_service.py`、`test_instruments.py`、`test_source.py` 的注册表断言 | 与 Q9 同理：已有测试硬编码注册表键集合，新增适配函数必须一起改，否则全量必红；这些文件不在 2b Task 1 的 Files 清单里，属必要连带改动 | 三处断言；错的话测试红 |
+| Q17 | ETF 概览页增加 K 线段，复用从股票页抽出的 `KlineChart` 组件；允许修改 `frontend/src/archive/fund/OverviewTab.tsx` | 2b 计划 Task 2 写明“若 ETF 没有 K 线图则复用股票的 K 线组件”，而 ETF 页原来只有净值图；不添加则 ETF 永远看不到分钟周期与 MACD | 复用组件 + 一个板块；错的话 ETF 页多一块图 |

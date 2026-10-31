@@ -159,6 +159,7 @@ def call(
                     prompt_tokens=row["prompt_tokens"],
                     completion_tokens=row["completion_tokens"],
                     truncated=False,
+                    cached=True,
                 )
 
         cap = int(settings.get("llm.daily_token_cap", 0))

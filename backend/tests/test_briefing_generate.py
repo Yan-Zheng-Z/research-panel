@@ -1,0 +1,672 @@
+"""Briefing collection and generation tests (fake adapters, fake model, no network)."""
+
+import json
+import re
+from datetime import datetime
+
+import pandas as pd
+import pytest
+
+from panel import secrets, settings_store
+from panel.ai import guard
+from panel.briefing import collect as briefing_collect
+from panel.briefing import generate as briefing_generate
+from panel.briefing.collect import Collected, HoldingBlock
+from panel.briefing.generate import run
+from panel.llm import client as llm_client
+from panel.llm.client import ChatResult, LlmError, estimate_messages
+
+NOW = datetime(2026, 10, 30, 8, 30)
+
+
+def _result(text="模型输出", prompt=10, completion=5, truncated=False, cached=False):
+    return ChatResult(
+        text=text,
+        model="deepseek-flash",
+        served_model="deepseek-flash",
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        truncated=truncated,
+        cached=cached,
+    )
+
+
+def _source(
+    sid,
+    kind="news",
+    title="标题",
+    text="正文",
+    time="2026-10-30 07:00",
+    url=None,
+    fields=None,
+):
+    return guard.Source(
+        id=sid, kind=kind, title=title, time=time, text=text, url=url, fields=fields
+    )
+
+
+def _settings(ctx, **overrides):
+    ctx.ensure_connection()
+    with ctx.lock:
+        values = settings_store.get_all(ctx.conn)
+    values.update(overrides)
+    return values
+
+
+def _template(**params):
+    base = {
+        "highlight_count": 4,
+        "tone": "简洁、客观，面向证券研究员",
+        "focus": "持仓标的的风险与机会",
+        "extra": "",
+        "model": None,
+    }
+    base.update(params)
+    return {"id": "briefing", "kind": "briefing", "name": "晨报", "params": base, "builtin": 1}
+
+
+def _collected(
+    sources,
+    *,
+    holdings=None,
+    macro=None,
+    overnight=None,
+    market_news=None,
+    errors=None,
+):
+    return Collected(
+        window_start=datetime(2026, 10, 29, 15, 0),
+        window_end=NOW,
+        sources=list(sources),
+        holdings=holdings or [],
+        macro=macro or [],
+        overnight=overnight or [],
+        market_news=market_news or [],
+        errors=dict(errors or {}),
+    )
+
+
+class FakeChat:
+    """A scripted HTTP-level fake keyed by the instruction marker in the user message."""
+
+    def __init__(
+        self,
+        *,
+        highlights=None,
+        classify_impact=None,
+        review=None,
+        error=None,
+        bad_json=False,
+        truncated=False,
+    ):
+        self.highlights = highlights or ["今日要点一[1]"]
+        self.classify_impact = classify_impact
+        self.review = review or []
+        self.error = error
+        self.bad_json = bad_json
+        self.truncated = truncated
+        self.calls = []
+        self.scenes = []
+
+    def __call__(self, settings, api_key, messages, **kwargs):
+        user = messages[-1]["content"]
+        if "重要程度" in user:
+            scene = "briefing.classify"
+        elif "今日要点" in user:
+            scene = "briefing.highlights"
+        elif "自一致性复核" in user:
+            scene = "briefing.review"
+        else:  # pragma: no cover - defensive
+            scene = "unknown"
+        self.calls.append((scene, messages))
+        self.scenes.append(scene)
+
+        if self.error is not None:
+            raise self.error
+        if self.truncated:
+            return _result("半截输出", truncated=True)
+        if self.bad_json and scene == "briefing.classify":
+            return _result("这不是 JSON")
+        if scene == "briefing.classify":
+            ids = []
+            for chunk in re.split(r"\n\n(?=【资料 \d+】)", user):
+                match = re.search(r"【资料 (\d+)】", chunk)
+                if match:
+                    ids.append(
+                        (int(match.group(1)), chunk.split("请对以下每条新闻")[0])
+                    )
+            items = []
+            for sid, chunk in ids:
+                importance = "一般" if "一般" in chunk else "重要"
+                impact = (
+                    self.classify_impact(sid)
+                    if self.classify_impact
+                    else f"该消息影响持仓[{sid}]"
+                )
+                items.append(
+                    {"source": sid, "importance": importance, "impact": impact}
+                )
+            return _result(json.dumps(items, ensure_ascii=False))
+        if scene == "briefing.highlights":
+            return _result(
+                json.dumps([{"text": text} for text in self.highlights], ensure_ascii=False)
+            )
+        return _result(json.dumps(self.review, ensure_ascii=False))
+
+
+@pytest.fixture
+def llm_ctx(ctx, fake_keyring):
+    ctx.ensure_connection()
+    with ctx.lock:
+        secrets.set_api_key(ctx.workspace_id, "sk-test-000000000000")
+    return ctx
+
+
+# --------------------------------------------------------------------------- collect
+
+
+def _seed_portfolio(conn):
+    conn.execute("INSERT INTO instruments (kind, code, name) VALUES ('stock', '600519', '贵州茅台')")
+    conn.execute("INSERT INTO instruments (kind, code, name) VALUES ('stock', '000001', '平安银行')")
+    conn.execute("INSERT INTO instruments (kind, code, name) VALUES ('etf', '510300', '沪深300ETF')")
+    conn.execute("INSERT INTO instruments (kind, code, name) VALUES ('stock', '600000', '浦发银行')")
+    conn.execute(
+        "INSERT INTO transactions (instrument_id, account_id, type, trade_date, quantity, price, created_at)"
+        " VALUES (1, 1, 'BUY', '2026-01-05', '100', '1500', '2026-01-05T10:00:00')"
+    )
+    conn.execute(
+        "INSERT INTO transactions (instrument_id, account_id, type, trade_date, quantity, price, created_at)"
+        " VALUES (2, 2, 'BUY', '2026-01-05', '100', '10', '2026-01-05T10:00:00')"
+    )
+    conn.execute(
+        "INSERT INTO watchlist (instrument_id, note, added_at) VALUES (1, '', '2026-01-08T10:00:00')"
+    )
+    conn.execute(
+        "INSERT INTO watchlist (instrument_id, note, added_at) VALUES (3, '', '2026-01-06T10:00:00')"
+    )
+    conn.execute(
+        "INSERT INTO watchlist (instrument_id, note, added_at) VALUES (4, '', '2026-01-07T10:00:00')"
+    )
+    conn.commit()
+
+
+@pytest.fixture
+def collect_ctx(ctx, monkeypatch):
+    ctx.ensure_connection()
+    with ctx.lock:
+        _seed_portfolio(ctx.conn)
+
+    monkeypatch.setattr("panel.data.source._throttle", lambda source: None)
+
+    news = {
+        "600519": pd.DataFrame(
+            [
+                {
+                    "title": "茅台发布三季报",
+                    "content": "贵州茅台营业收入 120000000 元。",
+                    "published_at": "2026-10-30 07:10:00",
+                    "source": "东方财富",
+                    "url": "http://example.com/1",
+                },
+                {
+                    "title": "旧闻",
+                    "content": "窗口之前",
+                    "published_at": "2026-10-29 09:00:00",
+                    "source": "东方财富",
+                    "url": None,
+                },
+            ]
+        ),
+        "000001": pd.DataFrame(
+            [
+                {
+                    "title": "平安银行公告",
+                    "content": "平安银行发布公告。",
+                    "published_at": "2026-10-30 08:00:00",
+                    "source": "东方财富",
+                    "url": "http://example.com/2",
+                }
+            ]
+        ),
+        "600000": pd.DataFrame(
+            [
+                {
+                    "title": "窗口外",
+                    "content": "旧闻",
+                    "published_at": "2026-10-29 10:00:00",
+                    "source": "东方财富",
+                    "url": None,
+                }
+            ]
+        ),
+    }
+    announcements = pd.DataFrame(
+        [
+            {
+                "title": "沪深300ETF分红公告",
+                "date": "2026-10-30",
+                "report_id": "r1",
+                "category": "定期报告",
+            }
+        ]
+    )
+    monkeypatch.setattr(
+        briefing_collect.akshare_stock, "fetch_news", lambda code: news[code]
+    )
+    monkeypatch.setattr(
+        briefing_collect.akshare_fund,
+        "fetch_announcements",
+        lambda code: announcements,
+    )
+    monkeypatch.setattr(
+        briefing_collect.briefing_sources,
+        "fetch_macro_calendar",
+        lambda day: pd.DataFrame(
+            [
+                {
+                    "time": "2026-10-30 09:30",
+                    "region": "中国",
+                    "event": "制造业 PMI",
+                    "actual": "50.2",
+                    "forecast": "50.0",
+                    "previous": None,
+                    "importance": 3,
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        briefing_collect.briefing_sources,
+        "fetch_us_indices",
+        lambda: pd.DataFrame(
+            [
+                {
+                    "name": "道琼斯",
+                    "symbol": ".DJI",
+                    "date": "2026-10-29",
+                    "close": 42000.0,
+                    "change": 100.0,
+                    "pct": 0.24,
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        briefing_collect.briefing_sources,
+        "fetch_a50",
+        lambda: pd.DataFrame(
+            [
+                {
+                    "name": "富时中国A50期货",
+                    "date": "2026-10-29",
+                    "close": 15000.0,
+                    "change": 50.0,
+                    "pct": 0.33,
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        briefing_collect.briefing_sources,
+        "fetch_commodities",
+        lambda: pd.DataFrame(
+            [
+                {
+                    "name": "COMEX黄金",
+                    "price": 3900.0,
+                    "change": -10.0,
+                    "pct": -0.25,
+                    "time": "2026-10-30 04:00",
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        briefing_collect.briefing_sources,
+        "fetch_us10y",
+        lambda: pd.DataFrame(
+            [
+                {
+                    "name": "10年期美债收益率",
+                    "date": "2026-10-29",
+                    "value": 4.1,
+                    "change_bp": 2.0,
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        briefing_collect.briefing_sources,
+        "fetch_usdcny",
+        lambda client: pd.DataFrame(
+            [
+                {
+                    "name": "美元兑人民币",
+                    "price": 7.1,
+                    "change": -0.01,
+                    "pct": -0.14,
+                    "time": "2026-10-30 05:00",
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        briefing_collect.briefing_sources,
+        "fetch_flash_news",
+        lambda: pd.DataFrame(
+            [
+                {
+                    "title": "贵州茅台获机构增持",
+                    "content": "白酒板块走强",
+                    "time": "2026-10-30 08:00",
+                    "source": "财联社",
+                    "url": None,
+                },
+                {
+                    "title": "海外市场平稳",
+                    "content": "美股收涨",
+                    "time": "2026-10-30 06:00",
+                    "source": "东方财富",
+                    "url": "http://example.com/f",
+                },
+            ]
+        ),
+    )
+    import contextlib
+
+    monkeypatch.setattr(
+        briefing_collect.net,
+        "httpx_client",
+        lambda settings: contextlib.nullcontext(),
+    )
+    return ctx
+
+
+def test_holdings_order_and_no_news_listed(collect_ctx):
+    collected = briefing_collect.gather(collect_ctx, NOW)
+    assert [block.instrument["name"] for block in collected.holdings] == [
+        "贵州茅台",
+        "平安银行",
+        "沪深300ETF",
+        "浦发银行",
+    ]
+    assert [block.group for block in collected.holdings] == ["持仓", "持仓", "关注", "关注"]
+    assert [len(block.news) for block in collected.holdings] == [1, 1, 1, 0]
+    # the held stock is not duplicated even though it was also considered for watch
+    assert len(collected.holdings) == 4
+    assert collected.holdings[2].news[0].kind == "announcement"
+    assert collected.holdings[2].news[0].url is None
+
+
+def test_sources_numbered_consecutively_and_referenced(collect_ctx):
+    collected = briefing_collect.gather(collect_ctx, NOW)
+    ids = [source.id for source in collected.sources]
+    assert ids == list(range(1, len(ids) + 1))
+    assert ids  # sanity
+    referenced = [
+        source.id
+        for block in collected.holdings
+        for source in block.news
+    ] + [source.id for source in collected.macro] + [
+        source.id for source in collected.overnight
+    ] + [source.id for source in collected.market_news]
+    assert sorted(referenced) == ids
+    # news titles identify the subject because one batch may mix instruments
+    assert collected.holdings[0].news[0].title.startswith("【贵州茅台】")
+
+
+# -------------------------------------------------------------------------- generate
+
+
+def test_briefing_without_llm_still_has_data_sections(llm_ctx, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        llm_client, "chat", lambda *a, **k: calls.append(1) or _result()
+    )
+    source = _source(1, kind="news", title="【贵州茅台】业绩", text="营收 1 元")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+        macro=[_source(2, kind="macro", title="PMI", text="PMI: 50.2", fields={"PMI": "50.2"})],
+        overnight=[_source(3, kind="market", title="道琼斯", text="close: 42000")],
+        market_news=[_source(4, kind="flash", title="要闻", text="内容")],
+    )
+    content = run(
+        llm_ctx,
+        collected,
+        _template(),
+        _settings(llm_ctx, **{"network.llm_enabled": False}),
+        "sk-test-000000000000",
+    )
+    assert calls == []
+    assert content["macro"]["items"]
+    assert content["overnight"]["items"]
+    assert content["market_news"]["items"]
+    assert content["highlights"]["error"] == "外部大模型已在设置中关闭"
+    assert content["holdings"][0]["error"] == "外部大模型已在设置中关闭"
+
+
+def test_briefing_llm_error_reason_shown(llm_ctx, monkeypatch):
+    monkeypatch.setattr(llm_client, "chat", FakeChat(error=LlmError("balance")))
+    source = _source(1, title="【贵州茅台】业绩", text="营收 1 元")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+        macro=[_source(2, kind="macro", title="PMI", text="PMI: 50.2", fields={"PMI": "50.2"})],
+        overnight=[_source(3, kind="market", title="道琼斯", text="close: 42000")],
+        market_news=[_source(4, kind="flash", title="要闻", text="内容")],
+    )
+    content = run(llm_ctx, collected, _template(), _settings(llm_ctx), "sk-test-000000000000")
+    assert content["holdings"][0]["error"] == "账户余额不足"
+    assert content["highlights"]["error"] == "账户余额不足"
+    assert content["macro"]["items"] and content["overnight"]["items"]
+
+
+def test_bad_json_retried_once_then_reported(llm_ctx, monkeypatch):
+    fake = FakeChat(bad_json=True)
+    monkeypatch.setattr(llm_client, "chat", fake)
+    source = _source(1, title="【贵州茅台】业绩", text="营收 1 元")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+    )
+    content = run(llm_ctx, collected, _template(), _settings(llm_ctx), "sk-test-000000000000")
+    assert fake.scenes.count("briefing.classify") == 2
+    assert content["holdings"][0]["error"] == "大模型返回内容无法解析"
+    assert len(content["holdings"][0]["news"]) == 1
+
+
+def test_numbers_in_ai_text_verified(llm_ctx, monkeypatch):
+    fake = FakeChat(
+        classify_impact=lambda sid: "营收 1.2 亿元[1]",
+        highlights=["营收 1.2 亿元[1]", "利润 3.4 亿元[1]"],
+    )
+    monkeypatch.setattr(llm_client, "chat", fake)
+    source = _source(1, title="【贵州茅台】业绩", text="营业收入 120000000")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+    )
+    content = run(
+        llm_ctx,
+        collected,
+        _template(),
+        _settings(llm_ctx, **{"consistency.scenes": []}),
+        "sk-test-000000000000",
+    )
+    news = content["holdings"][0]["news"][0]
+    assert news["checks"][0]["status"] == "verified"
+    items = content["highlights"]["items"]
+    assert [item["checks"][0]["status"] for item in items] == ["verified", "unverified"]
+    assert content["verification"] == {"total": 3, "verified": 2, "unverified": 1}
+
+
+def test_consistency_skipped_when_scene_disabled(llm_ctx, monkeypatch):
+    fake = FakeChat(highlights=["今日要点[1]"])
+    monkeypatch.setattr(llm_client, "chat", fake)
+    source = _source(1, title="【贵州茅台】业绩", text="营收 100")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+    )
+    content = run(
+        llm_ctx,
+        collected,
+        _template(),
+        _settings(llm_ctx, **{"consistency.scenes": ["deep_report"]}),
+        "sk-test-000000000000",
+    )
+    assert "briefing.review" not in fake.scenes
+    assert content["highlights"]["consistency_done"] is False
+    assert content["highlights"]["items"][0]["consistent"] is None
+
+
+def test_consistency_review_applied(llm_ctx, monkeypatch):
+    fake = FakeChat(
+        highlights=["今日要点[1]"],
+        review=[{"index": 1, "consistent": False, "reason": "与资料不符"}],
+    )
+    monkeypatch.setattr(llm_client, "chat", fake)
+    source = _source(1, title="【贵州茅台】业绩", text="营收 100")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+    )
+    content = run(
+        llm_ctx,
+        collected,
+        _template(),
+        _settings(llm_ctx),
+        "sk-test-000000000000",
+    )
+    assert "briefing.review" in fake.scenes
+    assert content["highlights"]["consistency_done"] is True
+    item = content["highlights"]["items"][0]
+    assert item["consistent"] is False
+    assert item["consistency_reason"] == "与资料不符"
+
+
+def test_quota_reached_reason_shown(llm_ctx, monkeypatch):
+    monkeypatch.setattr(llm_client, "chat", FakeChat(error=LlmError("quota")))
+    source = _source(1, title="【贵州茅台】业绩", text="营收 100")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+        macro=[_source(2, kind="macro", title="PMI", text="PMI: 50.2", fields={"PMI": "50.2"})],
+    )
+    content = run(llm_ctx, collected, _template(), _settings(llm_ctx), "sk-test-000000000000")
+    assert content["holdings"][0]["error"] == "已达今日 token 上限（可在设置中调整）"
+    assert content["highlights"]["error"] == "已达今日 token 上限（可在设置中调整）"
+    assert content["macro"]["items"]
+
+
+def test_truncated_output_reported(llm_ctx, monkeypatch):
+    fake = FakeChat(truncated=True)
+    monkeypatch.setattr(llm_client, "chat", fake)
+    source = _source(1, title="【贵州茅台】业绩", text="营收 100")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+    )
+    content = run(llm_ctx, collected, _template(), _settings(llm_ctx), "sk-test-000000000000")
+    assert "不完整" in content["holdings"][0]["error"]
+    assert len(content["holdings"][0]["news"]) == 1
+
+
+def test_highlights_receive_digest_not_raw_news(llm_ctx, monkeypatch):
+    fake = FakeChat(highlights=["今日要点[1]"])
+    monkeypatch.setattr(llm_client, "chat", fake)
+    important = _source(1, title="【贵州茅台】重要消息", text="重要新闻正文。")
+    ordinary = _source(
+        2,
+        title="【贵州茅台】一般消息",
+        text="一般新闻正文XYZ。" + "无关内容。" * 100,
+    )
+    collected = _collected(
+        [important, ordinary],
+        holdings=[
+            HoldingBlock(
+                {"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"},
+                "持仓",
+                [important, ordinary],
+            )
+        ],
+    )
+    run(
+        llm_ctx,
+        collected,
+        _template(),
+        _settings(llm_ctx, **{"consistency.scenes": []}),
+        "sk-test-000000000000",
+    )
+    highlights_messages = [m for scene, m in fake.calls if scene == "briefing.highlights"]
+    assert len(highlights_messages) == 1
+    user = highlights_messages[0][-1]["content"]
+    assert "一般新闻正文XYZ" not in user
+    assert "重要新闻正文" in user
+    assert "该消息影响持仓[1]" in user
+
+
+def test_every_request_within_budget(llm_ctx, monkeypatch):
+    fake = FakeChat()
+    monkeypatch.setattr(llm_client, "chat", fake)
+
+    sources = []
+    holdings = []
+    sid = 1
+    for stock in range(40):
+        news = []
+        for item in range(50):
+            title = f"【标的{stock}】{'重要' if stock == 0 and item == 0 else '一般'}消息{item}"
+            source = _source(
+                sid,
+                title=title,
+                text=("正文包含数字 12.34% 和行业关键词。" * 30),
+                time="2026-10-30 07:00",
+            )
+            sources.append(source)
+            news.append(source)
+            sid += 1
+        holdings.append(
+            HoldingBlock(
+                {"id": stock, "kind": "stock", "code": f"{stock:06d}", "name": f"标的{stock}"},
+                "持仓",
+                news,
+            )
+        )
+    collected = _collected(sources, holdings=holdings)
+    content = run(
+        llm_ctx,
+        collected,
+        _template(),
+        _settings(llm_ctx, **{"consistency.scenes": []}),
+        "sk-test-000000000000",
+    )
+
+    budgets = {
+        "briefing.classify": 12000,
+        "briefing.highlights": 24000,
+        "briefing.review": 16000,
+    }
+    assert fake.calls
+    for scene, messages in fake.calls:
+        assert estimate_messages(messages) <= budgets[scene], scene
+    assert set(content["omitted"]) == {"classify", "highlights", "review"}
+    assert content["holdings"][0]["error"] is None
+
+
+def test_usage_aggregated(llm_ctx, monkeypatch):
+    fake = FakeChat(
+        highlights=["今日要点[1]"],
+        review=[{"index": 1, "consistent": True, "reason": "一致"}],
+    )
+    monkeypatch.setattr(llm_client, "chat", fake)
+    source = _source(1, title="【贵州茅台】业绩", text="营收 100")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+    )
+    content = run(llm_ctx, collected, _template(), _settings(llm_ctx), "sk-test-000000000000")
+    assert content["usage"]["calls"] == 3
+    assert content["usage"]["cached_calls"] == 0
+    assert content["usage"]["prompt_tokens"] > 0

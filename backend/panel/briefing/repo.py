@@ -1,0 +1,177 @@
+"""Persistence for briefings, archived versions and the builtin briefing template."""
+
+import json
+
+from panel import clock
+
+BRIEFING_ID = "briefing"
+BRIEFING_NAME = "晨报"
+BUILTIN_PARAMS: dict = {
+    "highlight_count": 4,
+    "tone": "简洁、客观，面向证券研究员",
+    "focus": "持仓标的的风险与机会",
+    "extra": "",
+    "model": None,
+}
+MAX_TEXT = 500
+
+
+class TemplateError(ValueError):
+    """An invalid briefing-template parameter; the API layer maps it to a 422."""
+
+    def __init__(self, field: str, message: str):
+        super().__init__(message)
+        self.field = field
+        self.message = message
+
+
+def _default_template() -> dict:
+    return {
+        "id": BRIEFING_ID,
+        "kind": "briefing",
+        "name": BRIEFING_NAME,
+        "params": dict(BUILTIN_PARAMS),
+        "builtin": 1,
+        "updated_at": clock.stamp(),
+    }
+
+
+def _row_to_record(row) -> dict:
+    return {
+        "day": row["day"],
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "window_start": row["window_start"],
+        "window_end": row["window_end"],
+        "model": row["model"],
+        "prompt_tokens": row["prompt_tokens"],
+        "completion_tokens": row["completion_tokens"],
+        "template": json.loads(row["template_json"]),
+        "sources": json.loads(row["sources_json"]),
+        "content": json.loads(row["content_json"]),
+        "error": row["error"],
+    }
+
+
+def _dumps(value) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def get(conn, day: str) -> dict | None:
+    row = conn.execute("SELECT * FROM briefings WHERE day=?", (day,)).fetchone()
+    return _row_to_record(row) if row is not None else None
+
+
+def list_days(conn, limit: int = 60) -> list[dict]:
+    rows = conn.execute(
+        "SELECT day, status, created_at, error FROM briefings ORDER BY day DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def save(conn, day: str, record: dict, *, archive: bool = True) -> dict:
+    """Insert/overwrite one day; an existing record is first archived verbatim.
+
+    ``archive=False`` is used for the transient ``running`` placeholder so an interrupted
+    run does not leave a meaningless version behind.
+    """
+    existing = conn.execute("SELECT * FROM briefings WHERE day=?", (day,)).fetchone()
+    if existing is not None and archive and existing["status"] != "running":
+        conn.execute(
+            "INSERT INTO briefing_versions (day, archived_at, payload_json)"
+            " VALUES (?, ?, ?)",
+            (day, clock.stamp(), _dumps(_row_to_record(existing))),
+        )
+    conn.execute(
+        "INSERT INTO briefings (day, status, created_at, window_start, window_end,"
+        " model, prompt_tokens, completion_tokens, template_json, sources_json,"
+        " content_json, error)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        " ON CONFLICT(day) DO UPDATE SET status=excluded.status,"
+        " created_at=excluded.created_at, window_start=excluded.window_start,"
+        " window_end=excluded.window_end, model=excluded.model,"
+        " prompt_tokens=excluded.prompt_tokens,"
+        " completion_tokens=excluded.completion_tokens,"
+        " template_json=excluded.template_json, sources_json=excluded.sources_json,"
+        " content_json=excluded.content_json, error=excluded.error",
+        (
+            day,
+            record["status"],
+            record["created_at"],
+            record["window_start"],
+            record["window_end"],
+            record.get("model"),
+            record.get("prompt_tokens"),
+            record.get("completion_tokens"),
+            _dumps(record["template"]),
+            _dumps(record["sources"]),
+            _dumps(record["content"]),
+            record.get("error"),
+        ),
+    )
+    conn.commit()
+    return record
+
+
+def _validate(params: dict) -> None:
+    count = params.get("highlight_count")
+    if not isinstance(count, int) or isinstance(count, bool) or not 3 <= count <= 5:
+        raise TemplateError("highlight_count", "要点条数只能是 3 到 5")
+    labels = {"tone": "口吻", "focus": "关注重点", "extra": "补充要求"}
+    for field, label in labels.items():
+        value = params.get(field, "")
+        if not isinstance(value, str):
+            raise TemplateError(field, f"{label}必须为文本")
+        if len(value) > MAX_TEXT:
+            raise TemplateError(field, f"{label}不能超过 {MAX_TEXT} 字")
+    model = params.get("model")
+    if model is not None and (not isinstance(model, str) or not model.strip()):
+        raise TemplateError("model", "模型名称不能为空")
+
+
+def get_template(conn, template_id: str = BRIEFING_ID) -> dict:
+    row = conn.execute(
+        "SELECT id, kind, name, params_json, builtin, updated_at FROM templates WHERE id=?",
+        (template_id,),
+    ).fetchone()
+    if row is None:
+        return _default_template()
+    return {
+        "id": row["id"],
+        "kind": row["kind"],
+        "name": row["name"],
+        "params": json.loads(row["params_json"]),
+        "builtin": row["builtin"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def save_template(conn, params: dict, template_id: str = BRIEFING_ID) -> dict:
+    """Merge ``params`` over the current template, validate, and persist."""
+    current = get_template(conn, template_id)
+    merged = {**current["params"], **params}
+    _validate(merged)
+    updated_at = clock.stamp()
+    conn.execute(
+        "INSERT INTO templates (id, kind, name, params_json, builtin, updated_at)"
+        " VALUES (?, ?, ?, ?, 0, ?)"
+        " ON CONFLICT(id) DO UPDATE SET params_json=excluded.params_json,"
+        " builtin=0, updated_at=excluded.updated_at",
+        (template_id, current["kind"], current["name"], _dumps(merged), updated_at),
+    )
+    conn.commit()
+    return {
+        "id": template_id,
+        "kind": current["kind"],
+        "name": current["name"],
+        "params": merged,
+        "builtin": 0,
+        "updated_at": updated_at,
+    }
+
+
+def reset_template(conn, template_id: str = BRIEFING_ID) -> dict:
+    conn.execute("DELETE FROM templates WHERE id=?", (template_id,))
+    conn.commit()
+    return _default_template()

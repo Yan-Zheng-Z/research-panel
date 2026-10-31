@@ -68,6 +68,7 @@ class ChatResult:
     prompt_tokens: int | None
     completion_tokens: int | None
     truncated: bool = False
+    cached: bool = False
 
 
 def estimate_tokens(text: str) -> int:

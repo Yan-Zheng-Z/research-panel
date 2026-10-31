@@ -1,0 +1,150 @@
+"""Self-consistency review for the "today's highlights" section (one extra model call)."""
+
+import re
+
+from panel.ai import guard
+from panel.llm import service as llm_service
+from panel.llm.client import LlmError, estimate_messages
+
+REVIEW_BUDGET = 16000
+REVIEW_MAX_TOKENS = 1000
+_CITATION = re.compile(r"\[(\d+)\]")
+
+REVIEW_INSTRUCTION = (
+    "请做一次自一致性复核：逐条判断每个要点与它所引用的资料是否一致，"
+    "是否夸大、歪曲或遗漏关键限定。\n"
+    "只输出 JSON 数组，不要输出其他文字，格式："
+    '[{"index": 1, "consistent": true 或 false, "reason": "一句话理由"}]。\n'
+    "index 从 1 开始，对应要点的序号；每条要点都要有一条判断。"
+)
+
+
+def cited_ids(text: str) -> list[int]:
+    return list(dict.fromkeys(int(value) for value in _CITATION.findall(text or "")))
+
+
+def _normalize(data) -> list[dict]:
+    if not isinstance(data, list):
+        raise ValueError("复核结果不是数组")
+    out = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        index = item.get("index")
+        if isinstance(index, bool) or not isinstance(index, int) or index < 1:
+            continue
+        consistent = item.get("consistent")
+        if isinstance(consistent, str):
+            lowered = consistent.strip().lower()
+            if lowered in ("true", "是", "一致", "1"):
+                consistent = True
+            elif lowered in ("false", "否", "不一致", "0"):
+                consistent = False
+        if not isinstance(consistent, bool):
+            continue
+        out.append(
+            {
+                "index": index,
+                "consistent": consistent,
+                "reason": str(item.get("reason") or ""),
+            }
+        )
+    if not out:
+        raise ValueError("复核结果为空")
+    return out
+
+
+def review_highlights(
+    ctx,
+    settings: dict,
+    api_key: str | None,
+    sources: list[guard.Source],
+    highlights: list[dict],
+    *,
+    model: str | None = None,
+    omitted: dict | None = None,
+    usage=None,
+) -> list[dict]:
+    """Ask the model to re-check each highlight against only the sources it cites.
+
+    Raises :class:`LlmError` (Chinese ``message``) when the model is unavailable,
+    truncated or returns unparseable JSON. ``omitted["review"]`` accumulates the
+    sources dropped to stay inside the review budget.
+    """
+    del settings, api_key  # llm.service reads both under the workspace lock itself
+    wanted = []
+    for item in highlights:
+        wanted.extend(cited_ids(str(item.get("text") or "")))
+    wanted = list(dict.fromkeys(wanted))
+    if not wanted:
+        return []
+    by_id = {source.id: source for source in sources}
+    candidates = [by_id[source_id] for source_id in wanted if source_id in by_id]
+    if not candidates:
+        return []
+
+    base_messages = [
+        {"role": "system", "content": guard.SYSTEM_PROMPT},
+        {"role": "user", "content": "【资料】\n\n\n" + REVIEW_INSTRUCTION},
+    ]
+    budget = REVIEW_BUDGET - estimate_messages(base_messages) - 8
+    selected, dropped = guard.select_sources(candidates, max(budget, 1), lambda s: (s.id,))
+    while selected and estimate_messages(
+        [
+            {"role": "system", "content": guard.SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": "【资料】\n"
+                + guard.format_sources(selected)
+                + "\n\n"
+                + REVIEW_INSTRUCTION,
+            },
+        ]
+    ) > REVIEW_BUDGET:
+        selected.pop()
+        dropped += 1
+    if omitted is not None:
+        omitted["review"] = omitted.get("review", 0) + dropped
+
+    messages = [
+        {"role": "system", "content": guard.SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": "【资料】\n"
+            + guard.format_sources(selected)
+            + "\n\n"
+            + REVIEW_INSTRUCTION,
+        },
+    ]
+    result = llm_service.call(
+        ctx,
+        "briefing.review",
+        messages,
+        model=model,
+        max_tokens=REVIEW_MAX_TOKENS,
+        input_budget=REVIEW_BUDGET,
+    )
+    if usage is not None:
+        usage.add(result, messages)
+    if result.truncated:
+        raise LlmError("bad_response", "大模型输出不完整，请重试")
+    try:
+        return _normalize(guard.parse_json(result.text))
+    except ValueError:
+        retry = llm_service.call(
+            ctx,
+            "briefing.review",
+            messages,
+            model=model,
+            max_tokens=REVIEW_MAX_TOKENS,
+            input_budget=REVIEW_BUDGET,
+            use_cache=False,
+        )
+        if usage is not None:
+            usage.add(retry, messages)
+        if retry.truncated:
+            raise LlmError("bad_response", "大模型输出不完整，请重试") from None
+        try:
+            return _normalize(guard.parse_json(retry.text))
+        except ValueError:
+            raise LlmError("bad_response") from None

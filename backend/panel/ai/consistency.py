@@ -11,11 +11,11 @@ REVIEW_MAX_TOKENS = 1000
 _CITATION = re.compile(r"\[(\d+)\]")
 
 REVIEW_INSTRUCTION = (
-    "请做一次自一致性复核：逐条判断每个要点与它所引用的资料是否一致，"
+    "请做一次自一致性复核：逐条判断【待复核要点】中的每个要点与它所引用的资料是否一致，"
     "是否夸大、歪曲或遗漏关键限定。\n"
     "只输出 JSON 数组，不要输出其他文字，格式："
     '[{"index": 1, "consistent": true 或 false, "reason": "一句话理由"}]。\n'
-    "index 从 1 开始，对应要点的序号；每条要点都要有一条判断。"
+    "index 从 1 开始，对应【待复核要点】中的序号；每条要点都要有一条判断。"
 )
 
 
@@ -54,6 +54,29 @@ def _normalize(data) -> list[dict]:
     return out
 
 
+def _highlight_block(highlights: list[dict]) -> str:
+    lines = [
+        f"{index}. {str(item.get('text') or '').strip()}"
+        for index, item in enumerate(highlights, start=1)
+    ]
+    return "【待复核要点】\n" + "\n".join(lines)
+
+
+def _messages(selected: list[guard.Source], highlights: list[dict]) -> list[dict]:
+    return [
+        {"role": "system", "content": guard.SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": "【资料】\n"
+            + guard.format_sources(selected)
+            + "\n\n"
+            + _highlight_block(highlights)
+            + "\n\n"
+            + REVIEW_INSTRUCTION,
+        },
+    ]
+
+
 def review_highlights(
     ctx,
     settings: dict,
@@ -64,12 +87,14 @@ def review_highlights(
     model: str | None = None,
     omitted: dict | None = None,
     usage=None,
+    expected_ws: str | None = None,
 ) -> list[dict]:
     """Ask the model to re-check each highlight against only the sources it cites.
 
-    Raises :class:`LlmError` (Chinese ``message``) when the model is unavailable,
-    truncated or returns unparseable JSON. ``omitted["review"]`` accumulates the
-    sources dropped to stay inside the review budget.
+    The prompt contains both the cited sources and the indexed highlight texts, so the
+    model can answer per index instead of guessing. Raises :class:`LlmError` (Chinese
+    ``message``) when the model is unavailable, truncated or returns unparseable JSON.
+    ``omitted["review"]`` accumulates the sources dropped to stay inside the budget.
     """
     del settings, api_key  # llm.service reads both under the workspace lock itself
     wanted = []
@@ -83,47 +108,34 @@ def review_highlights(
     if not candidates:
         return []
 
-    base_messages = [
-        {"role": "system", "content": guard.SYSTEM_PROMPT},
-        {"role": "user", "content": "【资料】\n\n\n" + REVIEW_INSTRUCTION},
-    ]
+    base_messages = _messages([], highlights)
     budget = REVIEW_BUDGET - estimate_messages(base_messages) - 8
     selected, dropped = guard.select_sources(candidates, max(budget, 1), lambda s: (s.id,))
-    while selected and estimate_messages(
-        [
-            {"role": "system", "content": guard.SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": "【资料】\n"
-                + guard.format_sources(selected)
-                + "\n\n"
-                + REVIEW_INSTRUCTION,
-            },
-        ]
-    ) > REVIEW_BUDGET:
+    while selected and estimate_messages(_messages(selected, highlights)) > REVIEW_BUDGET:
         selected.pop()
         dropped += 1
     if omitted is not None:
         omitted["review"] = omitted.get("review", 0) + dropped
+    if not selected:
+        return []
 
-    messages = [
-        {"role": "system", "content": guard.SYSTEM_PROMPT},
-        {
-            "role": "user",
-            "content": "【资料】\n"
-            + guard.format_sources(selected)
-            + "\n\n"
-            + REVIEW_INSTRUCTION,
-        },
-    ]
-    result = llm_service.call(
-        ctx,
-        "briefing.review",
-        messages,
-        model=model,
-        max_tokens=REVIEW_MAX_TOKENS,
-        input_budget=REVIEW_BUDGET,
-    )
+    if expected_ws is not None:
+        with ctx.lock:
+            if ctx.workspace_id != expected_ws or ctx.conn is None:
+                raise LlmError("bad_response", "工作空间已切换，已跳过复核")
+
+    messages = _messages(selected, highlights)
+    try:
+        result = llm_service.call(
+            ctx,
+            "briefing.review",
+            messages,
+            model=model,
+            max_tokens=REVIEW_MAX_TOKENS,
+            input_budget=REVIEW_BUDGET,
+        )
+    except ValueError:
+        raise LlmError("bad_response", "资料超出场景预算，已跳过复核") from None
     if usage is not None:
         usage.add(result, messages)
     if result.truncated:
@@ -131,15 +143,18 @@ def review_highlights(
     try:
         return _normalize(guard.parse_json(result.text))
     except ValueError:
-        retry = llm_service.call(
-            ctx,
-            "briefing.review",
-            messages,
-            model=model,
-            max_tokens=REVIEW_MAX_TOKENS,
-            input_budget=REVIEW_BUDGET,
-            use_cache=False,
-        )
+        try:
+            retry = llm_service.call(
+                ctx,
+                "briefing.review",
+                messages,
+                model=model,
+                max_tokens=REVIEW_MAX_TOKENS,
+                input_budget=REVIEW_BUDGET,
+                use_cache=False,
+            )
+        except ValueError:
+            raise LlmError("bad_response", "资料超出场景预算，已跳过复核") from None
         if usage is not None:
             usage.add(retry, messages)
         if retry.truncated:

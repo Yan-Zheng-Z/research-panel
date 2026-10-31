@@ -8,11 +8,12 @@ import pandas as pd
 import pytest
 
 from panel import secrets, settings_store
-from panel.ai import guard
+from panel.ai import consistency, guard
 from panel.briefing import collect as briefing_collect
 from panel.briefing import generate as briefing_generate
 from panel.briefing.collect import Collected, HoldingBlock
 from panel.briefing.generate import run
+from panel.data.source import DataUnavailable
 from panel.llm import client as llm_client
 from panel.llm.client import ChatResult, LlmError, estimate_messages
 
@@ -110,12 +111,12 @@ class FakeChat:
 
     def __call__(self, settings, api_key, messages, **kwargs):
         user = messages[-1]["content"]
-        if "重要程度" in user:
+        if "【待复核要点】" in user:
+            scene = "briefing.review"
+        elif "重要程度" in user:
             scene = "briefing.classify"
         elif "今日要点" in user:
             scene = "briefing.highlights"
-        elif "自一致性复核" in user:
-            scene = "briefing.review"
         else:  # pragma: no cover - defensive
             scene = "unknown"
         self.calls.append((scene, messages))
@@ -670,3 +671,141 @@ def test_usage_aggregated(llm_ctx, monkeypatch):
     assert content["usage"]["calls"] == 3
     assert content["usage"]["cached_calls"] == 0
     assert content["usage"]["prompt_tokens"] > 0
+
+
+def test_review_prompt_contains_indexed_highlights(llm_ctx, monkeypatch):
+    seen = {}
+
+    def fake_chat(settings, api_key, messages, **kwargs):
+        user = messages[-1]["content"]
+        if "重要程度" in user:
+            return _result('[{"source": 1, "importance": "重要", "impact": "影响[1]"}]')
+        if "今日要点" in user:
+            return _result('[{"text": "第一条要点[1]"}, {"text": "第二条要点[1]"}]')
+        seen["review_prompt"] = user
+        assert "【待复核要点】" in user
+        lines = [
+            line for line in user.splitlines() if re.match(r"^\d+\. ", line)
+        ]
+        assert lines == ["1. 第一条要点[1]", "2. 第二条要点[1]"]
+        return _result(
+            '[{"index": 1, "consistent": true, "reason": "一致"},'
+            ' {"index": 2, "consistent": false, "reason": "夸大"}]'
+        )
+
+    monkeypatch.setattr(llm_client, "chat", fake_chat)
+    source = _source(1, title="【贵州茅台】业绩", text="营收 100")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+    )
+    content = run(llm_ctx, collected, _template(), _settings(llm_ctx), "sk-test-000000000000")
+    assert "第一条要点[1]" in seen["review_prompt"]
+    assert "第二条要点[1]" in seen["review_prompt"]
+    items = content["highlights"]["items"]
+    assert [item["consistent"] for item in items] == [True, False]
+    assert items[1]["consistency_reason"] == "夸大"
+
+
+def test_omitted_classify_count(llm_ctx, monkeypatch):
+    monkeypatch.setattr(briefing_generate, "CLASSIFY_BUDGET", 20)
+    fake = FakeChat()
+    monkeypatch.setattr(llm_client, "chat", fake)
+    # a non-brief kind keeps the whole body, so this one article alone overflows
+    huge = _source(1, kind="market", title="超大资料", text="长" * 5000)
+    collected = _collected(
+        [huge],
+        holdings=[
+            HoldingBlock(
+                {"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"},
+                "持仓",
+                [huge],
+            )
+        ],
+    )
+    content = run(
+        llm_ctx,
+        collected,
+        _template(),
+        _settings(llm_ctx, **{"consistency.scenes": []}),
+        "sk-test-000000000000",
+    )
+    assert content["omitted"]["classify"] == 1
+    assert fake.scenes == []
+    assert len(content["holdings"][0]["news"]) == 1
+
+
+def test_omitted_highlights_count(llm_ctx, monkeypatch):
+    monkeypatch.setattr(briefing_generate, "HIGHLIGHTS_BUDGET", 100)
+    monkeypatch.setattr(llm_client, "chat", FakeChat())
+    sources = [
+        _source(
+            sid,
+            kind="market",
+            title=f"隔夜{sid}",
+            text="长" * 1000,
+            fields={"数值": "1" * 1000},
+        )
+        for sid in (1, 2, 3)
+    ]
+    collected = _collected(sources, overnight=sources)
+    content = run(
+        llm_ctx,
+        collected,
+        _template(),
+        _settings(llm_ctx, **{"consistency.scenes": []}),
+        "sk-test-000000000000",
+    )
+    assert content["omitted"]["highlights"] == 3
+    assert content["highlights"]["items"] == []
+
+
+def test_omitted_review_count(llm_ctx, monkeypatch):
+    monkeypatch.setattr(consistency, "REVIEW_BUDGET", 100)
+    sources = [
+        _source(sid, kind="market", title=f"资料{sid}", text="长" * 1000)
+        for sid in (1, 2, 3)
+    ]
+    omitted = {"classify": 0, "highlights": 0, "review": 0}
+    out = consistency.review_highlights(
+        llm_ctx,
+        _settings(llm_ctx),
+        "sk-test-000000000000",
+        sources,
+        [{"text": "要点[1][2][3]"}],
+        omitted=omitted,
+    )
+    assert out == []
+    assert omitted["review"] == 3
+
+
+def test_collect_failure_is_isolated(collect_ctx, monkeypatch):
+    real_fetch = briefing_collect.fetch_frame
+
+    def fake_fetch(source, fn, **kwargs):
+        if source == "briefing.news:600519":
+            raise DataUnavailable(source, "新闻源超时")
+        if source == "briefing.macro":
+            raise DataUnavailable(source, "宏观源超时")
+        return real_fetch(source, fn, **kwargs)
+
+    monkeypatch.setattr(briefing_collect, "fetch_frame", fake_fetch)
+    collected = briefing_collect.gather(collect_ctx, NOW)
+
+    assert collected.errors["stock:600519"] == "贵州茅台新闻取数失败：新闻源超时"
+    assert collected.errors["macro"] == "宏观日历取数失败：宏观源超时"
+    assert collected.holdings[0].error == "贵州茅台新闻取数失败：新闻源超时"
+    assert collected.holdings[1].news  # other instruments still collected
+    assert collected.overnight and collected.market_news
+
+    content = run(
+        collect_ctx,
+        collected,
+        _template(),
+        _settings(collect_ctx, **{"network.llm_enabled": False}),
+        None,
+    )
+    assert content["macro"]["error"] == "宏观日历取数失败：宏观源超时"
+    assert content["macro"]["items"] == []
+    assert content["holdings"][0]["error"] == "贵州茅台新闻取数失败：新闻源超时"
+    assert content["overnight"]["items"] and content["market_news"]["items"]

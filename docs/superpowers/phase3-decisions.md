@@ -12,3 +12,5 @@
 | Q6 | Task 2 的 `select_sources` 遇到第一条超预算资料就停止（后续更小的资料也计入舍弃） | 计划原文“逐条加入，直到…将超过预算为止”按字面实现，行为可解释 | 若改为跳过继续，舍弃计数和预算语义变化 |
 | Q7 | `ChatResult` 增加 `cached: bool = False`，`service.call` 命中缓存时置 True | Task 4 的 `usage.cached_calls` 需要知道每次调用是否命中缓存，而 Task 1 的接口没给这个信号；比事后查用量表可靠 | 一个字段和一行赋值；错的话改 Task 4 聚合逻辑 |
 | Q8 | 模板校验失败抛 `TemplateError(ValueError)`，带 `.field` 和中文消息，由 Task 5 的 API 转成 422 | 计划把 `test_template_validation` 放在 Task 4，但 Task 4 没有 API 层；repo 层抛带字段的异常，API 层再映射，职责更清楚 | Task 5 多一层映射；错的话改异常类型 |
+| Q9 | 新增 `005_briefing.sql` 后同步更新 `backend/tests/test_db.py`、`test_workspaces.py` 里的迁移数量断言 | 迁移数量断言是已有测试的硬编码，新迁移必须一起改，否则全量必红；不在 Task 4 的 Files 清单里但属于必要连带改动 | 两行断言；错的话测试红 |
+| Q10 | `consistency.review_highlights(ctx, settings, api_key, sources, highlights, ...)` 以 `ctx` 开头，而不是计划写的 `(settings, api_key, sources, highlights)` | 它必须经 `llm.service.call` 调用，而该函数需要 `ctx`（预算、缓存、用量记账都在 ctx 上）；计划这个接口没写全 | Task 5 按真实签名调用；错的话改一个调用点 |

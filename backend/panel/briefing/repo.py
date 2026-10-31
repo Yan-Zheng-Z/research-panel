@@ -71,10 +71,11 @@ def list_days(conn, limit: int = 60) -> list[dict]:
 
 
 def save(conn, day: str, record: dict, *, archive: bool = True) -> dict:
-    """Insert/overwrite one day; an existing record is first archived verbatim.
+    """Insert/overwrite one day; an existing finished record is first archived verbatim.
 
-    ``archive=False`` is used for the transient ``running`` placeholder so an interrupted
-    run does not leave a meaningless version behind.
+    A transient ``running`` row is never archived (it is not a finished briefing), so
+    overwriting the placeholder with the final result cannot create junk versions.
+    ``archive=False`` skips archiving entirely for internal callers.
     """
     existing = conn.execute("SELECT * FROM briefings WHERE day=?", (day,)).fetchone()
     if existing is not None and archive and existing["status"] != "running":

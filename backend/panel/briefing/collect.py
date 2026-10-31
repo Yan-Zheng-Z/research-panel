@@ -397,7 +397,7 @@ def gather(ctx, now: datetime) -> Collected:
         except DataUnavailable as exc:
             label = "新闻" if inst["kind"] == "stock" else "公告"
             block.error = f"{inst['name']}{label}取数失败：{exc.reason}"
-            errors[inst["name"]] = block.error
+            errors[f"{inst['kind']}:{inst['code']}"] = block.error
         holdings.append(block)
 
     macro, macro_error = _macro_sources(settings, now.date())

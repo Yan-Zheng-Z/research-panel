@@ -104,7 +104,7 @@ def test_single_flight_generation(ctx, monkeypatch):
     def fake_gather(ctx, now):
         return _empty_collected()
 
-    def fake_generate(ctx, collected, template, settings, api_key):
+    def fake_generate(ctx, collected, template, settings, api_key, **kwargs):
         calls.append(1)
         entered.set()
         release.wait(5)
@@ -132,7 +132,7 @@ def test_generation_dropped_after_workspace_switch(ctx, monkeypatch):
     def fake_gather(ctx, now):
         return _empty_collected()
 
-    def fake_generate(ctx, collected, template, settings, api_key):
+    def fake_generate(ctx, collected, template, settings, api_key, **kwargs):
         ctx.switch_workspace("other")
         switched.set()
         release.wait(5)
@@ -276,3 +276,152 @@ def test_regenerate_reuses_cache(llm_ctx, monkeypatch):
     assert len(calls) == first_calls  # every identical request was served by the cache
     assert second["usage"]["cached_calls"] == 3
     assert second["usage"]["prompt_tokens"] == 0
+
+
+def test_service_regenerate_archives_previous(ctx, monkeypatch):
+    ctx.ensure_connection()
+    counter = {"n": 0}
+    monkeypatch.setattr(service.collect, "gather", lambda ctx, now: _empty_collected())
+
+    def fake_generate(ctx, collected, template, settings, api_key, **kwargs):
+        counter["n"] += 1
+        content = _content()
+        content["v"] = counter["n"]
+        return content
+
+    monkeypatch.setattr(service.generate, "run", fake_generate)
+
+    assert service.generate_in_background(ctx, "2026-10-30", "manual") is True
+    assert _wait_state(ctx, "2026-10-30")["state"] == "done"
+    assert repo.get(ctx.conn, "2026-10-30")["content"]["v"] == 1
+
+    assert service.generate_in_background(ctx, "2026-10-30", "manual") is True
+    assert _wait_state(ctx, "2026-10-30")["state"] == "done"
+    with ctx.lock:
+        current = repo.get(ctx.conn, "2026-10-30")
+        versions = ctx.conn.execute(
+            "SELECT payload_json FROM briefing_versions WHERE day=?", ("2026-10-30",)
+        ).fetchall()
+    assert current["content"]["v"] == 2
+    assert len(versions) == 1
+    assert '"v": 1' in versions[0]["payload_json"]
+
+
+def test_single_flight_during_placeholder_write(ctx, monkeypatch):
+    ctx.ensure_connection()
+    entered = threading.Event()
+    release = threading.Event()
+    real_save = service.repo.save
+
+    def blocking_save(conn, day, record, **kwargs):
+        if record.get("status") == "running":
+            entered.set()
+            assert release.wait(5)
+        return real_save(conn, day, record, **kwargs)
+
+    monkeypatch.setattr(service.repo, "save", blocking_save)
+    monkeypatch.setattr(service.collect, "gather", lambda ctx, now: _empty_collected())
+    monkeypatch.setattr(
+        service.generate,
+        "run",
+        lambda ctx, collected, template, settings, api_key, **kw: _content(),
+    )
+
+    first, second = [], []
+    t1 = threading.Thread(
+        target=lambda: first.append(
+            service.generate_in_background(ctx, "2026-10-30", "auto")
+        )
+    )
+    t1.start()
+    assert entered.wait(5)
+    t2 = threading.Thread(
+        target=lambda: second.append(
+            service.generate_in_background(ctx, "2026-10-30", "auto")
+        )
+    )
+    t2.start()
+    time.sleep(0.05)
+    release.set()
+    t1.join(5)
+    t2.join(5)
+    assert first == [True]
+    assert second == [False]
+    assert _wait_state(ctx, "2026-10-30")["state"] == "done"
+
+
+def test_status_after_workspace_switch(ctx):
+    ctx.ensure_connection()
+    ctx.switch_workspace("other")
+    assert service.status(ctx, "2026-10-30")["state"] == "idle"
+
+
+def test_workspace_switch_mid_generation_keeps_new_llm_tables_empty(
+    llm_ctx, monkeypatch
+):
+    llm_ctx.ensure_connection()
+    source = guard.Source(
+        id=1,
+        kind="news",
+        title="【贵州茅台】业绩",
+        time="2026-10-30 07:00",
+        text="营收 100",
+    )
+    collected = Collected(
+        window_start=datetime(2026, 10, 29, 15, 0),
+        window_end=NOW,
+        sources=[source],
+        holdings=[
+            HoldingBlock(
+                {"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"},
+                "持仓",
+                [source],
+            )
+        ],
+    )
+    monkeypatch.setattr(service.collect, "gather", lambda ctx, now: collected)
+
+    def fake_chat(settings, api_key, messages, **kwargs):
+        user = messages[-1]["content"]
+        if "重要程度" in user:
+            # the user switches workspace while the first model call is in flight
+            llm_ctx.switch_workspace("other")
+            return ChatResult(
+                text='[{"source": 1, "importance": "重要", "impact": "影响[1]"}]',
+                model="deepseek-flash",
+                served_model="deepseek-flash",
+                prompt_tokens=10,
+                completion_tokens=5,
+            )
+        raise AssertionError("no model call may follow the workspace switch")
+
+    monkeypatch.setattr(llm_client, "chat", fake_chat)
+    assert service.generate_in_background(llm_ctx, "2026-10-30", "auto") is True
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        with service._runs_lock:
+            record = service._runs.get(("personal", "2026-10-30"))
+        if record is None:
+            break
+        thread = record.get("thread")
+        if thread is not None:
+            thread.join(5)
+            break
+        time.sleep(0.01)
+    else:  # pragma: no cover - defensive
+        raise AssertionError("generation thread never finished")
+
+    personal = connect(workspace_dir(llm_ctx.data_root, "personal") / "app.db")
+    other = connect(workspace_dir(llm_ctx.data_root, "other") / "app.db")
+    try:
+        assert other.execute("SELECT COUNT(*) FROM llm_usage").fetchone()[0] == 0
+        assert other.execute("SELECT COUNT(*) FROM llm_cache").fetchone()[0] == 0
+        assert other.execute("SELECT COUNT(*) FROM briefings").fetchone()[0] == 0
+        placeholder = personal.execute(
+            "SELECT status FROM briefings WHERE day='2026-10-30'"
+        ).fetchone()
+        assert placeholder is not None and placeholder["status"] == "running"
+    finally:
+        personal.close()
+        other.close()

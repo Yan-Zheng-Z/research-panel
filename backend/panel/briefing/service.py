@@ -14,9 +14,7 @@ log = logging.getLogger("panel.briefing")
 _runs: dict[tuple[str, str], dict] = {}
 _runs_lock = threading.Lock()
 
-
-def _thread_alive(record: dict | None) -> bool:
-    return bool(record and record.get("thread") and record["thread"].is_alive())
+STALE_RUNNING = "上次生成被中断"
 
 
 def status(ctx, day: str) -> dict:
@@ -24,24 +22,31 @@ def status(ctx, day: str) -> dict:
     ctx.ensure_connection()
     with ctx.lock:
         workspace_id = ctx.workspace_id
-        conn = ctx.conn
     with _runs_lock:
         record = _runs.get((workspace_id, day))
-        if _thread_alive(record):
+        if record is not None:
+            # Presence means armed/started: no second trigger may slip in before start().
             return {
                 "state": "running",
                 "started_at": record["started_at"],
                 "message": None,
             }
     with ctx.lock:
-        row = repo.get(conn, day)
+        # Re-read the connection under the lock: a workspace switch closes the old one.
+        if ctx.workspace_id != workspace_id or ctx.conn is None:
+            return {"state": "idle", "started_at": None, "message": None}
+        row = repo.get(ctx.conn, day)
     if row is None:
         return {"state": "idle", "started_at": None, "message": None}
-    state = row["status"] if row["status"] in ("running", "done", "error") else "idle"
+    if row["status"] == "running":
+        # A persisted placeholder without an in-memory run means the process died
+        # mid-generation; do not keep the UI stuck on "running" forever.
+        return {"state": "error", "started_at": row["created_at"], "message": STALE_RUNNING}
+    state = row["status"] if row["status"] in ("done", "error") else "idle"
     return {"state": state, "started_at": row["created_at"], "message": row["error"]}
 
 
-def _placeholder(day: str, start: datetime, end: datetime, template: dict, settings: dict, at: str) -> dict:
+def _placeholder(start: datetime, end: datetime, template: dict, settings: dict, at: str) -> dict:
     return {
         "status": "running",
         "created_at": at,
@@ -75,11 +80,11 @@ def _finish(ctx, day: str, expected_ws: str, record: dict) -> bool:
         if ctx.workspace_id != expected_ws or ctx.conn is None:
             log.info("briefing write discarded: workspace changed day=%s", day)
             return False
-        repo.save(ctx.conn, day, record, archive=record["status"] != "running")
+        repo.save(ctx.conn, day, record)
         return True
 
 
-def _run(ctx, day: str, expected_ws: str, reason: str, state: dict, now: datetime) -> None:
+def _run(ctx, day: str, expected_ws: str, state: dict, now: datetime) -> None:
     try:
         with ctx.lock:
             if ctx.workspace_id != expected_ws or ctx.conn is None:
@@ -94,7 +99,6 @@ def _run(ctx, day: str, expected_ws: str, reason: str, state: dict, now: datetim
                 expected_ws,
                 {
                     **_placeholder(
-                        day,
                         state["start"],
                         state["end"],
                         state["template"],
@@ -119,7 +123,12 @@ def _run(ctx, day: str, expected_ws: str, reason: str, state: dict, now: datetim
             except Exception:  # noqa: BLE001 - unreadable keyring behaves like "no key"
                 log.warning("briefing api key unavailable day=%s", day)
                 api_key = None
-            content = generate.run(ctx, collected, template, settings, api_key)
+            content = generate.run(
+                ctx, collected, template, settings, api_key, expected_ws=expected_ws
+            )
+        except generate.WorkspaceChanged:
+            log.info("briefing generation aborted: workspace changed day=%s", day)
+            return
         except Exception as exc:  # noqa: BLE001 - keep the data sections, report AI failure
             log.error("briefing generation failed day=%s type=%s", day, type(exc).__name__)
             content = _empty_content("晨报生成失败")
@@ -170,11 +179,12 @@ def generate_in_background(ctx, day: str, reason: str) -> bool:
 
     key = (workspace_id, day)
     with _runs_lock:
-        if _thread_alive(_runs.get(key)):
+        # Key presence, not thread liveness, is the single-flight signal: the key is
+        # published before the placeholder write and removed only in the thread's finally.
+        if key in _runs:
             return False
         state = {
             "started_at": started_at,
-            "reason": reason,
             "thread": None,
             "start": start,
             "end": end,
@@ -183,17 +193,38 @@ def generate_in_background(ctx, day: str, reason: str) -> bool:
         }
         _runs[key] = state
 
-    record = _placeholder(day, start, end, template, settings, started_at)
-    with ctx.lock:
-        if ctx.workspace_id == workspace_id and ctx.conn is not None:
-            repo.save(ctx.conn, day, record, archive=False)
+    record = _placeholder(start, end, template, settings, started_at)
+    wrote = False
+    try:
+        with ctx.lock:
+            if ctx.workspace_id == workspace_id and ctx.conn is not None:
+                # archive=True: a finished previous briefing is moved into
+                # briefing_versions before the transient running row replaces it.
+                repo.save(ctx.conn, day, record)
+                wrote = True
+    except Exception:
+        with _runs_lock:
+            if _runs.get(key) is state:
+                _runs.pop(key, None)
+        raise
+    if not wrote:
+        with _runs_lock:
+            if _runs.get(key) is state:
+                _runs.pop(key, None)
+        return False
 
     thread = threading.Thread(
         target=_run,
-        args=(ctx, day, workspace_id, reason, state, now),
+        args=(ctx, day, workspace_id, state, now),
         name=f"briefing-{workspace_id}-{day}",
         daemon=True,
     )
     state["thread"] = thread
-    thread.start()
+    try:
+        thread.start()
+    except Exception:
+        with _runs_lock:
+            if _runs.get(key) is state:
+                _runs.pop(key, None)
+        raise
     return True

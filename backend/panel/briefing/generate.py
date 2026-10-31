@@ -36,6 +36,18 @@ class _OutputError(Exception):
     pass
 
 
+class WorkspaceChanged(Exception):
+    """The user switched workspace while generation was running; discard this result."""
+
+
+def _ensure_workspace(ctx, expected_ws: str | None) -> None:
+    if expected_ws is None:
+        return
+    with ctx.lock:
+        if ctx.workspace_id != expected_ws or ctx.conn is None:
+            raise WorkspaceChanged()
+
+
 class _Usage:
     def __init__(self):
         self.prompt_tokens = 0
@@ -77,12 +89,16 @@ def _unavailable(settings: dict, api_key: str | None) -> str | None:
 
 
 def _time_key(text: str | None) -> float:
+    """Sort key for "newest first" without local-timezone ``timestamp()`` semantics."""
     if not text:
         return 0.0
-    try:
-        return -datetime.fromisoformat(str(text)[:19]).timestamp()
-    except ValueError:
-        return 0.0
+    raw = str(text)[:19]
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return -float(datetime.strptime(raw, fmt).strftime("%Y%m%d%H%M%S"))
+        except ValueError:
+            continue
+    return 0.0
 
 
 def _messages(user: str) -> list[dict]:
@@ -152,20 +168,7 @@ def _json_call(
     usage: _Usage,
 ):
     """Call the model, retry an unparseable answer once, reject truncated output."""
-    result = llm_service.call(
-        ctx,
-        scene,
-        messages,
-        model=model,
-        max_tokens=max_tokens,
-        input_budget=budget,
-    )
-    usage.add(result, messages)
-    if result.truncated:
-        raise _OutputError(INCOMPLETE)
     try:
-        return validate(guard.parse_json(result.text))
-    except ValueError:
         result = llm_service.call(
             ctx,
             scene,
@@ -173,8 +176,29 @@ def _json_call(
             model=model,
             max_tokens=max_tokens,
             input_budget=budget,
-            use_cache=False,
         )
+    except ValueError:
+        # The scene budget assertion is a safety net; treat it as a section failure
+        # instead of letting it abort the whole briefing.
+        raise _OutputError("资料超出场景预算，已跳过大模型调用") from None
+    usage.add(result, messages)
+    if result.truncated:
+        raise _OutputError(INCOMPLETE)
+    try:
+        return validate(guard.parse_json(result.text))
+    except ValueError:
+        try:
+            result = llm_service.call(
+                ctx,
+                scene,
+                messages,
+                model=model,
+                max_tokens=max_tokens,
+                input_budget=budget,
+                use_cache=False,
+            )
+        except ValueError:
+            raise _OutputError("资料超出场景预算，已跳过大模型调用") from None
         usage.add(result, messages)
         if result.truncated:
             raise _OutputError(INCOMPLETE) from None
@@ -184,7 +208,9 @@ def _json_call(
             raise _OutputError(UNPARSEABLE) from None
 
 
-def _classify(ctx, collected, params, model, usage, omitted) -> tuple[dict[int, dict], str | None]:
+def _classify(
+    ctx, collected, model, usage, omitted, expected_ws: str | None = None
+) -> tuple[dict[int, dict], str | None]:
     classified: dict[int, dict] = {}
     fatal: str | None = None
     for block in collected.holdings:
@@ -195,6 +221,7 @@ def _classify(ctx, collected, params, model, usage, omitted) -> tuple[dict[int, 
         if not block.news:
             continue
         for batch in _classify_batches(block.news, omitted):
+            _ensure_workspace(ctx, expected_ws)
             try:
                 data = _json_call(
                     ctx,
@@ -322,7 +349,16 @@ def _verify_cited(text: str, by_id: dict[int, Source]) -> list:
 
 
 def _highlight_section(
-    ctx, collected, params, settings, api_key, classified, model, usage, omitted
+    ctx,
+    collected,
+    params,
+    settings,
+    api_key,
+    classified,
+    model,
+    usage,
+    omitted,
+    expected_ws: str | None = None,
 ) -> dict:
     section = {"items": [], "error": None, "consistency_done": False}
     if not collected.sources:
@@ -334,6 +370,7 @@ def _highlight_section(
         section["error"] = "没有可用于生成要点的资料"
         return section
     try:
+        _ensure_workspace(ctx, expected_ws)
         texts = _json_call(
             ctx,
             "briefing.highlights",
@@ -368,6 +405,7 @@ def _highlight_section(
         return section
     if not any(consistency.cited_ids(item["text"]) for item in section["items"]):
         return section
+    _ensure_workspace(ctx, expected_ws)
     try:
         results = consistency.review_highlights(
             ctx,
@@ -437,12 +475,21 @@ def _holdings_content(collected, classified, by_id) -> tuple[list[dict], list]:
     return holdings, checks
 
 
-def run(ctx, collected, template: dict, settings: dict, api_key: str | None) -> dict:
+def run(
+    ctx,
+    collected,
+    template: dict,
+    settings: dict,
+    api_key: str | None,
+    *,
+    expected_ws: str | None = None,
+) -> dict:
     """Generate the content dict for one briefing (never raises for model failures)."""
     params = dict(template.get("params") or {})
     model = params.get("model") or None
     usage = _Usage()
     omitted = {"classify": 0, "highlights": 0, "review": 0}
+    _ensure_workspace(ctx, expected_ws)
 
     reason = _unavailable(settings, api_key)
     if reason is not None:
@@ -456,7 +503,9 @@ def run(ctx, collected, template: dict, settings: dict, api_key: str | None) -> 
             "consistency_done": False,
         }
     else:
-        classified, fatal = _classify(ctx, collected, params, model, usage, omitted)
+        classified, fatal = _classify(
+            ctx, collected, model, usage, omitted, expected_ws=expected_ws
+        )
         if fatal is not None:
             for block in collected.holdings:
                 if block.news and block.error is None:
@@ -473,6 +522,7 @@ def run(ctx, collected, template: dict, settings: dict, api_key: str | None) -> 
                 model,
                 usage,
                 omitted,
+                expected_ws=expected_ws,
             )
 
     by_id = {source.id: source for source in collected.sources}

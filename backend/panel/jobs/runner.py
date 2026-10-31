@@ -229,7 +229,7 @@ class JobRunner:
             return
         # Snapshotting is best effort: its failure must not undo the success mark.
         try:
-            snapshots.record_daily(ctx, target)
+            snapshots.record_daily(ctx, target, workspace=ws)
         except Exception:  # noqa: BLE001
             log.exception("post-close snapshots failed")
 

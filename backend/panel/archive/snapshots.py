@@ -63,12 +63,23 @@ def _actual_unit(conn, code: str, day: date) -> Any:
     return None
 
 
-def _entries(conn, kind: str, code: str, day: date) -> list[tuple[str, Any, str]]:
+def _date_of(value: Any) -> str | None:
+    """The date part of an as_of string ("2026-10-30" / "2026-10-30 15:00")."""
+    text = str(value or "")[:10]
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        return None
+
+
+def _entries(
+    conn, kind: str, code: str, day: date, managers: Any
+) -> list[tuple[str, Any, str]]:
     """(dataset, payload, source) for the cached blocks of one instrument."""
     out: list[tuple[str, Any, str]] = []
     for dataset in SNAPSHOT_DATASETS[kind]:
         if dataset == "managers":
-            block = store.get_block(conn, *MANAGERS)
+            block = managers
             if block is None or not isinstance(block.data, list):
                 continue
             rows = [
@@ -82,12 +93,21 @@ def _entries(conn, kind: str, code: str, day: date) -> list[tuple[str, Any, str]
         if block is None:
             continue
         data = block.data
-        if dataset == "valuation":
+        if dataset == "quote":
+            # Only the closing quote of the day being closed: a catch-up must not
+            # copy today's live quote into a previous trading day (append-only).
+            if not isinstance(data, dict):
+                continue
+            if str(data.get("trade_date")) != day.isoformat():
+                continue
+        elif dataset == "valuation":
             data = _latest_row(data)
             if data is None:
                 continue
         elif dataset == "estimate":
             if not isinstance(data, dict):
+                continue
+            if _date_of(data.get("as_of")) != day.isoformat():
                 continue
             data = dict(data)
             data["actual_unit"] = _actual_unit(conn, code, day)
@@ -117,20 +137,27 @@ def _insert(
     return cur.rowcount > 0
 
 
-def record_daily(ctx, day: date) -> int:
+def record_daily(ctx, day: date, workspace: str | None = None) -> int:
     """Append today's current values for held and watched instruments.
 
+    `workspace` is the workspace the caller captured earlier (the post-close run
+    passes it so a switch between its success mark and this call writes nothing).
     Idempotent: an existing (kind, code, dataset, day) row is left untouched.
     Returns the number of rows actually inserted. If the workspace changes while
     writing, stops and returns what was written so far.
     """
     written = 0
     with ctx.lock:
+        if workspace is not None and ctx.workspace_id != workspace:
+            return 0
+        if ctx.conn is None:
+            ctx.ensure_connection()
         if ctx.conn is None:
             return 0
         workspace = ctx.workspace_id
+        managers = store.get_block(ctx.conn, *MANAGERS)
         for inst in _tracked(ctx.conn):
-            entries = _entries(ctx.conn, inst["kind"], inst["code"], day)
+            entries = _entries(ctx.conn, inst["kind"], inst["code"], day, managers)
             for dataset, payload, source in entries:
                 if ctx.workspace_id != workspace or ctx.conn is None:
                     return written

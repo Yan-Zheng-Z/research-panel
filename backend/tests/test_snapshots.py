@@ -1,7 +1,7 @@
 """Append-only daily snapshots of "current value" datasets (spec 7.3, Task 11)."""
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -44,10 +44,52 @@ class Clock:
         return self.t
 
 
+def _quote(symbol: str, price: float, trade_date: str) -> dict:
+    """A quote record in the shape http_quotes/refresh_quotes stores."""
+    return {
+        "symbol": symbol,
+        "name": symbol,
+        "price": price,
+        "prev_close": price - 1,
+        "open": price,
+        "high": price,
+        "low": price,
+        "change": 1.0,
+        "pct": 0.5,
+        "volume": 1000.0,
+        "amount": 10000.0,
+        "turnover_pct": 0.1,
+        "pe_ttm": 20.0,
+        "total_mv": 1e9,
+        "pb": 3.0,
+        "time": trade_date.replace("-", "") + "150000",
+        "trade_date": trade_date,
+        "bids": [[price - 0.01, 1]] * 5,
+        "asks": [[price + 0.01, 1]] * 5,
+    }
+
+
+def _retag_blocks(conn, day: date, stock_price: float = 1500.0) -> None:
+    """Make the cached close/estimate blocks belong to `day`."""
+    iso = day.isoformat()
+    store.put_block(
+        conn, "stock", "600519", "quote",
+        _quote("sh600519", stock_price, iso), "tencent_quote",
+    )
+    store.put_block(
+        conn, "etf", "510300", "quote",
+        _quote("sh510300", 4.0, iso), "tencent_quote",
+    )
+    store.put_block(
+        conn, "fund", "000001", "estimate",
+        {"estimate": 1.23, "estimate_pct": 0.5, "as_of": f"{iso} 15:00"}, "akshare",
+    )
+
+
 def _seed_blocks(conn):
     store.put_block(
         conn, "stock", "600519", "quote",
-        {"symbol": "sh600519", "close": 1500.0, "pct": 1.0}, "tencent_quote",
+        _quote("sh600519", 1500.0, DAY.isoformat()), "tencent_quote",
     )
     store.put_block(
         conn, "stock", "600519", "kline",
@@ -61,7 +103,7 @@ def _seed_blocks(conn):
     )
     store.put_block(
         conn, "etf", "510300", "quote",
-        {"symbol": "sh510300", "close": 4.0, "pct": 0.5}, "tencent_quote",
+        _quote("sh510300", 4.0, DAY.isoformat()), "tencent_quote",
     )
     store.put_block(
         conn, "etf", "510300", "kline",
@@ -135,13 +177,6 @@ def _rows(ctx):
         ]
 
 
-def _payloads(ctx):
-    return {
-        (kind, code, dataset, day): json.loads(payload)
-        for kind, code, dataset, day, payload, _source, _at in _rows(ctx)
-    }
-
-
 def test_record_daily_writes_current_only_datasets(ctx):
     _seed(ctx)
     written = snapshots.record_daily(ctx, DAY)
@@ -160,7 +195,9 @@ def test_record_daily_writes_current_only_datasets(ctx):
     estimate, _ = by_key[("fund", "000001", "estimate")]
     estimate = json.loads(estimate)
     assert estimate["estimate"] == 1.23 and estimate["actual_unit"] == 1.24
-    _, quote_source = by_key[("stock", "600519", "quote")]
+    quote, quote_source = by_key[("stock", "600519", "quote")]
+    quote = json.loads(quote)
+    assert quote["price"] == 1500.0 and quote["trade_date"] == DAY.isoformat()
     assert quote_source == "tencent_quote"
     managers, _ = by_key[("fund", "000001", "managers")]
     assert [m["fund_code"] for m in json.loads(managers)] == ["000001"]
@@ -180,12 +217,14 @@ def test_record_daily_is_append_only_and_idempotent(ctx):
     with ctx.lock:
         store.put_block(
             ctx.conn, "stock", "600519", "quote",
-            {"symbol": "sh600519", "close": 9999.0, "pct": 9.9}, "tencent_quote",
+            _quote("sh600519", 9999.0, DAY.isoformat()), "tencent_quote",
         )
     assert snapshots.record_daily(ctx, DAY) == 0
     assert _rows(ctx) == first  # an existing snapshot is never rewritten
 
-    # A later day appends new rows and leaves the earlier day untouched.
+    # Another day gets its own rows; the DAY rows stay untouched.
+    with ctx.lock:
+        _retag_blocks(ctx.conn, PREV)
     assert snapshots.record_daily(ctx, PREV) == len(EXPECTED)
     today_rows = [r for r in _rows(ctx) if r[3] == DAY.isoformat()]
     assert today_rows == first
@@ -207,10 +246,9 @@ def test_record_daily_no_network(ctx, monkeypatch):
     assert {(kind, code, dataset) for kind, code, dataset, *_ in _rows(ctx)} == EXPECTED
 
 
-def test_post_close_triggers_snapshot(ctx, monkeypatch):
+def _post_close_runner(ctx, monkeypatch, snapshot):
     ctx.ensure_connection()
-    calls = []
-    monkeypatch.setattr(snapshots, "record_daily", lambda c, d: calls.append(d) or 0)
+    monkeypatch.setattr(snapshots, "record_daily", snapshot)
     monkeypatch.setattr(quotes_service, "tracked", lambda conn, kinds: [])
     monkeypatch.setattr(quotes_service, "refresh_quotes", lambda c, today=None: 0)
     monkeypatch.setattr(
@@ -222,14 +260,68 @@ def test_post_close_triggers_snapshot(ctx, monkeypatch):
     monkeypatch.setattr(
         runner_mod.briefing_service, "generate_in_background", lambda *a, **k: False
     )
-
     r = JobRunner(ctx, now=Clock("2026-10-30T16:00:00"))
     r._calendar_day = DAY
     r._post_close_done = None
+    return r
+
+
+def test_post_close_triggers_snapshot(ctx, monkeypatch):
+    calls = []
+
+    def snapshot(c, d, workspace=None):
+        calls.append((d, workspace))
+        return 0
+
+    r = _post_close_runner(ctx, monkeypatch, snapshot)
     assert "post_close" in r.tick()
-    assert calls == [DAY]
+    assert calls == [(DAY, ctx.workspace_id)]
     with ctx.lock:
         assert data_source.last_success(ctx.conn, POST_CLOSE_KEY)
+
+
+def test_post_close_snapshot_failure_keeps_success(ctx, monkeypatch):
+    def boom(c, d, workspace=None):
+        raise RuntimeError("snapshot failed")
+
+    r = _post_close_runner(ctx, monkeypatch, boom)
+    assert "post_close" in r.tick()
+    with ctx.lock:
+        assert data_source.last_success(ctx.conn, POST_CLOSE_KEY)
+    assert r._post_close_done == (ctx.workspace_id, DAY)
+
+
+def test_record_daily_skips_stale_quote_and_estimate(ctx):
+    _seed(ctx)
+    with ctx.lock:
+        store.put_block(
+            ctx.conn, "stock", "600519", "quote",
+            _quote("sh600519", 1500.0, PREV.isoformat()), "tencent_quote",
+        )
+        store.put_block(
+            ctx.conn, "etf", "510300", "quote",
+            _quote("sh510300", 4.0, PREV.isoformat()), "tencent_quote",
+        )
+        store.put_block(
+            ctx.conn, "fund", "000001", "estimate",
+            {"estimate": 1.23, "estimate_pct": 0.5, "as_of": f"{PREV.isoformat()} 15:00"},
+            "akshare",
+        )
+    # Cache from another day must not be recorded under DAY (append-only).
+    assert snapshots.record_daily(ctx, DAY) == len(EXPECTED) - 3
+    keys = {(kind, code, dataset) for kind, code, dataset, *_ in _rows(ctx)}
+    assert ("stock", "600519", "quote") not in keys
+    assert ("etf", "510300", "quote") not in keys
+    assert ("fund", "000001", "estimate") not in keys
+
+
+def test_record_daily_refuses_wrong_expected_workspace(ctx):
+    _seed(ctx)
+    other = workspaces.create_workspace(ctx.data_root, "B")
+    ctx.switch_workspace(other.id)
+    assert snapshots.record_daily(ctx, DAY, workspace="personal") == 0
+    with ctx.lock:
+        assert ctx.conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] == 0
 
 
 def test_snapshot_written_to_original_workspace_only(ctx, monkeypatch):
@@ -264,19 +356,18 @@ def test_snapshot_written_to_original_workspace_only(ctx, monkeypatch):
 
 def test_snapshots_api(ctx, client):
     ids = _seed(ctx)
+    with ctx.lock:
+        _retag_blocks(ctx.conn, PREV)
     assert snapshots.record_daily(ctx, PREV) == len(EXPECTED)
     with ctx.lock:
-        store.put_block(
-            ctx.conn, "stock", "600519", "quote",
-            {"symbol": "sh600519", "close": 1600.0, "pct": 2.0}, "tencent_quote",
-        )
+        _retag_blocks(ctx.conn, DAY, stock_price=1600.0)
     assert snapshots.record_daily(ctx, DAY) == len(EXPECTED)
 
     r = client.get(f"/api/archive/{ids['stock']}/snapshots/quote").json()
     assert [x["day"] for x in r] == ["2026-10-30", "2026-10-29"]
     assert set(r[0]) == {"day", "data", "source"}
-    assert r[0]["data"]["close"] == 1600.0 and r[0]["source"] == "tencent_quote"
-    assert r[1]["data"]["close"] == 1500.0
+    assert r[0]["data"]["price"] == 1600.0 and r[0]["source"] == "tencent_quote"
+    assert r[1]["data"]["price"] == 1500.0
 
     one = client.get(f"/api/archive/{ids['stock']}/snapshots/quote?limit=1").json()
     assert [x["day"] for x in one] == ["2026-10-30"]
@@ -288,3 +379,27 @@ def test_snapshots_api(ctx, client):
     assert client.get(f"/api/archive/{empty}/snapshots/quote").json() == []
     assert client.get(f"/api/archive/{ids['etf']}/snapshots/estimate").status_code == 404
     assert client.get(f"/api/archive/999/snapshots/quote").status_code == 404
+
+
+def test_snapshots_api_caps_limit_at_250(ctx, client):
+    ids = _seed(ctx)
+    base = date(2025, 1, 1)
+    with ctx.lock:
+        for i in range(260):
+            day = (base + timedelta(days=i)).isoformat()
+            ctx.conn.execute(
+                "INSERT INTO snapshots"
+                " (kind, code, dataset, day, payload_json, source, recorded_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "stock", "600519", "quote", day, json.dumps({"i": i}),
+                    "test", "2025-01-01T00:00:00",
+                ),
+            )
+        ctx.conn.commit()
+
+    rows = client.get(f"/api/archive/{ids['stock']}/snapshots/quote?limit=999").json()
+    assert len(rows) == 250
+    assert rows[0]["day"] == (base + timedelta(days=259)).isoformat()
+    days = [x["day"] for x in rows]
+    assert days == sorted(days, reverse=True)

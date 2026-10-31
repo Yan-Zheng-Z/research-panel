@@ -18,6 +18,8 @@ def test_defaults(conn):
     s = get_all(conn)
     assert s == DEFAULTS
     assert s["refresh.intraday_seconds"] == 30 and s["llm.base_url"] == "https://api.deepseek.com"
+    assert s["llm.default_model"] == "deepseek-flash"
+    assert s["llm.daily_token_cap"] == 3000000
 
 
 def test_set_many_persists_and_merges(conn):

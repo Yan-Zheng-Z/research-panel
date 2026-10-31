@@ -7,6 +7,11 @@ import { SettingsPage } from './SettingsPage'
 
 const mocks = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
+  usage: {
+    today: { tokens: 0, calls: 0, cached_calls: 0 },
+    month: { tokens: 0, calls: 0, cached_calls: 0 },
+    cap: 3000000,
+  },
   patchError: null as null | { message: string; field: string },
   calls: [] as string[],
 }))
@@ -30,6 +35,7 @@ vi.mock('../api/client', () => {
         return { ...mocks.settings, ...JSON.parse(init.body!) }
       }
       if (path === '/api/settings') return mocks.settings
+      if (path === '/api/llm/usage') return mocks.usage
       if (path === '/api/system/info') return { data_root: 'C:\\data', workspace_dir: 'C:\\data\\personal', workspace_id: 'personal' }
       if (path === '/api/system/restore') return { workspace: { id: 'w2', name: '恢复的工作空间', created_at: '' }, notice: '请重新填写 API Key' }
       if (path === '/api/system/selfcheck') return [{ name: 'akshare.stocks', ok: true, rows: 5000, error: null, elapsed_ms: 120 }]
@@ -51,6 +57,11 @@ function renderPage() {
 
 beforeEach(() => {
   mocks.settings = { has_api_key: false, 'network.llm_enabled': true, 'refresh.intraday_seconds': 30 }
+  mocks.usage = {
+    today: { tokens: 0, calls: 0, cached_calls: 0 },
+    month: { tokens: 0, calls: 0, cached_calls: 0 },
+    cap: 3000000,
+  }
   mocks.patchError = null
   mocks.calls = []
 })
@@ -86,6 +97,36 @@ test('llm toggle off disables test button', async () => {
   mocks.settings = { has_api_key: true, 'network.llm_enabled': false }
   renderPage()
   expect(await screen.findByRole('button', { name: '测试连接' })).toBeDisabled()
+})
+
+test('model options only offer deepseek-flash', async () => {
+  renderPage()
+  const input = await screen.findByLabelText('默认模型')
+  expect(input).toHaveValue('deepseek-flash')
+  await userEvent.click(input)
+  expect((await screen.findAllByTitle('deepseek-flash')).length).toBeGreaterThan(0)
+  expect(screen.queryByTitle('deepseek-reasoner')).toBeNull()
+})
+
+test('shows daily token cap and today/month usage', async () => {
+  mocks.usage = {
+    today: { tokens: 1234, calls: 2, cached_calls: 1 },
+    month: { tokens: 5678, calls: 9, cached_calls: 3 },
+    cap: 3000000,
+  }
+  renderPage()
+  expect(await screen.findByText(/今日用量：1,234 \/ 3,000,000 token/)).toBeVisible()
+  expect(screen.getByText(/本月用量：5,678 \/ 3,000,000 token/)).toBeVisible()
+  expect(screen.getByLabelText('每日 token 上限')).toHaveValue('3000000')
+})
+
+test('daily token cap edit is saved', async () => {
+  renderPage()
+  const cap = await screen.findByLabelText('每日 token 上限')
+  await userEvent.clear(cap)
+  await userEvent.type(cap, '500000')
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
+  await waitFor(() => expect(mocks.calls).toContain('PATCH /api/settings {"llm.daily_token_cap":500000}'))
 })
 
 test('shows data dir, restore notice and selfcheck table', async () => {

@@ -13,6 +13,7 @@ from panel.api import archive as archive_api
 from panel.api import docs as docs_api
 from panel.api import instruments as instruments_api
 from panel.api import ledger as ledger_api
+from panel.api import llm as llm_api
 from panel.api import market as market_api
 from panel.api import quotes as quotes_api
 from panel.api import settings as settings_api
@@ -38,6 +39,7 @@ def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
     app.include_router(archive_api.router)
     app.include_router(docs_api.router)
     app.include_router(quotes_api.router)
+    app.include_router(llm_api.router)
     app.include_router(system_api.router)
 
     @app.exception_handler(ApiError)

@@ -5,7 +5,8 @@ from typing import Any
 
 DEFAULTS: dict[str, Any] = {
     "llm.base_url": "https://api.deepseek.com",
-    "llm.default_model": "deepseek-chat",
+    "llm.default_model": "deepseek-flash",
+    "llm.daily_token_cap": 3000000,
     "refresh.intraday_seconds": 30,
     "briefing.time": "08:30",
     "network.akshare_enabled": True,
@@ -69,6 +70,9 @@ def _validate_one(key: str, value: Any) -> None:
         raise SettingsError(key, "接口地址必须以 http:// 或 https:// 开头")
     if key == "llm.default_model" and not value.strip():
         raise SettingsError(key, "模型名称不能为空")
+    if key == "llm.daily_token_cap":
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise SettingsError(key, "每日 token 上限必须为不小于 0 的整数")
 
 
 def preview(conn: sqlite3.Connection, patch: dict) -> dict:

@@ -1,0 +1,169 @@
+"""Budgeted model calls: input-budget guard, result cache, daily cap and usage ledger.
+
+Network calls never run under ``ctx.lock``. The ledger/cache writes happen after the
+call, under the lock, and only if the workspace is still the one captured before it
+(the phase 2 ``guarded_put`` idea): switching workspace mid-call discards the result's
+bookkeeping instead of writing it into the new workspace's database.
+"""
+
+import hashlib
+import json
+import logging
+
+from panel import clock, secrets, settings_store
+from panel.llm import client as llm_client
+from panel.llm.client import ChatResult, LlmError, estimate_messages, estimate_tokens
+
+log = logging.getLogger("panel.llm")
+
+MAX_OUTPUT_TOKENS = 8000
+
+
+def cache_key(model: str, messages: list[dict]) -> str:
+    payload = model + json.dumps(messages, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def usage_totals(conn, prefix: str) -> dict:
+    """Ledger totals for the Beijing-time period starting with ``prefix``.
+
+    ``prefix`` is ``YYYY-MM-DD`` for a day or ``YYYY-MM`` for a month, matching the
+    naive Beijing stamps stored in ``llm_usage.at``.
+    """
+    row = conn.execute(
+        "SELECT COUNT(*),"
+        " COALESCE(SUM(CASE WHEN cached=1 THEN 1 ELSE 0 END), 0),"
+        " COALESCE(SUM(COALESCE(prompt_tokens, 0) + COALESCE(completion_tokens, 0)), 0)"
+        " FROM llm_usage WHERE substr(at, 1, ?) = ?",
+        (len(prefix), prefix),
+    ).fetchone()
+    return {"tokens": row[2], "calls": row[0], "cached_calls": row[1]}
+
+
+def _insert_usage(
+    conn, at: str, scene: str, result: ChatResult, prompt: int, completion: int, estimated: bool
+) -> None:
+    conn.execute(
+        "INSERT INTO llm_usage"
+        " (at, scene, model, prompt_tokens, completion_tokens, estimated, cached)"
+        " VALUES (?, ?, ?, ?, ?, ?, 0)",
+        (at, scene, result.served_model, prompt, completion, 1 if estimated else 0),
+    )
+
+
+def _one_call(
+    settings: dict,
+    api_key: str | None,
+    messages: list[dict],
+    model: str,
+    max_tokens: int,
+    on_delta,
+) -> ChatResult:
+    return llm_client.chat(
+        settings,
+        api_key,
+        messages,
+        model=model,
+        max_tokens=max_tokens,
+        on_delta=on_delta,
+    )
+
+
+def call(
+    ctx,
+    scene: str,
+    messages: list[dict],
+    *,
+    model: str | None = None,
+    max_tokens: int,
+    input_budget: int,
+    use_cache: bool = True,
+    on_delta=None,
+) -> ChatResult:
+    """Return a model answer, enforcing budget, cache and the daily token cap."""
+    with ctx.lock:
+        ctx.ensure_connection()
+        workspace_id = ctx.workspace_id
+        conn = ctx.conn
+        settings = settings_store.get_all(conn)
+        api_key = secrets.get_api_key(workspace_id)
+        effective = model or settings["llm.default_model"]
+        key = cache_key(effective, messages)
+
+        estimated_input = estimate_messages(messages)
+        if estimated_input > input_budget:
+            raise ValueError(
+                f"输入估算 {estimated_input} token 超过场景预算 {input_budget}"
+                "（调用方应先用 guard.select_sources 裁剪资料）"
+            )
+
+        if use_cache:
+            row = conn.execute(
+                "SELECT model, text, prompt_tokens, completion_tokens FROM llm_cache WHERE key=?",
+                (key,),
+            ).fetchone()
+            if row is not None:
+                conn.execute(
+                    "INSERT INTO llm_usage"
+                    " (at, scene, model, prompt_tokens, completion_tokens, estimated, cached)"
+                    " VALUES (?, ?, ?, 0, 0, 0, 1)",
+                    (clock.stamp(), scene, row["model"]),
+                )
+                conn.commit()
+                return ChatResult(
+                    text=row["text"],
+                    model=effective,
+                    served_model=row["model"],
+                    prompt_tokens=row["prompt_tokens"],
+                    completion_tokens=row["completion_tokens"],
+                    truncated=False,
+                )
+
+        cap = int(settings.get("llm.daily_token_cap", 0))
+        if cap > 0:
+            used = usage_totals(conn, clock.today_cn().isoformat())["tokens"]
+            if used >= cap:
+                raise LlmError("quota")
+
+    results: list[ChatResult] = []
+    result = _one_call(settings, api_key, messages, effective, max_tokens, on_delta)
+    results.append(result)
+    if result.truncated and max_tokens < MAX_OUTPUT_TOKENS:
+        retry_limit = min(max_tokens * 2, MAX_OUTPUT_TOKENS)
+        result = _one_call(settings, api_key, messages, effective, retry_limit, on_delta)
+        results.append(result)
+
+    with ctx.lock:
+        if ctx.workspace_id != workspace_id or ctx.conn is None:
+            log.info(
+                "llm usage discarded: workspace changed during call scene=%s model=%s",
+                scene,
+                effective,
+            )
+            return result
+        conn = ctx.conn
+        at = clock.stamp()
+        for item in results:
+            prompt, completion = item.prompt_tokens, item.completion_tokens
+            estimated = prompt is None or completion is None
+            if prompt is None:
+                prompt = estimate_messages(messages)
+            if completion is None:
+                completion = estimate_tokens(item.text)
+            _insert_usage(conn, at, scene, item, prompt, completion, estimated)
+        if use_cache and not result.truncated:
+            conn.execute(
+                "INSERT OR REPLACE INTO llm_cache"
+                " (key, model, text, prompt_tokens, completion_tokens, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    key,
+                    result.served_model,
+                    result.text,
+                    result.prompt_tokens,
+                    result.completion_tokens,
+                    at,
+                ),
+            )
+        conn.commit()
+    return result

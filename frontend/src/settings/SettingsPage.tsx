@@ -6,10 +6,13 @@ import { api, ApiError } from '../api/client'
 type Settings = Record<string, unknown> & { has_api_key?: boolean }
 type SystemInfo = { data_root: string; workspace_dir: string; workspace_id: string }
 type CheckRow = { name: string; ok: boolean; rows: number; error: string | null; elapsed_ms: number }
+type UsageTotals = { tokens: number; calls: number; cached_calls: number }
+type LlmUsage = { today: UsageTotals; month: UsageTotals; cap: number }
 
 const DEFAULTS: Record<string, unknown> = {
   'llm.base_url': 'https://api.deepseek.com',
-  'llm.default_model': 'deepseek-chat',
+  'llm.default_model': 'deepseek-flash',
+  'llm.daily_token_cap': 3000000,
   'refresh.intraday_seconds': 30,
   'briefing.time': '08:30',
   'network.akshare_enabled': true,
@@ -23,7 +26,7 @@ const DEFAULTS: Record<string, unknown> = {
   'startup.minimize_to_tray': true,
 }
 
-const MODEL_OPTIONS = [{ value: 'deepseek-chat' }, { value: 'deepseek-reasoner' }]
+const MODEL_OPTIONS = [{ value: 'deepseek-flash' }]
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : '请求失败'
@@ -53,6 +56,7 @@ export function SettingsPage() {
   const qc = useQueryClient()
   const settings = useQuery({ queryKey: ['settings'], queryFn: () => api<Settings>('/api/settings') })
   const info = useQuery({ queryKey: ['system-info'], queryFn: () => api<SystemInfo>('/api/system/info') })
+  const usage = useQuery({ queryKey: ['llm-usage'], queryFn: () => api<LlmUsage>('/api/llm/usage') })
   const server = settings.data ?? {}
 
   const [edits, setEdits] = useState<Record<string, unknown>>({})
@@ -83,6 +87,7 @@ export function SettingsPage() {
     mutationFn: () => api<Settings>('/api/settings', { method: 'PATCH', body: JSON.stringify(edits) }),
     onSuccess: (data) => {
       qc.setQueryData(['settings'], data)
+      void qc.invalidateQueries({ queryKey: ['llm-usage'] })
       setEdits({})
       setErrors({})
       setGeneralError('')
@@ -156,6 +161,11 @@ export function SettingsPage() {
 
   const llmEnabled = !!(server['network.llm_enabled'] ?? DEFAULTS['network.llm_enabled'])
   const hasKey = !!server.has_api_key
+  const fmt = (v: number | undefined) => (v ?? 0).toLocaleString('zh-CN')
+  const usageCap = (usage.data?.cap ?? Number(get('llm.daily_token_cap'))) || 0
+  const capText = usageCap > 0 ? fmt(usageCap) : '不限'
+  const usageLine = (label: string, totals?: UsageTotals) =>
+    `${label}：${fmt(totals?.tokens)} / ${capText} token（调用 ${fmt(totals?.calls)} 次，缓存命中 ${fmt(totals?.cached_calls)} 次）`
 
   return (
     <div style={{ height: '100%', overflow: 'auto', padding: 16 }}>
@@ -192,6 +202,20 @@ export function SettingsPage() {
             </Form.Item>
             {item('Base URL', 'llm.base_url', <Input aria-label="Base URL" value={get('llm.base_url')} onChange={(e) => set('llm.base_url', e.target.value)} />)}
             {item('默认模型', 'llm.default_model', <AutoComplete aria-label="默认模型" options={MODEL_OPTIONS} value={get('llm.default_model')} onChange={(v) => set('llm.default_model', v)} style={{ width: 260 }} />)}
+            {item(
+              '每日 token 上限',
+              'llm.daily_token_cap',
+              <InputNumber aria-label="每日 token 上限" min={0} step={100000} value={get('llm.daily_token_cap')} onChange={(v) => set('llm.daily_token_cap', v)} style={{ width: 200 }} />,
+              '0 表示不限',
+            )}
+            <Form.Item label="用量">
+              <Space direction="vertical" size={0}>
+                <Typography.Text aria-label="今日用量">{usageLine('今日用量', usage.data?.today)}</Typography.Text>
+                <Typography.Text type="secondary" aria-label="本月用量">
+                  {usageLine('本月用量', usage.data?.month)}
+                </Typography.Text>
+              </Space>
+            </Form.Item>
             <Form.Item label=" " colon={false}>
               <Space>
                 <Button disabled={!llmEnabled || !hasKey} loading={testLlm.isPending} onClick={() => testLlm.mutate()}>

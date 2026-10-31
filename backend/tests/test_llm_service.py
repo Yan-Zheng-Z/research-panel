@@ -201,6 +201,78 @@ def test_daily_cap_validation(ctx):
         assert settings_store.set_many(ctx.conn, {"llm.daily_token_cap": 0})["llm.daily_token_cap"] == 0
 
 
+def test_truncated_retry_failure_records_first_attempt(llm_ctx, monkeypatch):
+    calls = []
+
+    def fake(settings, api_key, messages, **kwargs):
+        calls.append(kwargs["max_tokens"])
+        if len(calls) == 1:
+            return _result("半截", prompt=10, completion=5, truncated=True)
+        raise LlmError("server")
+
+    monkeypatch.setattr(llm_client, "chat", fake)
+    with pytest.raises(LlmError) as e:
+        llm_service.call(
+            llm_ctx, "s", [{"role": "user", "content": "x"}], max_tokens=500, input_budget=1000
+        )
+    assert e.value.kind == "server"
+    assert calls == [500, 1000]
+    rows = _usage_rows(llm_ctx)
+    assert len(rows) == 1
+    assert rows[0]["prompt_tokens"] == 10 and rows[0]["completion_tokens"] == 5
+
+
+def test_truncated_retry_respects_daily_cap(llm_ctx, monkeypatch):
+    calls = []
+
+    def fake(settings, api_key, messages, **kwargs):
+        calls.append(kwargs["max_tokens"])
+        return _result("半截", prompt=10, completion=5, truncated=True)
+
+    monkeypatch.setattr(llm_client, "chat", fake)
+    with llm_ctx.lock:
+        settings_store.set_many(llm_ctx.conn, {"llm.daily_token_cap": 10})
+    out = llm_service.call(
+        llm_ctx, "s", [{"role": "user", "content": "x"}], max_tokens=500, input_budget=1000
+    )
+    assert calls == [500]
+    assert out.truncated is True
+    assert _tokens(llm_ctx) == 15
+
+
+def test_on_delta_only_emits_accepted_attempt_and_is_silent_on_cache_hit(llm_ctx, monkeypatch):
+    calls = []
+
+    def fake(settings, api_key, messages, **kwargs):
+        calls.append(kwargs["max_tokens"])
+        emit = kwargs.get("on_delta")
+        if len(calls) == 1:
+            if emit:
+                emit("半")
+            return _result("半截", truncated=True)
+        for part in ("完", "整"):
+            if emit:
+                emit(part)
+        return _result("完整", truncated=False)
+
+    monkeypatch.setattr(llm_client, "chat", fake)
+    messages = [{"role": "user", "content": "同一段资料"}]
+    deltas: list[str] = []
+    out = llm_service.call(
+        llm_ctx, "s", messages, max_tokens=500, input_budget=1000, on_delta=deltas.append
+    )
+    assert out.text == "完整"
+    assert deltas == ["完", "整"]
+
+    deltas.clear()
+    cached = llm_service.call(
+        llm_ctx, "s", messages, max_tokens=500, input_budget=1000, on_delta=deltas.append
+    )
+    assert cached.text == "完整"
+    assert deltas == []
+    assert len(calls) == 2
+
+
 def test_usage_api(client, cn_clock):
     ctx = client.app.state.ctx
     with ctx.lock:

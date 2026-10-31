@@ -135,10 +135,9 @@ def _parse_non_stream(response: httpx.Response, model: str) -> ChatResult:
     )
 
 
-def _parse_stream(
-    response: httpx.Response, model: str, on_delta: Callable[[str], None]
-) -> ChatResult:
+def _parse_stream(response: httpx.Response, model: str) -> tuple[ChatResult, list[str]]:
     parts: list[str] = []
+    deltas: list[str] = []
     served = model
     prompt: int | None = None
     completion: int | None = None
@@ -159,14 +158,14 @@ def _parse_stream(
                 delta = (choice.get("delta") or {}).get("content")
                 if isinstance(delta, str) and delta:
                     parts.append(delta)
-                    on_delta(delta)
+                    deltas.append(delta)
                 if choice.get("finish_reason"):
                     finish_reason = choice["finish_reason"]
             if isinstance(chunk.get("usage"), dict):
                 prompt, completion = _usage_of(chunk)
     except (ValueError, TypeError):
         raise LlmError("bad_response") from None
-    return ChatResult(
+    result = ChatResult(
         text="".join(parts),
         model=model,
         served_model=served,
@@ -174,6 +173,7 @@ def _parse_stream(
         completion_tokens=completion,
         truncated=finish_reason == "length",
     )
+    return result, deltas
 
 
 def _request_once(
@@ -183,17 +183,17 @@ def _request_once(
     body: dict,
     model: str,
     timeout_s: float,
-    on_delta: Callable[[str], None] | None,
-) -> ChatResult:
-    if on_delta is not None:
+    stream: bool,
+) -> tuple[ChatResult, list[str]]:
+    if stream:
         with client.stream("POST", url, headers=headers, json=body, timeout=timeout_s) as response:
             if response.status_code >= 400:
                 raise _error_for_status(response.status_code)
-            return _parse_stream(response, model, on_delta)
+            return _parse_stream(response, model)
     response = client.post(url, headers=headers, json=body, timeout=timeout_s)
     if response.status_code >= 400:
         raise _error_for_status(response.status_code)
-    return _parse_non_stream(response, model)
+    return _parse_non_stream(response, model), []
 
 
 def chat(
@@ -208,7 +208,14 @@ def chat(
     on_delta: Callable[[str], None] | None = None,
     client: httpx.Client | None = None,
 ) -> ChatResult:
-    """Call the configured model, retrying transient failures at most twice."""
+    """Call the configured model, retrying transient failures at most twice.
+
+    ``on_delta`` is a progress callback, not an incremental source of truth: deltas
+    are buffered for each attempt and replayed only for the response that is finally
+    accepted, so a retried stream never repeats text. Callers must render
+    ``ChatResult.text``; the callback may be skipped entirely (for example on a cache
+    hit in ``panel.llm.service``).
+    """
     if not net.llm_allowed(settings):
         raise LlmError("disabled")
     if not api_key:
@@ -232,7 +239,9 @@ def chat(
     try:
         for attempt in range(MAX_RETRIES + 1):
             try:
-                result = _request_once(http, url, headers, body, effective, timeout_s, on_delta)
+                result, deltas = _request_once(
+                    http, url, headers, body, effective, timeout_s, on_delta is not None
+                )
             except httpx.TimeoutException:
                 error = LlmError("timeout")
             except httpx.HTTPError:
@@ -252,6 +261,9 @@ def chat(
                     result.completion_tokens,
                     result.truncated,
                 )
+                if on_delta is not None:
+                    for delta in deltas:
+                        on_delta(delta)
                 return result
             if error.kind not in RETRYABLE or attempt >= MAX_RETRIES:
                 log.warning(

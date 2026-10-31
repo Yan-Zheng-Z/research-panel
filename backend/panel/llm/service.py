@@ -69,6 +69,43 @@ def _one_call(
     )
 
 
+def _record_attempt(
+    ctx, workspace_id: str, scene: str, messages: list[dict], result: ChatResult
+) -> bool:
+    """Insert the ledger row for one completed HTTP attempt, unless the workspace changed."""
+    with ctx.lock:
+        if ctx.workspace_id != workspace_id or ctx.conn is None:
+            log.info(
+                "llm usage discarded: workspace changed during call scene=%s model=%s",
+                scene,
+                result.served_model,
+            )
+            return False
+        conn = ctx.conn
+        prompt, completion = result.prompt_tokens, result.completion_tokens
+        estimated = prompt is None or completion is None
+        if prompt is None:
+            prompt = estimate_messages(messages)
+        if completion is None:
+            completion = estimate_tokens(result.text)
+        _insert_usage(conn, clock.stamp(), scene, result, prompt, completion, estimated)
+        conn.commit()
+    return True
+
+
+def _cap_reached(ctx, workspace_id: str) -> bool:
+    """Whether the daily cap (or a workspace switch) forbids another attempt."""
+    with ctx.lock:
+        if ctx.workspace_id != workspace_id or ctx.conn is None:
+            return True
+        settings = settings_store.get_all(ctx.conn)
+        cap = int(settings.get("llm.daily_token_cap", 0))
+        if cap <= 0:
+            return False
+        used = usage_totals(ctx.conn, clock.today_cn().isoformat())["tokens"]
+        return used >= cap
+
+
 def call(
     ctx,
     scene: str,
@@ -80,7 +117,12 @@ def call(
     use_cache: bool = True,
     on_delta=None,
 ) -> ChatResult:
-    """Return a model answer, enforcing budget, cache and the daily token cap."""
+    """Return a model answer, enforcing budget, cache and the daily token cap.
+
+    ``on_delta`` is a progress callback: it receives the deltas of the accepted
+    attempt only (after that attempt finished), so a truncation retry never repeats
+    text. A cache hit emits no deltas; callers must always render the returned text.
+    """
     with ctx.lock:
         ctx.ensure_connection()
         workspace_id = ctx.workspace_id
@@ -125,45 +167,48 @@ def call(
             if used >= cap:
                 raise LlmError("quota")
 
-    results: list[ChatResult] = []
-    result = _one_call(settings, api_key, messages, effective, max_tokens, on_delta)
-    results.append(result)
-    if result.truncated and max_tokens < MAX_OUTPUT_TOKENS:
-        retry_limit = min(max_tokens * 2, MAX_OUTPUT_TOKENS)
-        result = _one_call(settings, api_key, messages, effective, retry_limit, on_delta)
-        results.append(result)
+    def attempt(limit: int) -> tuple[ChatResult, list[str]]:
+        deltas: list[str] = []
+        result = _one_call(
+            settings,
+            api_key,
+            messages,
+            effective,
+            limit,
+            deltas.append if on_delta is not None else None,
+        )
+        return result, deltas
 
-    with ctx.lock:
-        if ctx.workspace_id != workspace_id or ctx.conn is None:
-            log.info(
-                "llm usage discarded: workspace changed during call scene=%s model=%s",
-                scene,
-                effective,
-            )
-            return result
-        conn = ctx.conn
-        at = clock.stamp()
-        for item in results:
-            prompt, completion = item.prompt_tokens, item.completion_tokens
-            estimated = prompt is None or completion is None
-            if prompt is None:
-                prompt = estimate_messages(messages)
-            if completion is None:
-                completion = estimate_tokens(item.text)
-            _insert_usage(conn, at, scene, item, prompt, completion, estimated)
-        if use_cache and not result.truncated:
-            conn.execute(
-                "INSERT OR REPLACE INTO llm_cache"
-                " (key, model, text, prompt_tokens, completion_tokens, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    key,
-                    result.served_model,
-                    result.text,
-                    result.prompt_tokens,
-                    result.completion_tokens,
-                    at,
-                ),
-            )
-        conn.commit()
+    recorded = True
+    result, buffered = attempt(max_tokens)
+    recorded = _record_attempt(ctx, workspace_id, scene, messages, result) and recorded
+    if result.truncated and max_tokens < MAX_OUTPUT_TOKENS:
+        if _cap_reached(ctx, workspace_id):
+            log.info("llm retry skipped: daily cap reached scene=%s model=%s", scene, effective)
+        else:
+            retry_limit = min(max_tokens * 2, MAX_OUTPUT_TOKENS)
+            result, buffered = attempt(retry_limit)
+            recorded = _record_attempt(ctx, workspace_id, scene, messages, result) and recorded
+
+    if on_delta is not None:
+        for delta in buffered:
+            on_delta(delta)
+
+    if recorded and use_cache and not result.truncated:
+        with ctx.lock:
+            if ctx.workspace_id == workspace_id and ctx.conn is not None:
+                ctx.conn.execute(
+                    "INSERT OR REPLACE INTO llm_cache"
+                    " (key, model, text, prompt_tokens, completion_tokens, created_at)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        key,
+                        result.served_model,
+                        result.text,
+                        result.prompt_tokens,
+                        result.completion_tokens,
+                        clock.stamp(),
+                    ),
+                )
+                ctx.conn.commit()
     return result

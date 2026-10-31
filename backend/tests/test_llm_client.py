@@ -113,6 +113,42 @@ def test_chat_retries_429_and_5xx_then_succeeds(monkeypatch):
     assert sleeps == [1.0, 2.0]
 
 
+def test_chat_stream_retry_does_not_replay_deltas(monkeypatch):
+    monkeypatch.setattr(llm_client, "_sleep", lambda _s: None)
+    calls = []
+    sse = (
+        'data: {"choices": [{"delta": {"content": "你"}}]}\n\n'
+        'data: {"choices": [{"delta": {"content": "好"}, "finish_reason": "stop"}]}\n\n'
+        "data: [DONE]\n\n"
+    )
+
+    class PartialStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b'data: {"choices": [{"delta": {"content": "\xe5\x8d\x8a"}}]}\n\n'
+            raise httpx.ReadTimeout("mid-stream")
+
+        def close(self):
+            pass
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(200, stream=PartialStream())
+        return httpx.Response(200, content=sse.encode("utf-8"))
+
+    deltas: list[str] = []
+    result = chat(
+        _settings(),
+        "sk-mock",
+        [{"role": "user", "content": "x"}],
+        on_delta=deltas.append,
+        client=_client(handler),
+    )
+    assert len(calls) == 2
+    assert deltas == ["你", "好"]
+    assert result.text == "你好"
+
+
 def test_chat_disabled_and_no_key(monkeypatch):
     def handler(request):  # pragma: no cover - must never be reached
         raise AssertionError("HTTP must not be sent")

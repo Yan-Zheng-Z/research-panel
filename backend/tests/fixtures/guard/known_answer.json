@@ -1,0 +1,377 @@
+[
+  {
+    "text": "营业收入 120000000 元[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "财务数据",
+        "time": "2026-10-30",
+        "text": "营业收入 120000000 元"
+      }
+    ],
+    "expect": [{"raw": "120000000 元", "status": "verified"}]
+  },
+  {
+    "text": "归母净利润 98.76 亿元[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "财务数据",
+        "time": "2026-10-30",
+        "text": "归母净利润 98.67 亿元"
+      }
+    ],
+    "expect": [{"raw": "98.76 亿元", "status": "unverified", "reason": "来源中未找到该数字"}]
+  },
+  {
+    "text": "今日北向资金净流入 52.3 亿元。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "news",
+        "title": "资金流向",
+        "time": "2026-10-30",
+        "text": "北向资金净流入 52.3 亿元"
+      }
+    ],
+    "expect": [{"raw": "52.3 亿元", "status": "unverified", "reason": "无来源编号"}]
+  },
+  {
+    "text": "成交额 1.5 万亿元[7]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "成交额",
+        "time": "2026-10-30",
+        "text": "成交额 1.5 万亿元"
+      }
+    ],
+    "expect": [{"raw": "1.5 万亿元", "status": "unverified", "reason": "来源编号不存在"}]
+  },
+  {
+    "text": "营收 1.2 亿元[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "财务数据",
+        "time": "2026-10-30",
+        "text": "营业收入 120000000"
+      }
+    ],
+    "expect": [{"raw": "1.2 亿元", "status": "verified"}]
+  },
+  {
+    "text": "注册资本 5000 万元[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "公司资料",
+        "time": "2026-10-30",
+        "text": "注册资本 50000000 元"
+      }
+    ],
+    "expect": [{"raw": "5000 万元", "status": "verified"}]
+  },
+  {
+    "text": "毛利率 25%[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "财务数据",
+        "time": "2026-10-30",
+        "text": "毛利率 0.25"
+      }
+    ],
+    "expect": [{"raw": "25%", "status": "verified"}]
+  },
+  {
+    "text": "毛利率为 0.25[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "财务数据",
+        "time": "2026-10-30",
+        "text": "毛利率 25%"
+      }
+    ],
+    "expect": [{"raw": "0.25", "status": "verified"}]
+  },
+  {
+    "text": "涨幅 3.14%[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "行情",
+        "time": "2026-10-30",
+        "text": "涨幅 3.1415%"
+      }
+    ],
+    "expect": [{"raw": "3.14%", "status": "verified"}]
+  },
+  {
+    "text": "美债收益率上行 2.5 个百分点[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "macro",
+        "title": "美债",
+        "time": "2026-10-30",
+        "text": "美债收益率上行 2.5 个百分点"
+      }
+    ],
+    "expect": [{"raw": "2.5 个百分点", "status": "verified"}]
+  },
+  {
+    "text": "收益率上行 20bp[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "macro",
+        "title": "美债",
+        "time": "2026-10-30",
+        "text": "收益率变化 0.2 个百分点"
+      }
+    ],
+    "expect": [{"raw": "20bp", "status": "verified"}]
+  },
+  {
+    "text": "跌幅 -1.86%[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "行情",
+        "time": "2026-10-30",
+        "text": "跌幅 -1.86%"
+      }
+    ],
+    "expect": [{"raw": "-1.86%", "status": "verified"}]
+  },
+  {
+    "text": "公告日期为 2026-10-30[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "notice",
+        "title": "公告",
+        "time": "2026-10-30",
+        "text": "公告日期 2026-10-30"
+      }
+    ],
+    "expect": [{"raw": "2026-10-30", "status": "verified"}]
+  },
+  {
+    "text": "于 10月30日 披露[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "notice",
+        "title": "公告",
+        "time": "2026-10-30",
+        "text": "披露时间 2026-10-30"
+      }
+    ],
+    "expect": [{"raw": "10月30日", "status": "verified"}]
+  },
+  {
+    "text": "数据截至 10/30[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "行情",
+        "time": "2026-10-30",
+        "text": "截止日期 2026/10/30"
+      }
+    ],
+    "expect": [{"raw": "10/30", "status": "verified"}]
+  },
+  {
+    "text": "公告日期 2026-10-31[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "notice",
+        "title": "公告",
+        "time": "2026-10-30",
+        "text": "公告日期 2026-10-30"
+      }
+    ],
+    "expect": [{"raw": "2026-10-31", "status": "unverified", "reason": "来源中未找到该数字"}]
+  },
+  {
+    "text": "1. 茅台收涨 1.29%[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "news",
+        "title": "个股新闻",
+        "time": "2026-10-30",
+        "text": "贵州茅台当日收涨 1.29%"
+      }
+    ],
+    "expect": [{"raw": "1.29%", "status": "verified"}]
+  },
+  {
+    "text": "涨幅 1.29%[2]。",
+    "sources": [
+      {
+        "id": 2,
+        "kind": "market",
+        "title": "行情",
+        "time": "2026-10-30",
+        "text": "涨幅 1.29%"
+      }
+    ],
+    "expect": [{"raw": "1.29%", "status": "verified"}]
+  },
+  {
+    "text": "营收 1.2 亿元[1][2]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "公司资料",
+        "time": "2026-10-30",
+        "text": "员工人数 500 人"
+      },
+      {
+        "id": 2,
+        "kind": "market",
+        "title": "财务数据",
+        "time": "2026-10-30",
+        "text": "营业收入 120000000 元"
+      }
+    ],
+    "expect": [{"raw": "1.2 亿元", "status": "verified"}]
+  },
+  {
+    "text": "分析：毛利率 25%[1] 高于同业。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "财务数据",
+        "time": "2026-10-30",
+        "text": "毛利率 0.25"
+      }
+    ],
+    "expect": [{"raw": "25%", "status": "verified"}]
+  },
+  {
+    "text": "分析：1. 毛利率 25%[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "财务数据",
+        "time": "2026-10-30",
+        "text": "毛利率 0.25"
+      }
+    ],
+    "expect": [{"raw": "25%", "status": "verified"}]
+  },
+  {
+    "text": "成交额 12,345 万元[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "成交额",
+        "time": "2026-10-30",
+        "text": "成交额 123450000 元"
+      }
+    ],
+    "expect": [{"raw": "12,345 万元", "status": "verified"}]
+  },
+  {
+    "text": "总市值 1.5 万亿元[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "公司资料",
+        "time": "2026-10-30",
+        "text": "总市值 1500000000000 元"
+      }
+    ],
+    "expect": [{"raw": "1.5 万亿元", "status": "verified"}]
+  },
+  {
+    "text": "换手率 3.2‰[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "行情",
+        "time": "2026-10-30",
+        "text": "换手率 0.0032"
+      }
+    ],
+    "expect": [{"raw": "3.2‰", "status": "verified"}]
+  },
+  {
+    "text": "市盈率 25 倍[1]，指数 42350 点[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "行情",
+        "time": "2026-10-30",
+        "text": "市盈率 25 倍；指数 42350 点"
+      }
+    ],
+    "expect": [
+      {"raw": "25 倍", "status": "verified"},
+      {"raw": "42350 点", "status": "verified"}
+    ]
+  },
+  {
+    "text": "共有 3 家[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "公司资料",
+        "time": "2026-10-30",
+        "text": "共有 2.9"
+      }
+    ],
+    "expect": [{"raw": "3", "status": "verified"}]
+  },
+  {
+    "text": "营收 4.5 亿元[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "财务数据",
+        "time": "2026-10-30",
+        "text": "营业收入 4.3 亿元"
+      }
+    ],
+    "expect": [{"raw": "4.5 亿元", "status": "unverified", "reason": "来源中未找到该数字"}]
+  },
+  {
+    "text": "道指涨 0.85%[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "隔夜市场",
+        "time": "2026-10-30",
+        "text": "",
+        "fields": {"涨跌幅": "0.85%"}
+      }
+    ],
+    "expect": [{"raw": "0.85%", "status": "verified"}]
+  }
+]

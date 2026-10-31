@@ -1,0 +1,383 @@
+"""Anti-hallucination core: shared prompt, numbered sources, number verification.
+
+Everything in this module is pure logic (no I/O, no database, no network, no clock).
+The briefing generator (Task 4) builds a numbered source table with :func:`format_sources`,
+feeds it to the model together with :data:`SYSTEM_PROMPT`, then runs :func:`verify` over the
+model's text and optionally :func:`strip_unverified`.  The source table itself always keeps
+the full text: :func:`brief_text` only decides what is sent to the model.
+"""
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from panel.llm.client import estimate_tokens
+
+SYSTEM_PROMPT = (
+    "你是证券研究助理。必须遵守：\n"
+    "1. 只能使用【资料】中提供的内容。每个数字、日期、比例和事实性陈述后面都要紧跟来源编号，"
+    "格式为 [n]，n 是资料编号；同一句引用多个来源写成 [1][3]。\n"
+    '2. 资料里没有的信息，明确写"资料中未提及"，不推测，不用你自己的知识补充任何数字。\n'
+    '3. 可以写观点和推理，但要与事实分开，并在句首标注"分析："。分析里出现的数字同样必须带来源编号。\n'
+    "4. 不要编造来源编号；不要引用不存在的编号。"
+)
+
+DELETED_MARK = "〔未核实数字已删除〕"
+
+REASON_NO_CITATION = "无来源编号"
+REASON_MISSING_SOURCE = "来源编号不存在"
+REASON_NOT_FOUND = "来源中未找到该数字"
+
+_BRIEF_KINDS = frozenset({"news", "notice", "announcement", "flash"})
+
+_SCALE = {"万亿": 1e12, "亿": 1e8, "万": 1e4, "千": 1e3}
+_SENTENCE_END = re.compile(r"[。！？；\n]")
+_SPLIT_SENTENCES = re.compile(r"(?<=[。！？；\n])")
+_CITATION = re.compile(r"\[(\d+)\]")
+_CITATION_MASK = re.compile(r"\[\s*\d+(?:\s*[,，]\s*\d+)*\s*\]")
+
+# List / template numbering that is not content: "1." / "1、" / "（1）" at line start,
+# numbering right after "分析：", and "今日要点1：" style template labels.
+_MARKER_PATTERNS = (
+    re.compile(r"(?m)^[ \t]*\d{1,3}[.．](?!\d)"),
+    re.compile(r"(?m)^[ \t]*\d{1,3}、"),
+    re.compile(r"(?m)^[ \t]*[（(]\d{1,3}[）)]"),
+    re.compile(r"分析：\s*\d{1,3}[.．、](?!\d)"),
+    re.compile(r"(?:今日要点|要点)\s*\d{1,3}[：:、.．]"),
+)
+
+_DATE_RE = re.compile(
+    r"(?<!\d)(?P<year>\d{4})(?:[-/年])(?P<month1>\d{1,2})[-/月](?P<day1>\d{1,2})日?"
+    r"|(?<!\d)(?P<month2>\d{1,2})月(?P<day2>\d{1,2})日"
+    r"|(?<!\d)(?P<month3>\d{1,2})/(?P<day3>\d{1,2})(?!\d)"
+)
+
+_NUMBER_RE = re.compile(
+    r"(?<![\d.])"
+    r"(?P<sign>[+\-])?"
+    r"(?P<number>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(?:\s*(?:"
+    r"(?P<scale>万亿|亿|万|千)(?:美元|元)?"
+    r"|(?P<currency>美元|元)"
+    r"|(?P<unit>个百分点|％|%|‰|bp|点|倍|手|股|次|年|月|日)"
+    r"))?",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class Source:
+    id: int
+    kind: str
+    title: str
+    time: str | None
+    text: str
+    url: str | None = None
+    fields: dict | None = None
+    keywords: list[str] = field(default_factory=list)
+
+
+@dataclass
+class NumberCheck:
+    start: int
+    end: int
+    raw: str
+    value: float
+    unit: str
+    cited: list[int]
+    status: Literal["verified", "unverified"]
+    reason: str | None
+
+
+def brief_text(text: str, keywords: list[str], limit: int = 300) -> str:
+    """Rule-based extract of the sentences worth sending to the model.
+
+    Sentences containing a digit or one of ``keywords`` are taken first (original order),
+    then the remaining sentences fill the budget.  Sentences are never rewritten and are
+    joined back verbatim, so every number can still be found in the source.
+    """
+    sentences = [s for s in _SPLIT_SENTENCES.split(text) if s]
+    if not sentences:
+        return ""
+
+    def preferred(sentence: str) -> bool:
+        return any(ch.isdigit() for ch in sentence) or any(
+            keyword and keyword in sentence for keyword in keywords
+        )
+
+    primary = [i for i, sentence in enumerate(sentences) if preferred(sentence)]
+    primary_set = set(primary)
+    ordered = [sentences[i] for i in primary]
+    ordered += [s for i, s in enumerate(sentences) if i not in primary_set]
+
+    out = ""
+    for sentence in ordered:
+        if len(out) + len(sentence) <= limit:
+            out += sentence
+            continue
+        remaining = limit - len(out)
+        if remaining >= 1:
+            out += sentence[: remaining - 1] + "…"
+        return out
+    return out
+
+
+def format_sources(sources: list[Source]) -> str:
+    """Render the numbered source table that every model call receives."""
+    blocks = []
+    for source in sources:
+        header = f"【资料 {source.id}】{source.kind}｜{source.time or ''}｜{source.title}"
+        if source.fields:
+            body = "\n".join(f"{key}: {value}" for key, value in source.fields.items())
+        elif source.kind in _BRIEF_KINDS:
+            body = brief_text(source.text, source.keywords)
+        else:
+            body = source.text
+        blocks.append(f"{header}\n{body}")
+    return "\n\n".join(blocks)
+
+
+def _masked(text: str) -> str:
+    """Blank citation markers and list/template numbering, keeping every offset intact."""
+    chars = list(text)
+    spans = []
+    for pattern in (_CITATION_MASK, *_MARKER_PATTERNS):
+        spans.extend((m.start(), m.end()) for m in pattern.finditer(text))
+    for start, end in spans:
+        for i in range(start, end):
+            chars[i] = " "
+    return "".join(chars)
+
+
+def _date_value(match: re.Match) -> float:
+    if match.group("year") is not None:
+        return float(
+            int(match.group("year")) * 10000
+            + int(match.group("month1")) * 100
+            + int(match.group("day1"))
+        )
+    if match.group("month2") is not None:
+        month, day = match.group("month2"), match.group("day2")
+    else:
+        month, day = match.group("month3"), match.group("day3")
+    return float(int(month) * 100 + int(day))
+
+
+def extract_numbers(text: str) -> list[tuple[int, int, str, float, str]]:
+    """Extract numbers with their immediately following unit, skipping non-content digits.
+
+    Returns ``(start, end, raw, value, unit)`` tuples sorted by position.  ``raw`` includes
+    the unit (``"1.2 亿元"``); ``unit`` is normalized (``"%", "亿", "bp", "date", ""`` …).
+    Dates such as ``2026-10-30`` / ``10月30日`` / ``10/30`` become one item with
+    ``unit="date"``.
+    """
+    masked = _masked(text)
+    items: list[tuple[int, int, str, float, str]] = []
+    date_spans = []
+
+    for match in _DATE_RE.finditer(masked):
+        span = (match.start(), match.end())
+        date_spans.append(span)
+        items.append((span[0], span[1], text[span[0] : span[1]], _date_value(match), "date"))
+
+    for match in _NUMBER_RE.finditer(masked):
+        start, end = match.start(), match.end()
+        if any(start < date_end and end > date_start for date_start, date_end in date_spans):
+            continue
+        value = float(match.group("number").replace(",", ""))
+        if match.group("sign") == "-":
+            value = -value
+        if match.group("scale"):
+            unit = match.group("scale")
+        elif match.group("currency"):
+            unit = match.group("currency")
+        elif match.group("unit"):
+            unit = match.group("unit")
+            unit = "%" if unit == "％" else unit.lower()
+        else:
+            unit = ""
+        items.append((start, end, text[start:end], value, unit))
+
+    items.sort(key=lambda item: item[0])
+    return items
+
+
+def _sentence_spans(text: str) -> list[tuple[int, int]]:
+    spans = []
+    start = 0
+    for match in _SENTENCE_END.finditer(text):
+        spans.append((start, match.end()))
+        start = match.end()
+    spans.append((start, len(text)))
+    return spans
+
+
+def _source_numbers(source: Source) -> list[tuple[int, int, str, float, str]]:
+    text = source.text
+    if source.fields:
+        table = "\n".join(f"{key}: {value}" for key, value in source.fields.items())
+        text = f"{text}\n{table}" if text else table
+    return extract_numbers(text)
+
+
+def _normalized(value: float, unit: str) -> tuple[float, str]:
+    if unit == "%":
+        return value / 100.0, "percent"
+    if unit == "‰":
+        return value / 1000.0, "percent"
+    if unit == "个百分点":
+        return value, "pp"
+    if unit == "bp":
+        return value * 0.01, "pp"
+    if unit in _SCALE:
+        return value * _SCALE[unit], "numeric"
+    return value, "numeric"
+
+
+def _tolerance(raw: str, value: float, unit: str) -> float:
+    """Half a unit of the displayed precision, expressed in the normalized magnitude."""
+    match = re.match(r"[+\-]?(?P<number>\d[\d,]*(?:\.\d+)?)", raw)
+    number = match.group("number").replace(",", "") if match else "0"
+    decimals = len(number.split(".")[1]) if "." in number else 0
+    base = 0.5 * 10**-decimals
+    if unit in _SCALE:
+        base *= _SCALE[unit]
+    elif unit == "%":
+        base /= 100
+    elif unit == "‰":
+        base /= 1000
+    elif unit == "bp":
+        base *= 0.01
+    return max(base, abs(_normalized(value, unit)[0]) * 1e-9)
+
+
+def _matches(
+    raw: str,
+    value: float,
+    unit: str,
+    candidate: tuple[int, int, str, float, str],
+) -> bool:
+    _, _, _, candidate_value, candidate_unit = candidate
+    if unit == "date" or candidate_unit == "date":
+        if unit != "date" or candidate_unit != "date":
+            return False
+        if value >= 1e7 and candidate_value >= 1e7:
+            return int(value) == int(candidate_value)
+        return int(value) % 10000 == int(candidate_value) % 10000
+
+    normalized, family = _normalized(value, unit)
+    candidate_normalized, candidate_family = _normalized(candidate_value, candidate_unit)
+    compatible = family == candidate_family or {family, candidate_family} == {
+        "percent",
+        "numeric",
+    }
+    if not compatible:
+        return False
+    return abs(normalized - candidate_normalized) <= _tolerance(raw, value, unit)
+
+
+def verify(text: str, sources: list[Source]) -> list[NumberCheck]:
+    """Check every extracted number against the sources its sentence cites."""
+    by_id = {source.id: source for source in sources}
+    numbers_by_source = {source.id: _source_numbers(source) for source in sources}
+    spans = _sentence_spans(text)
+    checks = []
+
+    for start, end, raw, value, unit in extract_numbers(text):
+        sentence_start, sentence_end = 0, len(text)
+        for span_start, span_end in spans:
+            if span_start <= start < span_end:
+                sentence_start, sentence_end = span_start, span_end
+                break
+
+        after, before = [], []
+        for match in _CITATION.finditer(text, sentence_start, sentence_end):
+            source_id = int(match.group(1))
+            if match.start() >= end:
+                after.append(source_id)
+            elif match.end() <= start:
+                before.append(source_id)
+        cited = list(dict.fromkeys(after or before))
+
+        if not cited:
+            checks.append(
+                NumberCheck(start, end, raw, value, unit, [], "unverified", REASON_NO_CITATION)
+            )
+            continue
+        if any(source_id not in by_id for source_id in cited):
+            checks.append(
+                NumberCheck(
+                    start, end, raw, value, unit, cited, "unverified", REASON_MISSING_SOURCE
+                )
+            )
+            continue
+
+        found = any(
+            _matches(raw, value, unit, candidate)
+            for source_id in cited
+            for candidate in numbers_by_source[source_id]
+        )
+        if found:
+            checks.append(NumberCheck(start, end, raw, value, unit, cited, "verified", None))
+        else:
+            checks.append(
+                NumberCheck(
+                    start, end, raw, value, unit, cited, "unverified", REASON_NOT_FOUND
+                )
+            )
+    return checks
+
+
+def summary(checks: list[NumberCheck]) -> dict:
+    verified = sum(1 for check in checks if check.status == "verified")
+    return {"total": len(checks), "verified": verified, "unverified": len(checks) - verified}
+
+
+def strip_unverified(text: str, checks: list[NumberCheck]) -> str:
+    """Replace every unverified number (unit included) with the deletion marker."""
+    out = text
+    for check in sorted(
+        (c for c in checks if c.status == "unverified"), key=lambda c: c.start, reverse=True
+    ):
+        out = out[: check.start] + DELETED_MARK + out[check.end :]
+    return out
+
+
+def parse_json(text: str) -> Any:
+    """Return the first JSON object/array in ``text`` (tolerates fences and prose)."""
+    stripped = text.strip()
+    try:
+        return json.loads(stripped)
+    except ValueError:
+        pass
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(stripped):
+        if char in "{[":
+            try:
+                value, _ = decoder.raw_decode(stripped, index)
+                return value
+            except ValueError:
+                continue
+    raise ValueError("大模型返回内容中没有可解析的 JSON")
+
+
+def select_sources(
+    sources: list[Source],
+    budget_tokens: int,
+    priority: Callable[[Source], tuple],
+) -> tuple[list[Source], int]:
+    """Greedily keep sources by ascending priority until the rendered table would overflow.
+
+    Stops at the first source that would exceed ``budget_tokens``; every remaining source
+    counts as omitted.  Kept sources keep their original ids (global numbering).
+    """
+    ordered = sorted(sources, key=priority)
+    selected: list[Source] = []
+    for index, source in enumerate(ordered):
+        candidate = selected + [source]
+        if estimate_tokens(format_sources(candidate)) > budget_tokens:
+            return selected, len(ordered) - index
+        selected = candidate
+    return selected, 0

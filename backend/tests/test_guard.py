@@ -1,0 +1,139 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from panel.ai import guard
+from panel.llm.client import estimate_tokens
+
+FIXTURE = Path(__file__).parent / "fixtures" / "guard" / "known_answer.json"
+
+
+def _sources(items: list[dict]) -> list[guard.Source]:
+    return [guard.Source(**item) for item in items]
+
+
+def test_verify_known_answer_set():
+    cases = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    assert len(cases) >= 20
+    for case in cases:
+        checks = guard.verify(case["text"], _sources(case["sources"]))
+        got = []
+        for check in checks:
+            item = {"raw": check.raw, "status": check.status}
+            if check.reason is not None:
+                item["reason"] = check.reason
+            got.append(item)
+        assert got == case["expect"], case["text"]
+
+
+def test_extract_ignores_citation_and_list_markers():
+    assert [n[2] for n in guard.extract_numbers("1. 茅台收涨 1.29%[2]")] == ["1.29%"]
+
+
+def test_unit_conversion_yi_to_yuan():
+    sources = [
+        guard.Source(
+            id=1,
+            kind="market",
+            title="财务数据",
+            time="2026-10-30",
+            text="营业收入 120000000",
+        )
+    ]
+    checks = guard.verify("营收 1.2 亿元[1]", sources)
+    assert len(checks) == 1
+    assert checks[0].raw == "1.2 亿元"
+    assert checks[0].unit == "亿"
+    assert checks[0].status == "verified"
+    assert checks[0].reason is None
+
+
+def test_strip_unverified_replaces_only_bad_numbers():
+    sources = [
+        guard.Source(
+            id=1,
+            kind="market",
+            title="财务数据",
+            time="2026-10-30",
+            text="营业收入 120000000",
+        )
+    ]
+    text = "营收 1.2 亿元[1]，利润 3.4 亿元[1]。"
+    checks = guard.verify(text, sources)
+    assert [c.status for c in checks] == ["verified", "unverified"]
+    assert guard.strip_unverified(text, checks) == (
+        "营收 1.2 亿元[1]，利润 〔未核实数字已删除〕[1]。"
+    )
+
+
+def test_parse_json_tolerates_code_fence_and_prose():
+    fenced = '以下是结果：\n```json\n{"a": 1, "b": [2, 3]}\n```\n请查收。'
+    assert guard.parse_json(fenced) == {"a": 1, "b": [2, 3]}
+    assert guard.parse_json("结果：[1, 2, 3] 完毕") == [1, 2, 3]
+    with pytest.raises(ValueError):
+        guard.parse_json("这里没有任何 JSON。")
+
+
+def test_system_prompt_contains_rules():
+    prompt = guard.SYSTEM_PROMPT
+    assert "[n]" in prompt
+    assert "[1][3]" in prompt
+    assert "资料中未提及" in prompt
+    assert "分析：" in prompt
+    assert "不要编造来源编号" in prompt
+
+
+def test_select_sources_respects_budget_and_priority():
+    a = guard.Source(id=3, kind="news", title="A", time="2026-10-30", text="甲" * 40)
+    b = guard.Source(id=1, kind="news", title="B", time="2026-10-30", text="乙" * 40)
+    c = guard.Source(id=2, kind="news", title="C", time="2026-10-30", text="丙" * 40)
+    priority = {3: 1, 1: 2, 2: 3}
+    budget = estimate_tokens(guard.format_sources([a, b]))
+    assert estimate_tokens(guard.format_sources([a, b, c])) > budget
+
+    selected, omitted = guard.select_sources(
+        [a, b, c], budget, lambda s: (priority[s.id],)
+    )
+    assert [s.id for s in selected] == [3, 1]
+    assert omitted == 1
+
+
+def test_format_sources_briefs_long_news():
+    news = guard.Source(
+        id=1,
+        kind="news",
+        title="长新闻",
+        time="2026-10-30",
+        text="第一句包含 1.2%。" + "无关内容。" * 100,
+        keywords=["茅台"],
+    )
+    data = guard.Source(
+        id=2,
+        kind="market",
+        title="收盘",
+        time="2026-10-30",
+        text="道指 42350 点",
+        fields={"道指": "42350 点", "涨跌幅": "0.85%", "说明": "数" * 200},
+    )
+    out = guard.format_sources([news, data])
+    assert "【资料 1】news｜2026-10-30｜长新闻" in out
+    news_block = out.split("【资料 2】")[0]
+    news_body = news_block.split("\n", 1)[1].strip()
+    assert len(news_body) <= 300
+    assert "道指: 42350 点" in out
+    assert "说明: " + "数" * 200 in out
+
+
+def test_brief_text_prefers_sentences_with_numbers_and_keywords():
+    text = "开头无关。中间有 3 个。结尾无关。"
+    primary = "中间有 3 个。"
+    limit = len(primary) + len("开头无关。")
+    out = guard.brief_text(text, [], limit=limit)
+    assert out == primary + "开头无关。"
+    assert len(out) <= limit
+
+    news = "今天天气很好。茅台收涨 1.29%。行业整体走弱。"
+    preferred = "茅台收涨 1.29%。"
+    out = guard.brief_text(news, ["茅台"], limit=len(preferred))
+    assert out == preferred

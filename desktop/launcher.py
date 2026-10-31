@@ -131,7 +131,7 @@ def _message_box(text: str) -> None:
 
 
 def smoke() -> int:
-    """Start only the backend on a throw-away data root and probe /api/health."""
+    """Start only the backend on a throw-away data root and probe the main APIs."""
     import os
     import tempfile
 
@@ -175,6 +175,22 @@ def smoke() -> int:
                 )
                 if r.status_code != 200:
                     print(f"SMOKE FAIL: /api/market/status returned {r.status_code}")
+                    return 1
+                r = httpx.get(
+                    f"http://127.0.0.1:{backend.port}/api/briefings",
+                    headers={"X-Panel-Token": token},
+                    timeout=10,
+                )
+                if r.status_code != 200:
+                    print(f"SMOKE FAIL: /api/briefings returned {r.status_code}")
+                    return 1
+                r = httpx.get(
+                    f"http://127.0.0.1:{backend.port}/api/templates/briefing",
+                    headers={"X-Panel-Token": token},
+                    timeout=10,
+                )
+                if r.status_code != 200:
+                    print(f"SMOKE FAIL: /api/templates/briefing returned {r.status_code}")
                     return 1
                 print("SMOKE OK")
                 return 0

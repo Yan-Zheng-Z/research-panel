@@ -1,4 +1,5 @@
 import httpx
+import pytest
 
 from desktop import launcher
 from panel.context import AppContext
@@ -90,6 +91,63 @@ def test_backend_start_failure_shows_message_and_releases_guard(tmp_path, monkey
     assert len(boxes) == 1 and "投研面板启动失败：OSError" in boxes[0]
     assert r"%LOCALAPPDATA%\ResearchPanel\logs\app.log" in boxes[0]
     assert any(r.exc_info for r in caplog.records if r.name == "panel.launcher")
+
+
+class _FakeBackend:
+    port = 4321
+
+    def __init__(self):
+        self.stopped = False
+
+    def stop(self):
+        self.stopped = True
+
+
+def _patch_smoke_deps(monkeypatch, fake_get):
+    handle = _FakeBackend()
+
+    class _Workspace:
+        id = "personal"
+
+    monkeypatch.setattr(launcher, "start_backend", lambda *a, **k: handle)
+    monkeypatch.setattr(launcher.workspaces, "get_current", lambda root: _Workspace())
+    monkeypatch.setattr(launcher.net, "ensure_ascii_ca_bundle", lambda: "ca.pem")
+    monkeypatch.setattr(httpx, "get", fake_get)
+    return handle
+
+
+def test_smoke_probes_phase3_endpoints(monkeypatch, capsys):
+    seen = []
+
+    def fake_get(url, headers=None, timeout=None):
+        seen.append((url, headers, timeout))
+        return httpx.Response(200, request=httpx.Request("GET", url))
+
+    handle = _patch_smoke_deps(monkeypatch, fake_get)
+    assert launcher.smoke() == 0
+    assert [url.rsplit(":4321", 1)[1] for url, _, _ in seen] == [
+        "/api/health",
+        "/api/market/status",
+        "/api/briefings",
+        "/api/templates/briefing",
+    ]
+    tokens = {headers.get("X-Panel-Token") for _, headers, _ in seen}
+    assert len(tokens) == 1 and next(iter(tokens))
+    assert all(timeout == 10 for _, _, timeout in seen)
+    assert handle.stopped
+    assert "SMOKE OK" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("path", ["/api/briefings", "/api/templates/briefing"])
+def test_smoke_fails_when_phase3_probe_fails(monkeypatch, capsys, path):
+    def fake_get(url, headers=None, timeout=None):
+        status = 500 if url.endswith(path) else 200
+        return httpx.Response(status, request=httpx.Request("GET", url))
+
+    handle = _patch_smoke_deps(monkeypatch, fake_get)
+    assert launcher.smoke() == 1
+    assert f"SMOKE FAIL: {path} returned 500" in capsys.readouterr().out
+    assert handle.stopped
 
 
 def test_smoke_fails_when_akshare_cannot_import(monkeypatch, capsys):

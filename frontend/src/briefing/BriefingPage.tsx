@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { BriefingDay, BriefingRecord, MarketStatus, WorkspaceList } from '../api/types'
 import { BriefingView } from './BriefingView'
+import { TemplateDrawer } from './TemplateDrawer'
 
 type BriefingList = { days: BriefingDay[] }
 type GenerateStatus = { state: 'idle' | 'running' | 'done' | 'error'; message: string | null }
@@ -35,6 +36,7 @@ function BriefingBody({ workspace, pollIntervalMs, onOpenTemplate }: BodyProps) 
   // 一次生成尝试只属于“某天 + 某个工作空间”；切换后不再沿用
   const [attempt, setAttempt] = useState<Attempt | null>(null)
   const [staleMessage, setStaleMessage] = useState<string | null>(null)
+  const [templateOpen, setTemplateOpen] = useState(false)
 
   const market = useQuery({
     queryKey: ['market-status'],
@@ -117,6 +119,13 @@ function BriefingBody({ workspace, pollIntervalMs, onOpenTemplate }: BodyProps) 
   const recordError =
     recordQuery.error && statusOf(recordQuery.error) !== 404 ? errorMessage(recordQuery.error) : null
 
+  // 外部传入的 onOpenTemplate（测试/上级页面）优先；否则在页面内打开模板抽屉
+  const openTemplate = onOpenTemplate ?? (() => setTemplateOpen(true))
+  const templateSaved = () => {
+    void qc.invalidateQueries({ queryKey: ['briefing-template'] })
+    void qc.invalidateQueries({ queryKey: ['briefing', day] })
+  }
+
   const emptyText = generating
     ? '正在生成…'
     : staleMessage
@@ -190,7 +199,7 @@ function BriefingBody({ workspace, pollIntervalMs, onOpenTemplate }: BodyProps) 
             onRegenerate={() => generate.mutate(day)}
             onStrip={() => mutateRecord.mutate({ action: 'strip-unverified', target: day })}
             onRestore={() => mutateRecord.mutate({ action: 'restore', target: day })}
-            onOpenTemplate={onOpenTemplate}
+            onOpenTemplate={openTemplate}
           />
         ) : recordError ? (
           <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}>
@@ -215,6 +224,11 @@ function BriefingBody({ workspace, pollIntervalMs, onOpenTemplate }: BodyProps) 
           </div>
         )}
       </div>
+      <TemplateDrawer
+        open={templateOpen}
+        onClose={() => setTemplateOpen(false)}
+        onSaved={templateSaved}
+      />
     </div>
   )
 }

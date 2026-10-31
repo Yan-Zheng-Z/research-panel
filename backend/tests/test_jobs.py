@@ -4,6 +4,7 @@ import pytest
 
 from panel import settings_store
 from panel.archive import service as archive_service
+from panel.briefing import repo as briefing_repo
 from panel.data import source
 from panel.instruments import repo as irepo
 from panel.jobs import runner as runner_mod
@@ -45,8 +46,14 @@ def calls(monkeypatch):
 
 
 @pytest.fixture
-def runner_at(ctx, calls):
+def runner_at(ctx, calls, monkeypatch):
     ctx.ensure_connection()
+    # Existing job tests use clock times after 08:30; never start a real generation.
+    monkeypatch.setattr(
+        runner_mod.briefing_service,
+        "generate_in_background",
+        lambda ctx, day, reason: False,
+    )
 
     def make(s, last_post=None):
         if last_post:
@@ -215,6 +222,67 @@ def test_late_post_close_success_does_not_suppress_next_day(ctx, runner_at, call
     assert "post_close" not in r.tick()  # before 15:30: target is 11-02, done
     r.now.t = at("2026-11-03T15:31:00")
     assert "post_close" in r.tick()
+
+
+def _briefing_record() -> dict:
+    return {
+        "status": "done",
+        "created_at": "2026-10-30T08:30:00",
+        "window_start": "2026-10-29T15:00:00",
+        "window_end": "2026-10-30T08:30:00",
+        "model": "deepseek-flash",
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "template": {"id": "briefing", "params": {"highlight_count": 4}},
+        "sources": [],
+        "content": {},
+        "error": None,
+    }
+
+
+def _patch_briefing(monkeypatch, calls):
+    """Synchronous fake that records the trigger and writes a done placeholder."""
+
+    def fake(ctx, day, reason):
+        calls.append((day, reason))
+        with ctx.lock:
+            briefing_repo.save(ctx.conn, day, _briefing_record())
+        return True
+
+    monkeypatch.setattr(runner_mod.briefing_service, "generate_in_background", fake)
+
+
+def test_no_briefing_on_non_trading_day(runner_at, monkeypatch):
+    calls = []
+    _patch_briefing(monkeypatch, calls)
+    r = runner_at("2026-10-31T10:00:00")  # Saturday
+    assert "briefing" not in r.tick()
+    assert calls == []
+
+
+def test_briefing_job_runs_after_configured_time(ctx, runner_at, monkeypatch):
+    calls = []
+    _patch_briefing(monkeypatch, calls)
+    r = runner_at("2026-10-30T08:29:00")
+    assert "briefing" not in r.tick()
+    assert calls == []
+    r.now.t = at("2026-10-30T08:31:00")
+    assert "briefing" in r.tick()
+    assert calls == [("2026-10-30", "auto")]
+    r.now.t = at("2026-10-30T08:32:00")
+    assert "briefing" not in r.tick()
+    assert calls == [("2026-10-30", "auto")]
+
+
+def test_catch_up_once_per_day(ctx, runner_at, monkeypatch):
+    calls = []
+    _patch_briefing(monkeypatch, calls)
+    r = runner_at("2026-10-30T10:00:00")  # app opened after the 08:30 slot
+    assert "briefing" in r.tick()
+    assert calls == [("2026-10-30", "auto")]
+    r.now.t = at("2026-10-30T10:00:31")
+    assert "briefing" not in r.tick()
+    assert calls == [("2026-10-30", "auto")]
 
 
 def test_default_runner_clock_is_beijing(cn_clock):

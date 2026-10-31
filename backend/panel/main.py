@@ -10,6 +10,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from panel import logsafe, net, settings_store, workspaces
 from panel.api import archive as archive_api
+from panel.api import briefing as briefing_api
 from panel.api import docs as docs_api
 from panel.api import instruments as instruments_api
 from panel.api import ledger as ledger_api
@@ -37,6 +38,7 @@ def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
     app.include_router(ledger_api.router)
     app.include_router(market_api.router)
     app.include_router(archive_api.router)
+    app.include_router(briefing_api.router)
     app.include_router(docs_api.router)
     app.include_router(quotes_api.router)
     app.include_router(llm_api.router)

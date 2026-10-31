@@ -1,0 +1,218 @@
+"""Briefing API tests: history, manual trigger, strip/restore and template."""
+
+from datetime import date
+
+from panel import clock
+from panel.ai import guard
+from panel.api import briefing as briefing_api
+from panel.briefing import repo, service
+from panel.market.calendar import Calendar
+
+TODAY = date(2026, 10, 30)
+DAY = TODAY.isoformat()
+
+HL_TEXT = "营收 100 亿元，来源 [1]。"
+IMPACT = "毛利 20 亿元，来源 [2]。"
+
+
+def _check(text: str, raw: str, status: str = "unverified") -> dict:
+    start = text.index(raw)
+    return {
+        "start": start,
+        "end": start + len(raw),
+        "raw": raw,
+        "value": 0.0,
+        "unit": "",
+        "cited": [1],
+        "status": status,
+        "reason": None if status == "verified" else guard.REASON_NOT_FOUND,
+    }
+
+
+def _content() -> dict:
+    return {
+        "highlights": {
+            "items": [
+                {"text": HL_TEXT, "checks": [_check(HL_TEXT, "100 亿元")], "sources": [1]}
+            ],
+            "error": None,
+            "consistency_done": True,
+        },
+        "holdings": [
+            {
+                "instrument": {"kind": "stock", "code": "600519", "name": "贵州茅台"},
+                "group": "stock",
+                "error": None,
+                "news": [
+                    {
+                        "source": 2,
+                        "title": "公司公告",
+                        "time": "2026-10-29T18:00:00",
+                        "url": "https://example.test/2",
+                        "importance": "high",
+                        "impact": IMPACT,
+                        "checks": [_check(IMPACT, "20 亿元")],
+                    }
+                ],
+            }
+        ],
+        "macro": {"items": [], "error": None},
+        "overnight": {"items": [], "error": None},
+        "market_news": {"items": [], "error": None},
+        "verification": {"total": 2, "verified": 0, "unverified": 2},
+        "omitted": {"classify": 0, "highlights": 0, "review": 0},
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "calls": 1, "cached_calls": 0},
+    }
+
+
+def _record(day: str, *, status: str = "done", content: dict | None = None) -> dict:
+    return {
+        "status": status,
+        "created_at": f"{day}T08:30:00",
+        "window_start": f"{day}T00:00:00",
+        "window_end": f"{day}T08:30:00",
+        "model": "deepseek-flash",
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "template": {"id": "briefing", "params": {"highlight_count": 4}},
+        "sources": [{"id": 1, "kind": "news", "title": "t"}],
+        "content": content or _content(),
+        "error": None,
+    }
+
+
+def _seed(ctx, day: str, **kwargs) -> None:
+    with ctx.lock:
+        repo.save(ctx.conn, day, _record(day, **kwargs))
+
+
+def test_list_and_get_briefing(ctx, client):
+    _seed(ctx, "2026-10-29")
+    content = _content()
+    content["verification"] = {"total": 5, "verified": 4, "unverified": 1}
+    _seed(ctx, "2026-10-30", content=content)
+
+    listed = client.get("/api/briefings")
+    assert listed.status_code == 200
+    days = listed.json()["days"]
+    assert [d["day"] for d in days] == ["2026-10-30", "2026-10-29"]
+    assert set(days[0]) == {"day", "status", "created_at", "verification"}
+    assert days[0]["status"] == "done"
+    assert days[0]["verification"] == {"total": 5, "verified": 4, "unverified": 1}
+    assert days[1]["verification"] == {"total": 2, "verified": 0, "unverified": 2}
+
+    got = client.get("/api/briefings/2026-10-30")
+    assert got.status_code == 200
+    record = got.json()
+    assert record["day"] == "2026-10-30"
+    assert record["content"]["verification"]["unverified"] == 1
+    assert record["sources"] == [{"id": 1, "kind": "news", "title": "t"}]
+    assert record["model"] == "deepseek-flash"
+
+    missing = client.get("/api/briefings/2026-10-28")
+    assert missing.status_code == 404
+    assert missing.json()["message"] == "当天没有晨报"
+
+
+def test_generate_only_today_and_trading_day(client, monkeypatch):
+    monkeypatch.setattr(clock, "today_cn", lambda: TODAY)
+    started = []
+    monkeypatch.setattr(
+        service,
+        "generate_in_background",
+        lambda ctx, day, reason: started.append((day, reason)) or True,
+    )
+
+    other = client.post("/api/briefings/2026-10-29/generate")
+    assert other.status_code == 422
+    assert "只能生成今天的晨报" in other.json()["message"]
+    assert started == []
+
+    monkeypatch.setattr(
+        briefing_api, "load_calendar", lambda conn, lock=None: Calendar(set())
+    )
+    holiday = client.post(f"/api/briefings/{DAY}/generate")
+    assert holiday.status_code == 422
+    assert holiday.json()["message"] == "今天不是交易日"
+    assert started == []
+
+    monkeypatch.setattr(
+        briefing_api,
+        "load_calendar",
+        lambda conn, lock=None: Calendar({TODAY}),
+    )
+    ok = client.post(f"/api/briefings/{DAY}/generate")
+    assert ok.status_code == 202
+    assert ok.json() == {"started": True}
+    assert started == [(DAY, "manual")]
+
+
+def test_strip_and_restore(ctx, client):
+    _seed(ctx, DAY)
+
+    stripped = client.post(f"/api/briefings/{DAY}/strip-unverified")
+    assert stripped.status_code == 200
+    record = stripped.json()
+    item = record["content"]["highlights"]["items"][0]
+    news = record["content"]["holdings"][0]["news"][0]
+    assert item["text"] == HL_TEXT  # original is never overwritten
+    assert item["stripped_text"] == "营收 " + guard.DELETED_MARK + "，来源 [1]。"
+    assert news["impact"] == IMPACT
+    assert news["stripped_text"] == "毛利 " + guard.DELETED_MARK + "，来源 [2]。"
+    assert record["content"]["stripped"] is True
+    assert record["status"] == "done"
+    assert record["created_at"] == f"{DAY}T08:30:00"
+    assert record["prompt_tokens"] == 10 and record["completion_tokens"] == 5
+
+    fetched = client.get(f"/api/briefings/{DAY}").json()
+    assert fetched["content"]["stripped"] is True
+    assert fetched["content"]["highlights"]["items"][0]["stripped_text"]
+
+    restored = client.post(f"/api/briefings/{DAY}/restore")
+    assert restored.status_code == 200
+    record = restored.json()
+    item = record["content"]["highlights"]["items"][0]
+    news = record["content"]["holdings"][0]["news"][0]
+    assert item["text"] == HL_TEXT
+    assert "stripped_text" not in item
+    assert news["impact"] == IMPACT
+    assert "stripped_text" not in news
+    assert "stripped" not in record["content"]
+
+
+def test_template_get_put_reset(client):
+    got = client.get("/api/templates/briefing")
+    assert got.status_code == 200
+    template = got.json()
+    assert template["id"] == "briefing"
+    assert template["builtin"] == 1
+    assert template["params"]["highlight_count"] == 4
+
+    put = client.put(
+        "/api/templates/briefing",
+        json={
+            "highlight_count": 5,
+            "tone": "严谨",
+            "focus": "行业景气",
+            "extra": "少用形容词",
+            "model": "deepseek-flash",
+        },
+    )
+    assert put.status_code == 200
+    params = put.json()["params"]
+    assert params["highlight_count"] == 5
+    assert params["tone"] == "严谨"
+    assert params["focus"] == "行业景气"
+    assert params["extra"] == "少用形容词"
+
+    bad = client.put("/api/templates/briefing", json={"highlight_count": 9})
+    assert bad.status_code == 422
+    assert bad.json()["field"] == "highlight_count"
+    assert bad.json()["message"] == "要点条数只能是 3 到 5"
+
+    reset = client.post("/api/templates/briefing/reset")
+    assert reset.status_code == 200
+    template = reset.json()
+    assert template["builtin"] == 1
+    assert template["params"]["highlight_count"] == 4
+    assert client.get("/api/templates/briefing").json()["params"] == template["params"]

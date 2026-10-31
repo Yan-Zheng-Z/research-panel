@@ -13,6 +13,8 @@ from datetime import date, datetime, time, timedelta
 from panel import net, settings_store
 from panel.archive import datasets
 from panel.archive import service as archive_service
+from panel.briefing import repo as briefing_repo
+from panel.briefing import service as briefing_service
 from panel.data import source as data_source
 from panel.market import calendar as cal
 from panel.clock import now_cn_aware, to_cn
@@ -25,6 +27,8 @@ ESTIMATE_SECONDS = 300
 POST_CLOSE_AT = time(15, 30)
 POST_CLOSE_RETRY = timedelta(minutes=10)
 POST_CLOSE_KEY = "job:post_close"
+BRIEFING_AT = time(8, 30)
+BRIEFING_RETRY = timedelta(minutes=10)
 
 
 def beijing_now() -> datetime:
@@ -38,6 +42,7 @@ class JobRunner:
         self._last_quotes: datetime | None = None
         self._last_estimates: datetime | None = None
         self._last_post_close_try: tuple[str, datetime] | None = None  # (workspace, when)
+        self._last_briefing_try: tuple[str, date, datetime] | None = None
         self._calendar_day: date | None = None
         self._post_close_done: tuple[str, date] | None = None  # (workspace, target) finished
         self._stop = threading.Event()
@@ -127,7 +132,43 @@ class JobRunner:
         ):
             self._last_post_close_try = (ws, now)
             run("post_close", lambda: self._post_close(today, target))
+
+        if (
+            net.llm_allowed(settings)
+            and calendar.is_trading_day(today)
+            and local.time() >= self._briefing_at(settings)
+            and self._briefing_due(ws, today, now)
+        ):
+            self._last_briefing_try = (ws, today, now)
+            run(
+                "briefing",
+                lambda: briefing_service.generate_in_background(
+                    ctx, today.isoformat(), "auto"
+                ),
+            )
         return ran
+
+    @staticmethod
+    def _briefing_at(settings: dict) -> time:
+        try:
+            hour, minute = str(settings.get("briefing.time", "08:30")).split(":")
+            return time(int(hour), int(minute))
+        except (TypeError, ValueError):
+            return BRIEFING_AT
+
+    def _briefing_due(self, ws: str, today: date, now: datetime) -> bool:
+        """Whether to start today's briefing now, honouring the Q11 retry cooldown."""
+        attempt = self._last_briefing_try
+        if attempt is not None and (attempt[0] != ws or attempt[1] != today):
+            # A new workspace or day starts with a clean retry budget.
+            self._last_briefing_try = attempt = None
+        if attempt is not None and now - attempt[2] < BRIEFING_RETRY:
+            return False
+        with self.ctx.lock:
+            if self.ctx.workspace_id != ws or self.ctx.conn is None:
+                return False
+            row = briefing_repo.get(self.ctx.conn, today.isoformat())
+        return row is None or row["status"] not in ("running", "done")
 
     @staticmethod
     def _post_close_target(calendar, local: datetime) -> date:

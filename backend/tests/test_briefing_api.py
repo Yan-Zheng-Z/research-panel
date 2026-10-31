@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from panel import clock
+from panel import clock, workspaces
 from panel.ai import guard
 from panel.api import briefing as briefing_api
 from panel.briefing import repo, service
@@ -33,7 +33,11 @@ def _content() -> dict:
     return {
         "highlights": {
             "items": [
-                {"text": HL_TEXT, "checks": [_check(HL_TEXT, "100 亿元")], "sources": [1]}
+                {
+                    "text": HL_TEXT,
+                    "checks": [_check(HL_TEXT, "100 亿元"), {"status": "unverified"}],
+                    "sources": [1],
+                }
             ],
             "error": None,
             "consistency_done": True,
@@ -178,6 +182,35 @@ def test_strip_and_restore(ctx, client):
     assert news["impact"] == IMPACT
     assert "stripped_text" not in news
     assert "stripped" not in record["content"]
+
+
+def test_strip_skips_write_after_workspace_switch(ctx, client, monkeypatch):
+    _seed(ctx, DAY)
+    other = workspaces.create_workspace(ctx.data_root, "B")
+    ctx.switch_workspace(other.id)
+    other_content = _content()
+    other_content["verification"] = {"total": 99, "verified": 99, "unverified": 0}
+    _seed(ctx, DAY, content=other_content)
+    ctx.switch_workspace("personal")
+
+    real_get = repo.get
+
+    def get_then_switch(conn, day):
+        record = real_get(conn, day)
+        ctx.switch_workspace(other.id)  # the user switches while the request is busy
+        return record
+
+    monkeypatch.setattr(briefing_api.repo, "get", get_then_switch)
+    switched = client.post(f"/api/briefings/{DAY}/strip-unverified")
+    assert switched.status_code == 409
+    assert switched.json()["message"] == "工作空间已切换，晨报未保存"
+
+    monkeypatch.setattr(briefing_api.repo, "get", real_get)
+    with ctx.lock:
+        saved = repo.get(ctx.conn, DAY)  # ctx is workspace B now
+    assert saved["content"]["verification"]["total"] == 99
+    assert "stripped" not in saved["content"]
+    assert "stripped_text" not in saved["content"]["highlights"]["items"][0]
 
 
 def test_template_get_put_reset(client):

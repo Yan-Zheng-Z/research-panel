@@ -1,6 +1,5 @@
 """Briefing API: history, manual trigger/status, strip/restore and the template."""
 
-import logging
 from datetime import date
 
 from fastapi import APIRouter, Request
@@ -10,8 +9,6 @@ from panel.ai import guard
 from panel.briefing import repo, service
 from panel.errors import ApiError
 from panel.market.calendar import load_calendar
-
-log = logging.getLogger("panel.briefing")
 
 router = APIRouter()
 
@@ -24,12 +21,21 @@ def _record(ctx, day: str) -> dict:
     return record
 
 
-def _save(ctx, day: str, record: dict) -> dict:
+def _mutate(ctx, day: str, change) -> dict:
+    """Load, edit and save one record under a single lock with a workspace guard."""
+    ctx.ensure_connection()
     with ctx.lock:
-        if ctx.conn is None:
+        workspace_id = ctx.workspace_id
+        record = repo.get(ctx.conn, day)
+        if record is None:
             raise ApiError(404, "当天没有晨报")
+        change(record["content"])
+        if ctx.workspace_id != workspace_id or ctx.conn is None:
+            # The workspace switched while we were editing: never write ws-A data
+            # into ws-B.
+            raise ApiError(409, "工作空间已切换，晨报未保存")
         repo.save(ctx.conn, day, record, archive=False)
-    return record
+        return record
 
 
 def _checks(raw) -> list[guard.NumberCheck]:
@@ -38,19 +44,25 @@ def _checks(raw) -> list[guard.NumberCheck]:
     for check in raw or []:
         if isinstance(check, guard.NumberCheck):
             out.append(check)
-        elif isinstance(check, dict):
+            continue
+        if not isinstance(check, dict):
+            continue
+        try:
             out.append(
                 guard.NumberCheck(
-                    start=check["start"],
-                    end=check["end"],
-                    raw=check["raw"],
-                    value=check["value"],
-                    unit=check["unit"],
+                    start=int(check["start"]),
+                    end=int(check["end"]),
+                    raw=str(check["raw"]),
+                    value=float(check["value"]),
+                    unit=str(check["unit"]),
                     cited=list(check.get("cited") or []),
                     status=check["status"],
                     reason=check.get("reason"),
                 )
             )
+        except (KeyError, TypeError, ValueError):
+            # A malformed stored check should simply not be stripped, not fail the API.
+            continue
     return out
 
 
@@ -124,18 +136,12 @@ def generate_status(day: str, request: Request):
 
 @router.post("/api/briefings/{day}/strip-unverified")
 def strip_unverified(day: str, request: Request):
-    ctx = request.app.state.ctx
-    record = _record(ctx, day)
-    _apply_strip(record["content"])
-    return _save(ctx, day, record)
+    return _mutate(request.app.state.ctx, day, _apply_strip)
 
 
 @router.post("/api/briefings/{day}/restore")
 def restore(day: str, request: Request):
-    ctx = request.app.state.ctx
-    record = _record(ctx, day)
-    _apply_restore(record["content"])
-    return _save(ctx, day, record)
+    return _mutate(request.app.state.ctx, day, _apply_restore)
 
 
 @router.get("/api/templates/briefing")

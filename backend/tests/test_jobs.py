@@ -274,6 +274,18 @@ def test_briefing_job_runs_after_configured_time(ctx, runner_at, monkeypatch):
     assert calls == [("2026-10-30", "auto")]
 
 
+def test_briefing_job_runs_with_llm_disabled(ctx, runner_at, monkeypatch):
+    # Only "联网取数" may block the automatic run; with the LLM off the briefing
+    # still generates its data sections and records the AI reason.
+    with ctx.lock:
+        settings_store.set_many(ctx.conn, {"network.llm_enabled": False})
+    calls = []
+    _patch_briefing(monkeypatch, calls)
+    r = runner_at("2026-10-30T08:31:00")
+    assert "briefing" in r.tick()
+    assert calls == [("2026-10-30", "auto")]
+
+
 def test_catch_up_once_per_day(ctx, runner_at, monkeypatch):
     calls = []
     _patch_briefing(monkeypatch, calls)
@@ -281,6 +293,10 @@ def test_catch_up_once_per_day(ctx, runner_at, monkeypatch):
     assert "briefing" in r.tick()
     assert calls == [("2026-10-30", "auto")]
     r.now.t = at("2026-10-30T10:00:31")
+    assert "briefing" not in r.tick()
+    assert calls == [("2026-10-30", "auto")]
+    # A done row suppresses the job even after the 10-minute retry cooldown.
+    r.now.t = at("2026-10-30T10:11:00")
     assert "briefing" not in r.tick()
     assert calls == [("2026-10-30", "auto")]
 

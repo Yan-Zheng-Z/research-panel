@@ -134,8 +134,7 @@ class JobRunner:
             run("post_close", lambda: self._post_close(today, target))
 
         if (
-            net.llm_allowed(settings)
-            and calendar.is_trading_day(today)
+            calendar.is_trading_day(today)
             and local.time() >= self._briefing_at(settings)
             and self._briefing_due(ws, today, now)
         ):

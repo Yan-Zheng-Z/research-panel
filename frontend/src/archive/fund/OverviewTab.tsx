@@ -4,6 +4,7 @@ import type { EChartsOption } from 'echarts'
 import { Chart } from '../../charts/Chart'
 import { DataBlock } from '../DataBlock'
 import { IntradayPanel } from '../IntradayPanel'
+import { KlineChart } from '../KlineChart'
 import { Stat } from '../Stat'
 import { useBlock } from '../useBlock'
 import { pnlColor } from '../../format'
@@ -150,6 +151,8 @@ export function OverviewTab({ instrument }: { instrument: Instrument }) {
           )
         }
       </DataBlock>
+
+      {isEtf && <KlineChart instrumentId={id} />}
 
       <DataBlock title="收益" block={metrics.block} onRetry={() => void metrics.refresh()}>
         {(m) => (

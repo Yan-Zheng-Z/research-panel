@@ -22,8 +22,8 @@ vi.mock('../../api/client', () => {
       if (path.startsWith('/api/quotes')) return ok({ rows: [], trade_date: null, bids: [], asks: [] })
       if (path.includes('/blocks/kline'))
         return ok([
-          { date: '2026-10-28', open: 10, high: 11, low: 9, close: 10.5, volume: 100, amount: 1e8, turnover: 0.0121 },
-          { date: '2026-10-29', open: 10.5, high: 12, low: 10, close: 11, volume: 120, amount: 2e8, turnover: 0.015 },
+          { date: '2026-10-28', open: 10, high: 11, low: 9, close: 10.5, volume: 100, amount: 1e8, turnover: 0.0121, dif: 0.12, dea: 0.1, macd: 0.04 },
+          { date: '2026-10-29', open: 10.5, high: 12, low: 10, close: 11, volume: 120, amount: 2e8, turnover: 0.015, dif: 0.2, dea: 0.25, macd: -0.1 },
         ])
       if (path.includes('/blocks/index') && state.indexError)
         return { ...loading, status: 'error', error: '指数源超时' }
@@ -62,15 +62,85 @@ beforeEach(() => {
   state.files = []
   state.downloadError = null
   state.indexError = false
+  localStorage.clear()
   vi.mocked(api).mockClear()
   vi.mocked(echarts.init).mockClear()
 })
 
-it('K 线可以切换周期并请求对应 period', async () => {
+const macdOption = () => setOptions().find((o) => o.series?.some((s: any) => s.name === 'MACD(12,26,9)'))
+
+it('周期按钮包含 5/15/30/60 分与日周月，点击请求对应 period', async () => {
   renderIt(<OverviewTab instrument={stock} />)
   await waitFor(() => expect(calls().some((p) => p.includes('/blocks/kline?period=day'))).toBe(true))
+  for (const label of ['5 分', '15 分', '30 分', '60 分', '日', '周', '月']) {
+    expect(screen.getByText(label)).toBeInTheDocument()
+  }
+  fireEvent.click(screen.getByText('5 分'))
+  await waitFor(() => expect(calls().some((p) => p.includes('/blocks/kline?period=5m'))).toBe(true))
+  fireEvent.click(screen.getByText('60 分'))
+  await waitFor(() => expect(calls().some((p) => p.includes('/blocks/kline?period=60m'))).toBe(true))
   fireEvent.click(screen.getByText('周'))
   await waitFor(() => expect(calls().some((p) => p.includes('/blocks/kline?period=week'))).toBe(true))
+})
+
+it('MACD 副图使用 dif/dea/macd，柱子红涨绿跌', async () => {
+  renderIt(<OverviewTab instrument={stock} />)
+  await waitFor(() => expect(macdOption()).toBeTruthy())
+  const opt = macdOption()!
+  const bar = opt.series.find((s: any) => s.name === 'MACD(12,26,9)')
+  expect(bar.data.map((d: any) => d.value)).toEqual([0.04, -0.1])
+  expect(bar.data[0].itemStyle.color).toBe('#cf1322')
+  expect(bar.data[1].itemStyle.color).toBe('#389e0d')
+  const dif = opt.series.find((s: any) => s.name === 'DIF')
+  const dea = opt.series.find((s: any) => s.name === 'DEA')
+  expect(dif.data).toEqual([0.12, 0.2])
+  expect(dea.data).toEqual([0.1, 0.25])
+  expect(opt.legend.data).toContain('MACD(12,26,9)')
+})
+
+it('MACD 副图与 K 线共用横轴并联动缩放', async () => {
+  renderIt(<OverviewTab instrument={stock} />)
+  await waitFor(() => expect(macdOption()).toBeTruthy())
+  const opt = macdOption()!
+  expect(opt.xAxis).toHaveLength(3)
+  for (const axis of opt.xAxis) expect(axis.data).toEqual(['2026-10-28', '2026-10-29'])
+  expect(opt.grid).toHaveLength(3)
+  const zooms = opt.dataZoom
+  expect(zooms.some((z: any) => z.type === 'inside')).toBe(true)
+  expect(zooms.some((z: any) => z.type === 'slider')).toBe(true)
+  for (const z of zooms) expect(z.xAxisIndex).toEqual(expect.arrayContaining([0, 1, 2]))
+})
+
+it('分钟周期禁用沪深 300 叠加并提示', async () => {
+  renderIt(<OverviewTab instrument={stock} />)
+  await waitFor(() => expect(calls().some((p) => p.includes('/blocks/kline?period=day'))).toBe(true))
+  // 先打开叠加，确认切到分钟再切回时状态还在
+  fireEvent.click(screen.getByRole('switch', { name: /叠加沪深 300/ }))
+  await waitFor(() => expect(calls().some((p) => p.includes('/blocks/index'))).toBe(true))
+  fireEvent.click(screen.getByText('5 分'))
+  const sw = screen.getByRole('switch', { name: /叠加沪深 300/ })
+  expect(sw).toBeDisabled()
+  expect(sw).toHaveAttribute('aria-checked', 'true')
+  expect(await screen.findByText('仅日 / 周 / 月可叠加')).toBeInTheDocument()
+  fireEvent.click(screen.getByText('日'))
+  await waitFor(() => {
+    const back = screen.getByRole('switch', { name: /叠加沪深 300/ })
+    expect(back).toBeEnabled()
+    expect(back).toHaveAttribute('aria-checked', 'true')
+  })
+})
+
+it('记住上次选择的周期', async () => {
+  localStorage.setItem('rp.klinePeriod', 'week')
+  renderIt(<OverviewTab instrument={stock} />)
+  await waitFor(() => expect(calls().some((p) => p.includes('/blocks/kline?period=week'))).toBe(true))
+  expect(screen.getByRole('radio', { name: '周' })).toBeChecked()
+})
+
+it('本地记住的周期无效时回退到日', async () => {
+  localStorage.setItem('rp.klinePeriod', '1m')
+  renderIt(<OverviewTab instrument={stock} />)
+  await waitFor(() => expect(calls().some((p) => p.includes('/blocks/kline?period=day'))).toBe(true))
 })
 
 it('叠加沪深 300 时请求 index 块', async () => {

@@ -35,7 +35,11 @@ vi.mock('../../api/client', () => {
           { date: '2026-10-30', unit: 1.6, acc: 2.5, daily_pct: -0.3 },
         ])
       if (path.includes('/blocks/index')) return ok([{ date: '2025-10-30', close: 4000 }, { date: '2026-10-30', close: 4400 }])
-      if (path.includes('/blocks/kline')) return ok([])
+      if (path.includes('/blocks/kline'))
+        return ok([
+          { date: '2026-10-28', open: 1.2, high: 1.25, low: 1.18, close: 1.24, volume: 100, amount: 1e7, turnover: null, dif: 0.012, dea: 0.01, macd: 0.004 },
+          { date: '2026-10-29', open: 1.24, high: 1.28, low: 1.22, close: 1.26, volume: 120, amount: 2e7, turnover: null, dif: 0.02, dea: 0.025, macd: -0.01 },
+        ])
       if (path.includes('/blocks/metrics'))
         return ok({ returns: { '1m': 0.0123, '3m': -0.0456, '1y': 0.2, '3y': null, since_inception: 1.5 }, max_drawdown: -0.25, volatility: 0.18, sharpe: 0.87, based_on: 'acc' })
       if (path.includes('/blocks/ranking')) return ok([{ kind: '同类', period: '近1年', return_pct: 12.3, max_drawdown_pct: 8.1, rank: '123/4567' }])
@@ -69,6 +73,7 @@ beforeEach(() => {
   state.asOf = beijingToday + ' 10:30:00'
   state.searchItems = []
   state.manyHoldings = false
+  localStorage.clear()
   vi.mocked(api).mockClear()
   vi.mocked(echarts.init).mockClear()
 })
@@ -111,6 +116,24 @@ it('ETF 显示折溢价，场外基金不显示', async () => {
   await screen.findByText('+1.23%')
   expect(screen.queryByText(/折溢价/)).toBeNull()
   expect(calls().some((p) => p.includes('/blocks/premium'))).toBe(false)
+})
+
+it('ETF 概览页保留净值图并新增可切周期的 MACD K 线', async () => {
+  renderIt(<OverviewTab instrument={etf} />)
+  expect(await screen.findByText(/净值走势/)).toBeInTheDocument()
+  await waitFor(() => expect(calls().some((p) => p.includes('/blocks/kline?period=day'))).toBe(true))
+  for (const label of ['5 分', '15 分', '30 分', '60 分', '日', '周', '月']) {
+    expect(screen.getByText(label)).toBeInTheDocument()
+  }
+  await waitFor(() => expect(setOptions().some((o) => o.series?.some((s: any) => s.name === 'MACD(12,26,9)'))).toBe(true))
+  const opt = setOptions().find((o) => o.series?.some((s: any) => s.name === 'MACD(12,26,9)'))!
+  const bar = opt.series.find((s: any) => s.name === 'MACD(12,26,9)')
+  expect(bar.data.map((d: any) => d.value)).toEqual([0.004, -0.01])
+  expect(bar.data[0].itemStyle.color).toBe('#cf1322')
+  expect(bar.data[1].itemStyle.color).toBe('#389e0d')
+  fireEvent.click(screen.getByText('5 分'))
+  await waitFor(() => expect(calls().some((p) => p.includes('/blocks/kline?period=5m'))).toBe(true))
+  expect(screen.getByRole('switch', { name: 'K 线叠加沪深 300' })).toBeDisabled()
 })
 
 it('概览显示费率与基金公司，原样展示', async () => {

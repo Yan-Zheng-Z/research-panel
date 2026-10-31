@@ -7,7 +7,13 @@ import pandas as pd
 
 from panel import net, settings_store
 from panel.clock import today_cn
-from panel.data import akshare_fund, akshare_stock, akshare_universe, http_quotes
+from panel.data import (
+    akshare_fund,
+    akshare_stock,
+    akshare_universe,
+    briefing_sources,
+    http_quotes,
+)
 from panel.data.source import DataUnavailable, call_source
 from panel.market.calendar import fetch_trade_calendar
 
@@ -23,6 +29,15 @@ def _tencent_quote() -> pd.DataFrame:
 def _tencent_minute() -> pd.DataFrame:
     with net.httpx_client(dict(settings_store.DEFAULTS)) as c:
         return http_quotes.fetch_minutes("sh600519", c)
+
+
+def _usdcny() -> pd.DataFrame:
+    with net.httpx_client(dict(settings_store.DEFAULTS)) as c:
+        return briefing_sources.fetch_usdcny(c)
+
+
+def _macro_calendar() -> pd.DataFrame:
+    return briefing_sources.fetch_macro_calendar(today_cn())
 
 
 # name -> zero-arg adapter returning a DataFrame; later phases register more here.
@@ -54,6 +69,13 @@ REGISTRY: dict[str, Callable[[], pd.DataFrame]] = {
     "fund_estimates": akshare_fund.fetch_estimates,
     "tencent_quote": _tencent_quote,
     "tencent_minute": _tencent_minute,
+    "us_indices": briefing_sources.fetch_us_indices,
+    "a50": briefing_sources.fetch_a50,
+    "commodities": briefing_sources.fetch_commodities,
+    "us10y": briefing_sources.fetch_us10y,
+    "usdcny": _usdcny,
+    "macro_calendar": _macro_calendar,
+    "flash_news": briefing_sources.fetch_flash_news,
 }
 
 

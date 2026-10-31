@@ -231,7 +231,7 @@ def fetch_macro_calendar(day: date) -> pd.DataFrame:
     for _, r in df.iterrows():
         rows.append(
             {
-                "time": _clean(r["时间"]) or "",
+                "time": _calendar_time(r["日期"], r["时间"]),
                 "region": _clean(r["地区"]) or "",
                 "event": _clean(r["事件"]) or "",
                 "actual": _clean(r["公布"]),
@@ -254,6 +254,18 @@ def _flash_time(day, clock) -> str:
     if len(text) >= 8:
         return _minutes(f"{parsed_day.strftime('%Y-%m-%d')} {text}")
     return parsed_day.strftime("%Y-%m-%d %H:%M")
+
+
+def _calendar_time(day, clock) -> str:
+    """Full Beijing timestamp for a macro row; a blank clock stays blank (text column)."""
+    text = _clean(clock) or ""
+    if not text:
+        return ""
+    parsed_day = pd.to_datetime(day, errors="coerce")
+    if pd.isna(parsed_day):
+        return text
+    combined = pd.to_datetime(f"{parsed_day.strftime('%Y-%m-%d')} {text}", errors="coerce")
+    return "" if pd.isna(combined) else combined.strftime("%Y-%m-%d %H:%M")
 
 
 def fetch_flash_news() -> pd.DataFrame:

@@ -144,7 +144,8 @@ def test_macro_calendar_columns_and_values(patch_ak):
     ]
     assert len(df) == 156
     first = df.iloc[0]
-    assert first["time"] == "01:00" and first["region"] == "美国"
+    assert first["time"] == "2026-10-30 01:00" and first["region"] == "美国"
+    assert all(t.startswith("2026-10-30 ") and len(t) == 16 for t in df["time"])
     assert first["event"] == "美国10月29日7年期国债竞拍-投标倍数(倍)"
     assert first["actual"] == "2.46"
     assert first["forecast"] is None and first["previous"] == "2.42"
@@ -165,7 +166,7 @@ def test_macro_calendar_importance_mapping(patch_ak, monkeypatch):
     raw = pd.DataFrame(
         {
             "日期": ["2026-10-30"] * 4,
-            "时间": ["09:00"] * 4,
+            "时间": ["09:00", "09:00", "", "10:30"],
             "地区": ["中国"] * 4,
             "事件": ["a", "b", "c", "d"],
             "公布": ["1", "", None, "4"],
@@ -177,6 +178,10 @@ def test_macro_calendar_importance_mapping(patch_ak, monkeypatch):
     monkeypatch.setattr(akshare, "news_economic_baidu", lambda **kw: raw)
     df = briefing_sources.fetch_macro_calendar(date(2026, 10, 30))
     assert list(df["importance"]) == [3, 2, 1, None]
+    assert list(df["time"]) == [
+        "2026-10-30 09:00", "2026-10-30 09:00", "", "2026-10-30 10:30",
+    ]
+    assert list(df["actual"]) == ["1", None, None, "4"]
 
 
 def test_flash_news_columns_and_sources(patch_ak):

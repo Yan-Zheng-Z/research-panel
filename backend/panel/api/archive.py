@@ -1,12 +1,13 @@
 """Archive API: cached dataset blocks plus derived blocks computed from them."""
 
+import json
 import logging
 from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 
-from panel.archive import datasets, metrics, service
+from panel.archive import datasets, metrics, service, snapshots
 from panel.archive.datasets import Instrument, market_instrument
 from panel.errors import ApiError
 from panel.instruments import repo
@@ -210,6 +211,28 @@ def refresh_one(instrument_id: int, name: str, request: Request, period: Period 
     inst = _instrument(ctx, instrument_id)
     _check_name(inst, name)
     return _block(ctx, inst, name, period, refresh=True)
+
+
+@router.get("/api/archive/{instrument_id}/snapshots/{dataset}")
+def snapshots_for(
+    instrument_id: int, dataset: str, request: Request, limit: int = 250
+):
+    """Append-only daily snapshots of a current-value dataset, newest day first."""
+    ctx = request.app.state.ctx
+    inst = _instrument(ctx, instrument_id)
+    if dataset not in snapshots.SNAPSHOT_DATASETS.get(inst["kind"], ()):
+        raise ApiError(404, "该标的没有此数据")
+    n = max(1, min(250, limit))
+    with ctx.lock:
+        rows = ctx.conn.execute(
+            "SELECT day, payload_json, source FROM snapshots"
+            " WHERE kind=? AND code=? AND dataset=? ORDER BY day DESC LIMIT ?",
+            (inst["kind"], inst["code"], dataset, n),
+        ).fetchall()
+    return [
+        {"day": r["day"], "data": json.loads(r["payload_json"]), "source": r["source"]}
+        for r in rows
+    ]
 
 
 @router.post("/api/archive/{instrument_id}/refresh")

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 
 from panel import net, settings_store
-from panel.archive import datasets
+from panel.archive import datasets, snapshots
 from panel.archive import service as archive_service
 from panel.briefing import repo as briefing_repo
 from panel.briefing import service as briefing_service
@@ -219,10 +219,19 @@ class JobRunner:
         if attempted and failed == attempted:
             log.warning("post-close: every dataset failed, will retry")
             return
+        marked = False
         with ctx.lock:
             if ctx.workspace_id == ws and ctx.conn is not None:
                 data_source.mark_success(ctx.conn, POST_CLOSE_KEY)
                 self._post_close_done = (ws, target)
+                marked = True
+        if not marked:
+            return
+        # Snapshotting is best effort: its failure must not undo the success mark.
+        try:
+            snapshots.record_daily(ctx, target)
+        except Exception:  # noqa: BLE001
+            log.exception("post-close snapshots failed")
 
 
 def _date_of(ts: str | None) -> date | None:

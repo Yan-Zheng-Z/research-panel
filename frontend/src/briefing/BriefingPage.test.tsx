@@ -1,0 +1,407 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { BriefingPage } from './BriefingPage'
+import type { BriefingRecord, NumberCheck } from '../api/types'
+
+const DAY = '2026-10-30'
+
+const state = vi.hoisted(() => ({
+  record: null as BriefingRecord | null,
+  generated: true,
+  statusCalls: 0,
+}))
+
+vi.mock('../api/client', () => ({
+  ApiError: class extends Error {
+    status: number
+    constructor(status: number, message: string) {
+      super(message)
+      this.status = status
+    }
+  },
+  api: vi.fn(async (path: string, init?: { method?: string }) => {
+    if (path === '/api/market/status') {
+      return {
+        trading_day: true,
+        session: 'closed',
+        now: '2026-10-30T09:00:00+08:00',
+        next_open: null,
+        calendar: 'cn',
+      }
+    }
+    if (path === '/api/briefings') {
+      return {
+        days: state.generated
+          ? [
+              {
+                day: DAY,
+                status: 'done',
+                created_at: '2026-10-30 08:35:00',
+                verification: { total: 3, verified: 2, unverified: 1 },
+              },
+            ]
+          : [],
+      }
+    }
+    if (path.endsWith('/generate') && init?.method === 'POST') {
+      state.generated = true
+      return { started: true }
+    }
+    if (path.endsWith('/status')) {
+      state.statusCalls += 1
+      if (state.statusCalls === 1) {
+        return { state: 'running', started_at: '2026-10-30 08:35:00', message: null }
+      }
+      state.generated = true
+      return { state: 'done', started_at: '2026-10-30 08:35:00', message: null }
+    }
+    if (path.endsWith('/strip-unverified')) {
+      state.record = stripRecord(state.record!)
+      return state.record
+    }
+    if (path.endsWith('/restore')) {
+      state.record = restoreRecord(state.record!)
+      return state.record
+    }
+    if (path === `/api/briefings/${DAY}`) {
+      if (!state.generated || state.record === null) {
+        throw Object.assign(new Error('当天没有晨报'), { status: 404 })
+      }
+      return state.record
+    }
+    throw new Error(`unexpected api path: ${path}`)
+  }),
+}))
+
+function check(text: string, raw: string, status: 'verified' | 'unverified', reason: string | null): NumberCheck {
+  const start = text.indexOf(raw)
+  return {
+    start,
+    end: start + raw.length,
+    raw,
+    value: Number.parseFloat(raw),
+    unit: '%',
+    cited: [1],
+    status,
+    reason,
+  }
+}
+
+function makeRecord(): BriefingRecord {
+  const highlight1 = '美联储维持利率不变，纳指上涨 1.2% [1]，失业率 3.5%。'
+  const highlight2 = '分析：科技股估值偏高，需要关注回调风险 [1]。'
+  return {
+    day: DAY,
+    status: 'done',
+    created_at: '2026-10-30 08:35:00',
+    window_start: '2026-10-29T15:00:00',
+    window_end: '2026-10-30T08:30:00',
+    model: 'deepseek-flash',
+    prompt_tokens: 1000,
+    completion_tokens: 500,
+    template: {
+      id: 'briefing',
+      kind: 'briefing',
+      name: '晨报',
+      params: { highlight_count: 4, tone: '', focus: '', extra: '', model: null },
+      builtin: 1,
+      updated_at: '2026-10-01 00:00:00',
+    },
+    sources: [
+      {
+        id: 1,
+        kind: 'news',
+        title: '美联储维持利率不变（来源）',
+        time: '2026-10-30 07:10:00',
+        text: '美联储维持利率不变，纳指上涨 1.2%。',
+        url: 'https://example.com/news/1',
+        fields: null,
+        keywords: [],
+      },
+      {
+        id: 2,
+        kind: 'macro',
+        title: '美国 10 月 CPI',
+        time: '2026-10-30 20:30:00',
+        text: '地区: 美国\n事件: 美国 10 月 CPI',
+        url: null,
+        fields: {
+          时间: '2026-10-30 20:30:00',
+          地区: '美国',
+          事件: '美国 10 月 CPI',
+          公布: null,
+          预期: '3.2%',
+          前值: '3.1%',
+          重要性: 3,
+        },
+        keywords: [],
+      },
+      {
+        id: 3,
+        kind: 'market',
+        title: '纳斯达克综合指数',
+        time: '2026-10-30',
+        text: '',
+        url: null,
+        fields: { 日期: '2026-10-30', 收盘: '21000.00', 涨跌: '150.00', 涨跌幅: '0.72%' },
+        keywords: [],
+      },
+      {
+        id: 4,
+        kind: 'market',
+        title: '10年期美债收益率',
+        time: '2026-10-30',
+        text: '',
+        url: null,
+        fields: { 日期: '2026-10-30', 收益率: '4.25%', 变化: '5bp' },
+        keywords: [],
+      },
+      {
+        id: 5,
+        kind: 'flash',
+        title: '央行开展逆回购',
+        time: '2026-10-30 08:00:00',
+        text: '央行开展 5000 亿元逆回购操作。',
+        url: 'https://example.com/flash/5',
+        fields: null,
+        keywords: [],
+      },
+    ],
+    content: {
+      highlights: {
+        items: [
+          {
+            text: highlight1,
+            checks: [
+              check(highlight1, '1.2%', 'verified', null),
+              check(highlight1, '3.5%', 'unverified', '来源中未找到该数字'),
+            ],
+            consistent: true,
+            consistency_reason: null,
+          },
+          {
+            text: highlight2,
+            checks: [],
+            consistent: false,
+            consistency_reason: '资料未提及估值水平',
+          },
+        ],
+        error: null,
+        consistency_done: true,
+      },
+      holdings: [
+        {
+          instrument: { id: 1, kind: 'stock', code: '600519', name: '贵州茅台', exchange: 'SH' },
+          group: '持仓',
+          news: [
+            {
+              source: 1,
+              title: '美联储维持利率不变',
+              time: '2026-10-30 07:10:00',
+              url: 'https://example.com/news/1',
+              importance: '重要',
+              impact: '利好成长股 [1]',
+              checks: [],
+            },
+          ],
+          error: null,
+        },
+        {
+          instrument: { id: 2, kind: 'stock', code: '300750', name: '宁德时代', exchange: 'SZ' },
+          group: '关注',
+          news: [],
+          error: null,
+        },
+      ],
+      macro: {
+        items: [
+          {
+            source: 2,
+            title: '美国 10 月 CPI',
+            time: '2026-10-30 20:30:00',
+            url: null,
+            fields: {
+              时间: '2026-10-30 20:30:00',
+              地区: '美国',
+              事件: '美国 10 月 CPI',
+              公布: null,
+              预期: '3.2%',
+              前值: '3.1%',
+              重要性: 3,
+            },
+          },
+        ],
+        error: null,
+      },
+      overnight: {
+        items: [
+          {
+            source: 3,
+            title: '纳斯达克综合指数',
+            time: '2026-10-30',
+            url: null,
+            fields: { 日期: '2026-10-30', 收盘: '21000.00', 涨跌: '150.00', 涨跌幅: '0.72%' },
+          },
+          {
+            source: 4,
+            title: '10年期美债收益率',
+            time: '2026-10-30',
+            url: null,
+            fields: { 日期: '2026-10-30', 收益率: '4.25%', 变化: '5bp' },
+          },
+        ],
+        error: null,
+      },
+      market_news: {
+        items: [
+          {
+            source: 5,
+            title: '央行开展逆回购',
+            time: '2026-10-30 08:00:00',
+            url: 'https://example.com/flash/5',
+            fields: null,
+          },
+        ],
+        error: null,
+      },
+      verification: { total: 3, verified: 2, unverified: 1 },
+      omitted: { classify: 1, highlights: 2, review: 0 },
+      usage: { prompt_tokens: 1000, completion_tokens: 500, calls: 2, cached_calls: 1 },
+    },
+    error: null,
+  }
+}
+
+function stripRecord(record: BriefingRecord): BriefingRecord {
+  const content = record.content
+  return {
+    ...record,
+    content: {
+      ...content,
+      stripped: true,
+      highlights: {
+        ...content.highlights,
+        items: content.highlights.items.map((item) => ({
+          ...item,
+          stripped_text: item.text.replace('3.5%', '〔未核实数字已删除〕'),
+        })),
+      },
+    },
+  }
+}
+
+function restoreRecord(record: BriefingRecord): BriefingRecord {
+  const content = record.content
+  return {
+    ...record,
+    content: {
+      ...content,
+      stripped: false,
+      highlights: {
+        ...content.highlights,
+        items: content.highlights.items.map(({ stripped_text: _stripped, ...item }) => item),
+      },
+    },
+  }
+}
+
+function renderPage() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={qc}>
+      <BriefingPage pollIntervalMs={10} />
+    </QueryClientProvider>,
+  )
+}
+
+beforeEach(() => {
+  state.record = makeRecord()
+  state.generated = true
+  state.statusCalls = 0
+})
+
+it('显示五个板块且顺序正确', async () => {
+  renderPage()
+  await screen.findByText('今日要点')
+  const sections = Array.from(document.querySelectorAll('[data-section]')).map((el) => el.textContent)
+  expect(sections).toEqual([
+    '今日要点',
+    '我的持仓 · 隔夜相关新闻',
+    '今日 / 今晚宏观数据日历',
+    '隔夜市场',
+    '市场要闻',
+  ])
+  expect(screen.getByText('已核实 2/3')).toBeInTheDocument()
+})
+
+it('引用编号可点开来源卡', async () => {
+  const user = userEvent.setup()
+  renderPage()
+  await screen.findAllByText(/美联储维持利率不变/)
+  await user.click(screen.getAllByRole('button', { name: '引用 1' })[0])
+  expect(await screen.findByText('美联储维持利率不变（来源）')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '打开原文' })).toBeInTheDocument()
+})
+
+it('未核实数字标红并显示原因', async () => {
+  renderPage()
+  const mark = await screen.findByText('3.5%')
+  expect(mark).toHaveAttribute('title', '来源中未找到该数字')
+  expect(mark).toHaveStyle({ color: '#cf1322' })
+})
+
+it('复核不一致的要点标黄', async () => {
+  renderPage()
+  const block = await screen.findByTestId('highlight-inconsistent')
+  expect(block).toHaveStyle({ backgroundColor: '#fffbe6' })
+  expect(screen.getByText(/资料未提及估值水平/)).toBeInTheDocument()
+})
+
+it('大模型关闭时 AI 板块显示原因，数据板块照常', async () => {
+  const record = makeRecord()
+  record.content.highlights = { items: [], error: '外部大模型已在设置中关闭', consistency_done: false }
+  record.content.holdings = record.content.holdings.map((block) => ({
+    ...block,
+    news: [],
+    error: '外部大模型已在设置中关闭',
+  }))
+  state.record = record
+  renderPage()
+  expect((await screen.findAllByText('外部大模型已在设置中关闭')).length).toBeGreaterThanOrEqual(2)
+  expect(screen.getAllByText('美国 10 月 CPI').length).toBeGreaterThanOrEqual(1)
+  expect(screen.getByText('央行开展逆回购')).toBeInTheDocument()
+  expect(screen.getByText('纳斯达克综合指数')).toBeInTheDocument()
+})
+
+it('删除未核实数字后显示替换文本，恢复后显示原文', async () => {
+  const user = userEvent.setup()
+  renderPage()
+  expect(await screen.findByText('3.5%')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '删除所有未核实数字' }))
+  expect(await screen.findByText(/〔未核实数字已删除〕/)).toBeInTheDocument()
+  expect(screen.queryByText('3.5%')).toBeNull()
+  await user.click(screen.getByRole('button', { name: '恢复原文' }))
+  await waitFor(() => expect(screen.getByText('3.5%')).toBeInTheDocument())
+})
+
+it('生成中轮询状态，完成后刷新', async () => {
+  state.generated = false
+  state.statusCalls = 0
+  const user = userEvent.setup()
+  renderPage()
+  await user.click(await screen.findByRole('button', { name: '立即生成' }))
+  expect(await screen.findByText('正在生成…')).toBeInTheDocument()
+  expect(await screen.findByText('今日要点')).toBeInTheDocument()
+  await waitFor(() => expect(state.statusCalls).toBeGreaterThanOrEqual(2))
+  const calls = state.statusCalls
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  expect(state.statusCalls).toBe(calls)
+})
+
+it('无新闻的标的显示"无新闻"', async () => {
+  renderPage()
+  expect(await screen.findByText('宁德时代')).toBeInTheDocument()
+  expect(screen.getByText('无新闻')).toBeInTheDocument()
+})

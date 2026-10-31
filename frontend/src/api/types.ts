@@ -135,3 +135,125 @@ export type HoldingRow = {
   floating_pnl_pct: string | null
   holding_days: number | null
 }
+
+// ---------- 晨报 ----------
+
+/** 晨报引用的一条资料（后端 guard.Source） */
+export type Source = {
+  id: number
+  kind: string
+  title: string
+  time: string | null
+  text: string
+  url: string | null
+  fields: Record<string, string | number | null> | null
+  keywords: string[]
+}
+
+/** 模型文字里的一个数字及其核实结果（后端 guard.NumberCheck） */
+export type NumberCheck = {
+  start: number
+  end: number
+  raw: string
+  value: number
+  unit: string
+  cited: number[]
+  status: 'verified' | 'unverified'
+  reason: string | null
+}
+
+export type HighlightItem = {
+  text: string
+  stripped_text?: string
+  checks: NumberCheck[]
+  consistent: boolean | null
+  consistency_reason: string | null
+}
+
+export type HoldingNewsItem = {
+  source: number
+  title: string
+  time: string | null
+  url: string | null
+  importance: '重要' | '一般' | null
+  impact: string | null
+  stripped_text?: string
+  checks: NumberCheck[]
+}
+
+export type HoldingSection = {
+  instrument: Instrument
+  group: string
+  news: HoldingNewsItem[]
+  error: string | null
+}
+
+export type SectionItem = {
+  source: number
+  title: string
+  time: string | null
+  url: string | null
+  fields: Record<string, string | number | null> | null
+}
+
+export type MacroItem = SectionItem
+export type OvernightItem = SectionItem
+export type MarketNewsItem = SectionItem
+
+export type BriefingContent = {
+  highlights: {
+    items: HighlightItem[]
+    error: string | null
+    consistency_done: boolean
+  }
+  holdings: HoldingSection[]
+  macro: { items: MacroItem[]; error: string | null }
+  overnight: { items: OvernightItem[]; error: string | null }
+  market_news: { items: MarketNewsItem[]; error: string | null }
+  verification: { total: number; verified: number; unverified: number }
+  omitted: Record<string, number>
+  usage: {
+    prompt_tokens: number
+    completion_tokens: number
+    calls: number
+    cached_calls: number
+  }
+  stripped?: boolean
+}
+
+export type BriefingTemplate = {
+  id: string
+  kind: string
+  name: string
+  params: {
+    highlight_count: number
+    tone: string
+    focus: string
+    extra: string
+    model: string | null
+  }
+  builtin: number
+  updated_at: string
+}
+
+export type BriefingRecord = {
+  day: string
+  status: 'running' | 'done' | 'error'
+  created_at: string
+  window_start: string
+  window_end: string
+  model: string | null
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  template: BriefingTemplate
+  sources: Source[]
+  content: BriefingContent
+  error: string | null
+}
+
+export type BriefingDay = {
+  day: string
+  status: string
+  created_at: string
+  verification: { total: number; verified: number; unverified: number } | null
+}

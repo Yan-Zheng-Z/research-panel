@@ -2,31 +2,39 @@ import { useEffect, useState } from 'react'
 import { Button, Empty, Skeleton, Tag } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
-import type { BriefingDay, BriefingRecord, MarketStatus } from '../api/types'
+import type { BriefingDay, BriefingRecord, MarketStatus, WorkspaceList } from '../api/types'
 import { BriefingView } from './BriefingView'
 
 type BriefingList = { days: BriefingDay[] }
 type GenerateStatus = { state: 'idle' | 'running' | 'done' | 'error'; message: string | null }
+type Attempt = { day: string; workspace: string }
 
 function statusOf(error: unknown): number | undefined {
   return (error as { status?: number } | null)?.status
 }
 
-function localToday(): string {
-  return new Date().toISOString().slice(0, 10)
+function errorMessage(error: unknown): string | null {
+  if (error == null) return null
+  return error instanceof Error ? error.message : String(error)
 }
 
-export function BriefingPage({
-  pollIntervalMs = 2000,
-  onOpenTemplate,
-}: {
-  /** 测试注入更短的轮询间隔；正式界面用 2 秒 */
-  pollIntervalMs?: number
+/** 北京日期（UTC+8，无夏令时） */
+function beijingToday(): string {
+  return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10)
+}
+
+type BodyProps = {
+  workspace: string
+  pollIntervalMs: number
   onOpenTemplate?: () => void
-}) {
+}
+
+function BriefingBody({ workspace, pollIntervalMs, onOpenTemplate }: BodyProps) {
   const qc = useQueryClient()
   const [picked, setPicked] = useState<string | null>(null)
-  const [requested, setRequested] = useState(false)
+  // 一次生成尝试只属于“某天 + 某个工作空间”；切换后不再沿用
+  const [attempt, setAttempt] = useState<Attempt | null>(null)
+  const [staleMessage, setStaleMessage] = useState<string | null>(null)
 
   const market = useQuery({
     queryKey: ['market-status'],
@@ -39,7 +47,7 @@ export function BriefingPage({
     retry: false,
   })
 
-  const today = market.data?.now?.slice(0, 10) ?? history.data?.days?.[0]?.day ?? localToday()
+  const today = market.data?.now?.slice(0, 10) ?? history.data?.days?.[0]?.day ?? beijingToday()
   const day = picked ?? today
   const tradingDay = market.data?.trading_day ?? true
 
@@ -51,19 +59,24 @@ export function BriefingPage({
 
   const record = statusOf(recordQuery.error) === 404 ? undefined : recordQuery.data
   const recordRunning = record?.status === 'running'
-  // 刷新页面时若记录仍是 running（占位行），也自动接着轮询
-  const generating = requested || recordRunning
+  const attemptMatches = attempt !== null && attempt.day === day && attempt.workspace === workspace
+  // 刷新页面时记录可能仍是 running 占位行；若后端已给出终止状态，staleMessage 会停止轮询
+  const generating = attemptMatches || (recordRunning && staleMessage === null)
+
+  const statusKey = ['briefing-status', workspace, day]
 
   const generate = useMutation({
-    mutationFn: () => api<{ started: boolean }>(`/api/briefings/${day}/generate`, { method: 'POST' }),
-    onSuccess: () => {
-      qc.removeQueries({ queryKey: ['briefing-status', day] })
-      setRequested(true)
+    mutationFn: (target: string) =>
+      api<{ started: boolean }>(`/api/briefings/${target}/generate`, { method: 'POST' }),
+    onSuccess: (_data, target) => {
+      qc.removeQueries({ queryKey: ['briefing-status', workspace, target] })
+      setStaleMessage(null)
+      setAttempt({ day: target, workspace })
     },
   })
 
   const statusQuery = useQuery({
-    queryKey: ['briefing-status', day],
+    queryKey: statusKey,
     queryFn: () => api<GenerateStatus>(`/api/briefings/${day}/status`),
     enabled: generating,
     refetchInterval: generating ? pollIntervalMs : false,
@@ -72,33 +85,47 @@ export function BriefingPage({
 
   useEffect(() => {
     if (!generating) return
-    const state = statusQuery.data?.state
-    if (state !== 'done' && state !== 'error') return
-    setRequested(false)
+    const status = statusQuery.data
+    if (!status || status.state === 'running') return
+    // 任何非 running 状态都是终止状态（done / error / idle）
+    setAttempt(null)
+    if (recordRunning) setStaleMessage(status.message ?? '上次生成被中断')
     void qc.invalidateQueries({ queryKey: ['briefing', day] })
     void qc.invalidateQueries({ queryKey: ['briefings'] })
-  }, [generating, statusQuery.data, qc, day])
+  }, [generating, statusQuery.data, qc, day, recordRunning])
 
   const mutateRecord = useMutation({
-    mutationFn: (action: 'strip-unverified' | 'restore') =>
-      api<BriefingRecord>(`/api/briefings/${day}/${action}`, { method: 'POST' }),
-    onSuccess: (updated) => {
-      qc.setQueryData(['briefing', day], updated)
+    mutationFn: ({ action, target }: { action: 'strip-unverified' | 'restore'; target: string }) =>
+      api<BriefingRecord>(`/api/briefings/${target}/${action}`, { method: 'POST' }),
+    onSuccess: (updated, { target }) => {
+      qc.setQueryData(['briefing', target], updated)
       void qc.invalidateQueries({ queryKey: ['briefings'] })
     },
   })
 
+  const selectDay = (next: string) => {
+    setPicked(next)
+    setAttempt(null)
+    setStaleMessage(null)
+    generate.reset()
+    mutateRecord.reset()
+  }
+
   const busy = mutateRecord.isPending
   const days = [...(history.data?.days ?? [])].sort((a, b) => b.day.localeCompare(a.day))
   const loading = recordQuery.isPending && statusOf(recordQuery.error) !== 404
+  const recordError =
+    recordQuery.error && statusOf(recordQuery.error) !== 404 ? errorMessage(recordQuery.error) : null
 
   const emptyText = generating
     ? '正在生成…'
-    : day === today && !tradingDay
-      ? '今天不是交易日'
-      : day === today
-        ? '今天的晨报尚未生成'
-        : '当天没有晨报'
+    : staleMessage
+      ? staleMessage
+      : day === today && !tradingDay
+        ? '今天不是交易日'
+        : day === today
+          ? '今天的晨报尚未生成'
+          : '当天没有晨报'
 
   return (
     <div style={{ display: 'flex', height: '100%', minHeight: 0 }}>
@@ -126,7 +153,7 @@ export function BriefingPage({
             <div key={item.day} style={{ marginBottom: 4 }}>
               <button
                 type="button"
-                onClick={() => setPicked(item.day)}
+                onClick={() => selectDay(item.day)}
                 style={{
                   width: '100%',
                   display: 'flex',
@@ -157,18 +184,27 @@ export function BriefingPage({
             record={record}
             generating={generating}
             busy={busy}
-            onRegenerate={() => generate.mutate()}
-            onStrip={() => mutateRecord.mutate('strip-unverified')}
-            onRestore={() => mutateRecord.mutate('restore')}
+            canRegenerate={day === today}
+            generateError={errorMessage(generate.error)}
+            actionError={errorMessage(mutateRecord.error)}
+            onRegenerate={() => generate.mutate(day)}
+            onStrip={() => mutateRecord.mutate({ action: 'strip-unverified', target: day })}
+            onRestore={() => mutateRecord.mutate({ action: 'restore', target: day })}
             onOpenTemplate={onOpenTemplate}
           />
+        ) : recordError ? (
+          <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}>
+            <Empty description={recordError}>
+              <Button onClick={() => void recordQuery.refetch()}>重试</Button>
+            </Empty>
+          </div>
         ) : loading ? (
           <Skeleton active paragraph={{ rows: 6 }} />
         ) : (
           <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}>
             <Empty description={emptyText}>
               {day === today && tradingDay && !generating && (
-                <Button type="primary" loading={generate.isPending} onClick={() => generate.mutate()}>
+                <Button type="primary" loading={generate.isPending} onClick={() => generate.mutate(day)}>
                   立即生成
                 </Button>
               )}
@@ -180,5 +216,30 @@ export function BriefingPage({
         )}
       </div>
     </div>
+  )
+}
+
+export function BriefingPage({
+  pollIntervalMs = 2000,
+  onOpenTemplate,
+}: {
+  /** 测试注入更短的轮询间隔；正式界面用 2 秒 */
+  pollIntervalMs?: number
+  onOpenTemplate?: () => void
+}) {
+  // 与 Shell 共用 ['workspaces'] 缓存；用工作空间 id 做 key，切换时丢弃全部页面状态
+  const workspaces = useQuery({
+    queryKey: ['workspaces'],
+    queryFn: () => api<WorkspaceList>('/api/workspaces'),
+    retry: false,
+  })
+  const workspace = workspaces.data?.current ?? ''
+  return (
+    <BriefingBody
+      key={workspace}
+      workspace={workspace}
+      pollIntervalMs={pollIntervalMs}
+      onOpenTemplate={onOpenTemplate}
+    />
   )
 }

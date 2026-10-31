@@ -106,6 +106,6 @@ it('复核不一致时整条标黄并显示理由', () => {
     />,
   )
   const block = screen.getByTestId('highlight-inconsistent')
-  expect(block).toHaveStyle({ backgroundColor: '#fffbe6' })
+  expect(block).toHaveStyle({ backgroundColor: '#fffbe6', color: '#3b2f00' })
   expect(screen.getByText(/资料未提及估值水平/)).toBeInTheDocument()
 })

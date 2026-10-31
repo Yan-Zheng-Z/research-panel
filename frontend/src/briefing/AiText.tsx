@@ -1,16 +1,7 @@
 import { Fragment, useState, type ReactNode } from 'react'
 import { Button, Modal } from 'antd'
-import type { NumberCheck, Source } from '../api/types'
+import { SOURCE_KIND_LABEL, type NumberCheck, type Source } from '../api/types'
 import { mdHm } from '../format'
-
-const KIND_LABEL: Record<string, string> = {
-  news: '新闻',
-  notice: '公告',
-  announcement: '公告',
-  flash: '快讯',
-  macro: '宏观',
-  market: '行情',
-}
 
 type Props = {
   text: string
@@ -103,7 +94,14 @@ export function AiText({
   const source = activeId == null ? undefined : sources.find((item) => item.id === activeId)
   const blockStyle =
     consistent === false
-      ? { display: 'block', backgroundColor: '#fffbe6', padding: '6px 8px', borderRadius: 6 }
+      ? {
+          display: 'block',
+          backgroundColor: '#fffbe6',
+          // 深色主题下页面文字是浅色；黄底必须配深色文字才可读
+          color: '#3b2f00',
+          padding: '6px 8px',
+          borderRadius: 6,
+        }
       : undefined
 
   return (
@@ -130,7 +128,7 @@ export function AiText({
         {activeId == null ? null : source ? (
           <div data-testid="source-card">
             <div className="g-muted" style={{ fontSize: 12 }}>
-              {KIND_LABEL[source.kind] ?? source.kind}
+              {SOURCE_KIND_LABEL[source.kind] ?? source.kind}
             </div>
             <div style={{ fontWeight: 600, margin: '2px 0 4px' }}>{source.title}</div>
             <div className="g-muted" style={{ fontSize: 12, marginBottom: 8 }}>

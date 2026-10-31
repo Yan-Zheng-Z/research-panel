@@ -1,16 +1,24 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { act } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { BriefingPage } from './BriefingPage'
 import type { BriefingRecord, NumberCheck } from '../api/types'
 
 const DAY = '2026-10-30'
+const DAY2 = '2026-10-29'
 
 const state = vi.hoisted(() => ({
   record: null as BriefingRecord | null,
   generated: true,
   statusCalls: 0,
+  workspace: 'w1',
+  statusMode: 'normal' as 'normal' | 'stale' | 'running',
+  tradingDay: true,
+  extraDay: false,
+  failStrip: false,
+  recordFetchError: null as string | null,
 }))
 
 vi.mock('../api/client', () => ({
@@ -22,9 +30,18 @@ vi.mock('../api/client', () => ({
     }
   },
   api: vi.fn(async (path: string, init?: { method?: string }) => {
+    if (path === '/api/workspaces') {
+      return {
+        workspaces: [
+          { id: 'w1', name: '个人', created_at: '2026-01-01' },
+          { id: 'w2', name: '研究', created_at: '2026-01-01' },
+        ],
+        current: state.workspace,
+      }
+    }
     if (path === '/api/market/status') {
       return {
-        trading_day: true,
+        trading_day: state.tradingDay,
         session: 'closed',
         now: '2026-10-30T09:00:00+08:00',
         next_open: null,
@@ -32,17 +49,26 @@ vi.mock('../api/client', () => ({
       }
     }
     if (path === '/api/briefings') {
+      if (state.workspace !== 'w1' || !state.generated) return { days: [] }
       return {
-        days: state.generated
-          ? [
-              {
-                day: DAY,
-                status: 'done',
-                created_at: '2026-10-30 08:35:00',
-                verification: { total: 3, verified: 2, unverified: 1 },
-              },
-            ]
-          : [],
+        days: [
+          {
+            day: DAY,
+            status: 'done',
+            created_at: '2026-10-30 08:35:00',
+            verification: { total: 3, verified: 2, unverified: 1 },
+          },
+          ...(state.extraDay
+            ? [
+                {
+                  day: DAY2,
+                  status: 'done',
+                  created_at: '2026-10-29 08:35:00',
+                  verification: { total: 3, verified: 2, unverified: 1 },
+                },
+              ]
+            : []),
+        ],
       }
     }
     if (path.endsWith('/generate') && init?.method === 'POST') {
@@ -51,6 +77,12 @@ vi.mock('../api/client', () => ({
     }
     if (path.endsWith('/status')) {
       state.statusCalls += 1
+      if (state.statusMode === 'stale') {
+        return { state: 'error', started_at: '2026-10-30 08:35:00', message: '上次生成被中断' }
+      }
+      if (state.statusMode === 'running') {
+        return { state: 'running', started_at: '2026-10-30 08:35:00', message: null }
+      }
       if (state.statusCalls === 1) {
         return { state: 'running', started_at: '2026-10-30 08:35:00', message: null }
       }
@@ -58,6 +90,9 @@ vi.mock('../api/client', () => ({
       return { state: 'done', started_at: '2026-10-30 08:35:00', message: null }
     }
     if (path.endsWith('/strip-unverified')) {
+      if (state.failStrip) {
+        throw Object.assign(new Error('工作空间已切换，晨报未保存'), { status: 409 })
+      }
       state.record = stripRecord(state.record!)
       return state.record
     }
@@ -65,11 +100,17 @@ vi.mock('../api/client', () => ({
       state.record = restoreRecord(state.record!)
       return state.record
     }
+    if (state.recordFetchError) {
+      throw Object.assign(new Error(state.recordFetchError), { status: 500 })
+    }
     if (path === `/api/briefings/${DAY}`) {
-      if (!state.generated || state.record === null) {
+      if (state.workspace !== 'w1' || !state.generated || state.record === null) {
         throw Object.assign(new Error('当天没有晨报'), { status: 404 })
       }
       return state.record
+    }
+    if (path === `/api/briefings/${DAY2}` && state.extraDay) {
+      return { ...state.record!, day: DAY2, created_at: '2026-10-29 08:35:00' }
     }
     throw new Error(`unexpected api path: ${path}`)
   }),
@@ -309,17 +350,32 @@ function restoreRecord(record: BriefingRecord): BriefingRecord {
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const view = render(
     <QueryClientProvider client={qc}>
       <BriefingPage pollIntervalMs={10} />
     </QueryClientProvider>,
   )
+  return { ...view, qc }
+}
+
+async function confirmRegenerate() {
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '重新生成' }))
+  const pop = await screen.findByRole('tooltip')
+  await user.click(within(pop).getByRole('button', { name: '重新生成' }))
+  return user
 }
 
 beforeEach(() => {
   state.record = makeRecord()
   state.generated = true
   state.statusCalls = 0
+  state.workspace = 'w1'
+  state.statusMode = 'normal'
+  state.tradingDay = true
+  state.extraDay = false
+  state.failStrip = false
+  state.recordFetchError = null
 })
 
 it('显示五个板块且顺序正确', async () => {
@@ -404,4 +460,96 @@ it('无新闻的标的显示"无新闻"', async () => {
   renderPage()
   expect(await screen.findByText('宁德时代')).toBeInTheDocument()
   expect(screen.getByText('无新闻')).toBeInTheDocument()
+})
+
+it('生成状态已终止时停止轮询并提示上次生成被中断', async () => {
+  state.statusMode = 'stale'
+  state.record = { ...makeRecord(), status: 'running', content: makeRecord().content }
+  renderPage()
+  expect(await screen.findByText('上次生成被中断')).toBeInTheDocument()
+  expect(screen.queryByText('正在生成…')).toBeNull()
+  expect(await screen.findByRole('button', { name: '立即生成' })).toBeEnabled()
+  const calls = state.statusCalls
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  expect(state.statusCalls).toBe(calls)
+})
+
+it('切换历史日期后不沿用今天的生成状态', async () => {
+  state.extraDay = true
+  state.statusMode = 'running'
+  renderPage()
+  await screen.findByText('今日要点')
+  const user = await confirmRegenerate()
+  expect(await screen.findByText('正在生成…')).toBeInTheDocument()
+
+  await user.click(screen.getByText(DAY2))
+  await waitFor(() => expect(screen.queryByText('正在生成…')).toBeNull())
+  const calls = state.statusCalls
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  expect(state.statusCalls).toBe(calls)
+})
+
+it('历史日期不能重新生成', async () => {
+  state.extraDay = true
+  const user = userEvent.setup()
+  renderPage()
+  await screen.findByText('今日要点')
+  await user.click(screen.getByText(DAY2))
+  await waitFor(() => expect(screen.getByRole('button', { name: '重新生成' })).toBeDisabled())
+})
+
+it('删除失败时显示原因', async () => {
+  state.failStrip = true
+  const user = userEvent.setup()
+  renderPage()
+  await screen.findByText('今日要点')
+  await user.click(screen.getByRole('button', { name: '删除所有未核实数字' }))
+  expect(await screen.findByText('工作空间已切换，晨报未保存')).toBeInTheDocument()
+})
+
+it('记录级错误和状态条数字都显示', async () => {
+  const record = makeRecord()
+  record.error = '取数全部失败：网络错误'
+  state.record = record
+  renderPage()
+  expect(await screen.findByText('取数全部失败：网络错误')).toBeInTheDocument()
+  expect(screen.getByText(/本份晨报 1500 tokens（缓存命中 1 次）/)).toBeInTheDocument()
+  expect(screen.getByText('另有 3 条资料因篇幅未送给模型')).toBeInTheDocument()
+  expect(screen.getByText('共 3 个数字，已核实 2 个，未核实 1 个')).toBeInTheDocument()
+  expect(screen.getByText('已做自一致性检查')).toBeInTheDocument()
+  expect(screen.getByText(/新闻范围：10-29 15:00 – 10-30 08:30/)).toBeInTheDocument()
+})
+
+it('非交易日显示今天不是交易日且不显示生成按钮', async () => {
+  state.tradingDay = false
+  state.generated = false
+  renderPage()
+  expect(await screen.findByText('今天不是交易日')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '立即生成' })).toBeNull()
+})
+
+it('切换工作空间后丢弃生成状态并停止轮询', async () => {
+  state.statusMode = 'running'
+  const { qc } = renderPage()
+  await screen.findByText('今日要点')
+  await confirmRegenerate()
+  expect(await screen.findByText('正在生成…')).toBeInTheDocument()
+
+  state.workspace = 'w2'
+  await act(async () => {
+    await qc.resetQueries({ predicate: (query) => query.queryKey[0] !== 'workspaces' })
+    await qc.invalidateQueries({ queryKey: ['workspaces'] })
+  })
+  expect(await screen.findByText('今天的晨报尚未生成')).toBeInTheDocument()
+  expect(screen.queryByText('正在生成…')).toBeNull()
+  const calls = state.statusCalls
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  expect(state.statusCalls).toBe(calls)
+})
+
+it('记录读取失败时显示错误而不是尚未生成', async () => {
+  state.recordFetchError = '晨报读取失败'
+  renderPage()
+  expect(await screen.findByText('晨报读取失败')).toBeInTheDocument()
+  expect(screen.queryByText('今天的晨报尚未生成')).toBeNull()
 })

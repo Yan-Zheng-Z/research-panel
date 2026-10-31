@@ -9,17 +9,9 @@ import type {
   OvernightItem,
   Source,
 } from '../api/types'
+import { SOURCE_KIND_LABEL } from '../api/types'
 import { mdHm, pnlColor } from '../format'
 import { AiText } from './AiText'
-
-const KIND_LABEL: Record<string, string> = {
-  news: '新闻',
-  notice: '公告',
-  announcement: '公告',
-  flash: '快讯',
-  macro: '宏观',
-  market: '行情',
-}
 
 function display(value: unknown): string {
   return value == null || value === '' ? '—' : String(value)
@@ -61,6 +53,9 @@ function StatusBar({
   record,
   generating,
   busy,
+  canRegenerate,
+  generateError,
+  actionError,
   onRegenerate,
   onStrip,
   onRestore,
@@ -69,6 +64,9 @@ function StatusBar({
   record: BriefingRecord
   generating: boolean
   busy: boolean
+  canRegenerate: boolean
+  generateError: string | null
+  actionError: string | null
   onRegenerate: () => void
   onStrip: () => void
   onRestore: () => void
@@ -111,6 +109,21 @@ function StatusBar({
       </span>
       <span>{consistencyDone ? '已做自一致性检查' : '未做自一致性检查'}</span>
       {generating && <span style={{ color: 'var(--accent)' }}>正在生成…</span>}
+      {record.error && (
+        <div data-testid="briefing-error" style={{ flexBasis: '100%', color: '#cf1322' }}>
+          {record.error}
+        </div>
+      )}
+      {generateError && (
+        <div data-testid="briefing-error" style={{ flexBasis: '100%', color: '#cf1322' }}>
+          {generateError}
+        </div>
+      )}
+      {actionError && (
+        <div data-testid="briefing-error" style={{ flexBasis: '100%', color: '#cf1322' }}>
+          {actionError}
+        </div>
+      )}
       <span style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
         <Popconfirm
           title="重新生成晨报？"
@@ -118,9 +131,13 @@ function StatusBar({
           okText="重新生成"
           cancelText="取消"
           onConfirm={onRegenerate}
-          disabled={disabled}
+          disabled={disabled || !canRegenerate}
         >
-          <Button size="small" disabled={disabled}>
+          <Button
+            size="small"
+            disabled={disabled || !canRegenerate}
+            title={canRegenerate ? undefined : '只能重新生成今天的晨报'}
+          >
             重新生成
           </Button>
         </Popconfirm>
@@ -330,13 +347,22 @@ function Overnight({ record }: { record: BriefingRecord }) {
 function MarketNewsRow({ item, sources }: { item: MarketNewsItem; sources: Source[] }) {
   const [open, setOpen] = useState(false)
   const source = sources.find((candidate) => candidate.id === item.source)
-  const label = source ? (KIND_LABEL[source.kind] ?? source.kind) : '—'
+  const label = source ? (SOURCE_KIND_LABEL[source.kind] ?? source.kind) : '—'
   return (
     <div style={{ padding: '6px 0', borderBottom: '1px solid rgba(127, 127, 127, 0.16)' }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
         <span
+          role="button"
+          tabIndex={0}
+          aria-expanded={open}
           style={{ flex: 1, minWidth: 0, cursor: 'pointer' }}
           onClick={() => setOpen((value) => !value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              setOpen((value) => !value)
+            }
+          }}
         >
           {item.title}
         </span>
@@ -376,6 +402,9 @@ type Props = {
   record: BriefingRecord
   generating: boolean
   busy: boolean
+  canRegenerate: boolean
+  generateError: string | null
+  actionError: string | null
   onRegenerate: () => void
   onStrip: () => void
   onRestore: () => void
@@ -386,6 +415,9 @@ export function BriefingView({
   record,
   generating,
   busy,
+  canRegenerate,
+  generateError,
+  actionError,
   onRegenerate,
   onStrip,
   onRestore,
@@ -397,6 +429,9 @@ export function BriefingView({
         record={record}
         generating={generating}
         busy={busy}
+        canRegenerate={canRegenerate}
+        generateError={generateError}
+        actionError={actionError}
         onRegenerate={onRegenerate}
         onStrip={onStrip}
         onRestore={onRestore}

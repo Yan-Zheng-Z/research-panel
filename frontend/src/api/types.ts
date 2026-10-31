@@ -257,3 +257,13 @@ export type BriefingDay = {
   created_at: string
   verification: { total: number; verified: number; unverified: number } | null
 }
+
+/** 晨报资料类型在界面上的中文名 */
+export const SOURCE_KIND_LABEL: Record<string, string> = {
+  news: '新闻',
+  notice: '公告',
+  announcement: '公告',
+  flash: '快讯',
+  macro: '宏观',
+  market: '行情',
+}

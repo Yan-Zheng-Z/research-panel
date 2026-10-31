@@ -10,6 +10,14 @@ generation must:
 * mark exactly one highlight inconsistent in the self-consistency review;
 * never put fixture text or model text into the logs;
 * survive ``strip-unverified`` without losing the originals.
+
+Two fixture-selection notes:
+
+* holding news uses two real rows of ``briefing_flash_news_em.csv`` because the
+  recorded ``stock_news.csv`` rows (2026-10-29) fall outside every real-calendar
+  window that also contains the 2026-10-31 flash fixtures; no data was altered;
+* the macro adapter is the real one but is called with the fixture's date
+  (2026-10-30) while the test clock is frozen at 2026-11-02.
 """
 
 import json
@@ -29,12 +37,13 @@ from panel import net
 from panel import secrets, settings_store
 from panel.ai import guard
 from panel.briefing import repo, service
-from panel.data import briefing_sources
+from panel.data import briefing_sources, store
 from panel.instruments import repo as instruments_repo
 from panel.ledger import repo as ledger_repo
 from panel.ledger.positions import Tx
 from panel.llm import client as llm_client
 from panel.llm.client import ChatResult
+from panel.market.calendar import load_calendar
 
 FIX = Path(__file__).parent / "fixtures"
 AK = FIX / "akshare"
@@ -60,12 +69,9 @@ HIGHLIGHTS = [
     "预计全年票房可达 700 亿元 [999]。",
 ]
 
-REVIEW = [
-    {"index": 1, "consistent": True, "reason": "与资料一致"},
-    {"index": 2, "consistent": False, "reason": "20.44 亿元被写成 20.54 亿元"},
-    {"index": 3, "consistent": True, "reason": "观点不含数字"},
-    {"index": 4, "consistent": True, "reason": "引用编号存疑但不影响判断"},
-]
+FALSE_REASON = "20.44 亿元被写成 20.54 亿元"
+TRUE_REASON = "与资料一致"
+SENTINEL = "__E2E_MODEL_CALL__"
 
 
 def _result(text: str) -> ChatResult:
@@ -85,6 +91,7 @@ class ScriptedModel:
         self.calls: list[tuple[str, list[dict]]] = []
         self.classify_calls = 0
         self.api_keys: set[str | None] = set()
+        self.review_indices: list[int] | None = None
         self.review_highlights: list[str] | None = None
 
     def __call__(self, settings, api_key, messages, **kwargs):
@@ -99,6 +106,9 @@ class ScriptedModel:
             raise AssertionError(f"unexpected model call: {user[:80]}")
         self.calls.append((scene, messages))
         self.api_keys.add(api_key)
+        # Positive control for the log-leak assertion: a benign record that must
+        # reach caplog before the "forbidden text absent" checks mean anything.
+        logging.getLogger("panel.test.e2e").info("%s scene=%s", SENTINEL, scene)
 
         if scene == "briefing.classify":
             self.classify_calls += 1
@@ -122,11 +132,27 @@ class ScriptedModel:
         block = user.split("【待复核要点】\n", 1)[1].split(
             "\n\n请做一次自一致性复核", 1
         )[0]
-        parsed = [line.split(". ", 1)[1] for line in block.splitlines()]
-        if parsed != HIGHLIGHTS:
+        parsed = []
+        for line in block.splitlines():
+            match = re.fullmatch(r"(\d+)\. (.*)", line)
+            if match is None:
+                raise AssertionError(f"review prompt line is not indexed: {line!r}")
+            parsed.append((int(match.group(1)), match.group(2)))
+        self.review_indices = [index for index, _ in parsed]
+        self.review_highlights = [text for _, text in parsed]
+        if self.review_indices != [1, 2, 3, 4]:
+            raise AssertionError(f"review indices are not 1-based: {self.review_indices}")
+        if self.review_highlights != HIGHLIGHTS:
             raise AssertionError("review prompt did not contain the indexed highlights")
-        self.review_highlights = parsed
-        return _result(json.dumps(REVIEW, ensure_ascii=False))
+        answer = [
+            {
+                "index": index,
+                "consistent": "20.54 亿元" not in text,
+                "reason": FALSE_REASON if "20.54 亿元" in text else TRUE_REASON,
+            }
+            for index, text in parsed
+        ]
+        return _result(json.dumps(answer, ensure_ascii=False))
 
 
 def _wait_done(ctx, day: str, timeout: float = 30.0) -> dict:
@@ -183,6 +209,13 @@ def seeded_portfolio(ctx):
             Tx("SELL", date(2026, 10, 22), Decimal("100"), Decimal("11")),
         )
         instruments_repo.add_watch(conn, watch)
+        # Use the recorded real trade calendar so the window is calendar-driven.
+        trade_days = sorted(
+            pd.read_csv(AK / "trade_calendar.csv", dtype=str)["trade_date"].astype(str)
+        )
+        store.put_block(
+            conn, "market", "", "trade_calendar", trade_days, "trade_calendar"
+        )
         settings_store.set_many(
             conn,
             {
@@ -292,6 +325,10 @@ def test_briefing_end_to_end_anti_hallucination(
     assert record["window_start"] == WINDOW_START
     assert record["window_end"] == WINDOW_END
     assert record["model"] == "deepseek-flash"
+    with ctx.lock:
+        calendar = load_calendar(ctx.conn)
+    assert calendar.days is not None
+    assert date(2026, 10, 30) in calendar.days
 
     content = record["content"]
 
@@ -386,8 +423,9 @@ def test_briefing_end_to_end_anti_hallucination(
 
     # --- one and only one inconsistent highlight ------------------------------
     assert content["highlights"]["consistency_done"] is True
+    assert model.review_indices == [1, 2, 3, 4]
     assert [item["consistent"] for item in items] == [True, False, True, True]
-    assert items[1]["consistency_reason"] == REVIEW[1]["reason"]
+    assert items[1]["consistency_reason"] == FALSE_REASON
 
     # --- strip-unverified hides the bad numbers, keeps the originals -----------
     stripped = client.post(f"/api/briefings/{DAY}/strip-unverified")
@@ -415,6 +453,9 @@ def test_briefing_end_to_end_anti_hallucination(
 
     # --- the whole run never logs fixture text or model output ----------------
     logged = caplog.text
+    # Positive control: the scripted model emitted one record per call; without
+    # this the leak checks below would pass against an empty buffer.
+    assert logged.count(SENTINEL) == len(model.calls)
     leaked = (
         fixture_market["flash_titles"]
         | fixture_market["flash_contents"]
@@ -425,5 +466,8 @@ def test_briefing_end_to_end_anti_hallucination(
     )
     for text in leaked:
         assert str(text) not in logged
-    for text in [*HIGHLIGHTS, *IMPACTS.values(), "我不知道", REVIEW[1]["reason"]]:
+    for text in [*HIGHLIGHTS, *IMPACTS.values(), "我不知道", FALSE_REASON]:
         assert text not in logged
+    # Substring probes for the same leak, now meaningful thanks to the control.
+    for probe in ("孟加拉国登革热", "20.44 亿元", "2,044,000,000", "20.54 亿元", "173 例"):
+        assert probe not in logged

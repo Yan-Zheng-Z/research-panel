@@ -61,6 +61,7 @@ Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗�
 | 调外部数据的探测脚本会卡死 | 每次调用加超时（如 `timeout 60`），脚本放 scratchpad，不入库 |
 | `python -` 加 heredoc 在本机会卡住 | 改用写临时脚本文件或用 Edit 工具 |
 | 打包失败"文件被占用" | 用户开着 `dist/ResearchPanel/ResearchPanel.exe`，请用户关掉再打包 |
+| 打包后启动报 `ImportError: DLL load failed while importing _ssl` | venv 是 Anaconda Python，`_ssl.pyd` 依赖 `anaconda3\Library\bin` 的 `libssl-3-x64.dll`、`libcrypto-3-x64.dll`；`packaging/research_panel.spec` 已显式收集（Q21） |
 | 5173 端口上有一个旧 vite（没有代理配置） | 自己起的 vite 用 5174；旧进程没动过，不要擅自杀进程，需要时请用户处理 |
 | 后台有 `C:\veighna_studio\python.exe -` 进程 | 来源不明，与本项目无关，不要碰 |
 | Inno Setup 未安装 | 安装器那一步会自动跳过；安装它需要用户同意（许可证） |

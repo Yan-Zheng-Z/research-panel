@@ -18,12 +18,22 @@ datas += [(str(ROOT / "backend" / "panel" / "migrations"), "panel/migrations")]
 datas += [(str(ROOT / "frontend" / "dist"), "web")]
 
 # When the venv is based on an Anaconda Python, stdlib extension modules
-# (_ctypes, _sqlite3, _bz2, _lzma, pyexpat) depend on DLLs in <base>/Library/bin
-# which PyInstaller cannot resolve; bundle them explicitly.
+# (_ctypes, _sqlite3, _bz2, _lzma, pyexpat, _ssl) depend on DLLs in
+# <base>/Library/bin which PyInstaller cannot resolve; bundle them explicitly.
 binaries = collect_dynamic_libs("py_mini_racer")
 _conda_bin = Path(sys.base_prefix) / "Library" / "bin"
 if _conda_bin.is_dir():
-    for _name in ("ffi.dll", "sqlite3.dll", "libbz2.dll", "liblzma.dll", "libexpat.dll"):
+    for _name in (
+        "ffi.dll",
+        "sqlite3.dll",
+        "libbz2.dll",
+        "liblzma.dll",
+        "libexpat.dll",
+        # _ssl.pyd and curl_cffi need OpenSSL; without these the frozen exe
+        # fails with "DLL load failed while importing _ssl".
+        "libssl-3-x64.dll",
+        "libcrypto-3-x64.dll",
+    ):
         if (_conda_bin / _name).is_file():
             binaries.append((str(_conda_bin / _name), "."))
 

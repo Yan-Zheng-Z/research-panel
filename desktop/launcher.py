@@ -130,6 +130,23 @@ def _message_box(text: str) -> None:
     ctypes.windll.user32.MessageBoxW(0, text, TITLE, 0x10)
 
 
+def _smoke_report(ok: bool, message: str) -> int:
+    """Print the result and persist it next to the exe.
+
+    The packaged build is a windowed exe, so ``print`` has no console; the
+    PowerShell wrapper reads ``smoke-result.txt`` to show the reason.
+    """
+    print(message)
+    if getattr(sys, "frozen", False):
+        try:
+            (Path(sys.executable).parent / "smoke-result.txt").write_text(
+                message + "\n", encoding="utf-8"
+            )
+        except OSError:
+            pass
+    return 0 if ok else 1
+
+
 def smoke() -> int:
     """Start only the backend on a throw-away data root and probe the main APIs."""
     import os
@@ -147,13 +164,11 @@ def smoke() -> int:
             os.environ["LOCALAPPDATA"] = str(Path(tmp) / "local")
             _ensure_std_streams()
             if net.ensure_ascii_ca_bundle() is None:
-                print("SMOKE FAIL: no ASCII-safe CA bundle")
-                return 1
+                return _smoke_report(False, "SMOKE FAIL: no ASCII-safe CA bundle")
             try:
                 import akshare  # noqa: F401  (packaged build must bundle it fully)
             except Exception as e:  # noqa: BLE001
-                print(f"SMOKE FAIL: akshare import ({e!r})")
-                return 1
+                return _smoke_report(False, f"SMOKE FAIL: akshare import ({e!r})")
             root = load_data_root()
             ws = workspaces.get_current(root)
             token = secrets.token_urlsafe(32)
@@ -166,34 +181,38 @@ def smoke() -> int:
                     timeout=10,
                 )
                 if r.status_code != 200:
-                    print(f"SMOKE FAIL: /api/health returned {r.status_code}")
-                    return 1
+                    return _smoke_report(
+                        False, f"SMOKE FAIL: /api/health returned {r.status_code}"
+                    )
                 r = httpx.get(
                     f"http://127.0.0.1:{backend.port}/api/market/status",
                     headers={"X-Panel-Token": token},
                     timeout=10,
                 )
                 if r.status_code != 200:
-                    print(f"SMOKE FAIL: /api/market/status returned {r.status_code}")
-                    return 1
+                    return _smoke_report(
+                        False, f"SMOKE FAIL: /api/market/status returned {r.status_code}"
+                    )
                 r = httpx.get(
                     f"http://127.0.0.1:{backend.port}/api/briefings",
                     headers={"X-Panel-Token": token},
                     timeout=10,
                 )
                 if r.status_code != 200:
-                    print(f"SMOKE FAIL: /api/briefings returned {r.status_code}")
-                    return 1
+                    return _smoke_report(
+                        False, f"SMOKE FAIL: /api/briefings returned {r.status_code}"
+                    )
                 r = httpx.get(
                     f"http://127.0.0.1:{backend.port}/api/templates/briefing",
                     headers={"X-Panel-Token": token},
                     timeout=10,
                 )
                 if r.status_code != 200:
-                    print(f"SMOKE FAIL: /api/templates/briefing returned {r.status_code}")
-                    return 1
-                print("SMOKE OK")
-                return 0
+                    return _smoke_report(
+                        False,
+                        f"SMOKE FAIL: /api/templates/briefing returned {r.status_code}",
+                    )
+                return _smoke_report(True, "SMOKE OK")
             finally:
                 backend.stop()
                 try:
@@ -202,8 +221,7 @@ def smoke() -> int:
                 except Exception:
                     pass
     except Exception as e:  # noqa: BLE001
-        print(f"SMOKE FAIL: {e!r}")
-        return 1
+        return _smoke_report(False, f"SMOKE FAIL: {e!r}")
     finally:
         for k, v in saved.items():
             if v is None:

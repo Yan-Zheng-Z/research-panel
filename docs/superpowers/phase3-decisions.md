@@ -25,3 +25,4 @@
 | Q19 | 快照遇到“缓存里的数据日期不等于目标交易日”时跳过而不是写入（已对 quote 的 `trade_date`、estimate 的 `as_of` 生效） | 收盘后补跑时 `refresh_quotes` 取的是今天、目标日可能是上一交易日；追加表写错就无法改，宁可留空；valuation/ranking/overview/managers 暂无日期可核对，仍按最新缓存写 | 补跑日可能缺 quote/estimate 快照；错的话改判定条件 |
 | Q20 | Task 12 允许修改 `desktop/tests/test_launcher.py`（计划的 Files 只写了 launcher 与打包 spec） | smoke 新增两个探针后必须有确定性测试覆盖顺序、鉴权、超时和失败退出；否则只能靠真实打包验证 | 一个测试文件；错的话删掉新增测试 |
 | Q21 | `research_panel.spec` 的 Anaconda DLL 清单显式加入 `libssl-3-x64.dll`、`libcrypto-3-x64.dll` | 实机打包后启动报 `ImportError: DLL load failed while importing _ssl`；venv 是 Anaconda Python，`_ssl.pyd` 的依赖在 `anaconda3\Library\bin`，PyInstaller 不会自动收集 | 两个 DLL；错的话打包版仍无法启动 |
+| Q22 | `smoke()` 在打包版失败时把原因写到 exe 同目录的 `smoke-result.txt`；`smoke_test.ps1` 读取并打印它 | 打包版是 `console=False`，`print` 没有控制台，用户只看到 `SMOKE FAIL: exit code 1`，无法定位；写文件后一条命令就能看到具体原因 | 一个输出文件；错的话 smoke 更难诊断 |

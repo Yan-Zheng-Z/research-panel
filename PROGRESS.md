@@ -17,7 +17,7 @@ Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗�
 | 1 | 骨架：工作空间、标的列表、持仓台账、设置、打包 | ✅ 已完成，已合并 master | `docs/superpowers/plans/2026-10-30-phase1-skeleton.md` | `docs/superpowers/phase1-decisions.md`（R1–R12） |
 | 2 | 标的档案（股票 / 基金 / ETF，含盘中行情、分时、K 线、财务、新闻公告研报、笔记） | ✅ 已完成，已合并 master（合并提交 `37f412f`） | `docs/superpowers/plans/2026-10-30-phase2-archive.md` | `docs/superpowers/phase2-decisions.md`（P1–P14） |
 | 2b | K 线 MACD + 5/15/30/60 分钟周期 | 📝 只有计划，**已并入第 3 阶段 Task 9–10**，不单独执行 | `docs/superpowers/plans/2026-10-30-phase2b-macd-minute-kline.md` | — |
-| 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ✅ Task 1–12 代码完成（`d17fa1c`），整分支审查问题已修复（见本次提交）；打包后 smoke 需在正常环境重跑 | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | `docs/superpowers/phase3-decisions.md`（Q1–Q20） |
+| 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ✅ **已完成并合并 master**（快进至 `dd81cd4`）；打包后 smoke 需在正常环境重跑 | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | `docs/superpowers/phase3-decisions.md`（Q1–Q20） |
 | 4 | 监控 / 基金筛选 | 未开始 | — | — |
 | 5 | AI 工作区、模板管理、资料库（RAG）、导出 | 未开始（设计规则已写进 spec §6.5） | — | — |
 
@@ -25,8 +25,8 @@ Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗�
 
 - 本地仓库，**没有远程，没有推送过**。用户明确说"先不推送"。
 - 分支：
-  - `master`：第 1、2 阶段代码，测试全绿。
-  - `phase3-briefing`（当前分支）：第 3 阶段 Task 1–12 已完成（代码提交 `d17fa1c`，其后 `2264925` 为进度文档），并已提交整分支审查修复 `fix: phase 3 final review findings (verification, lifecycle, template access)`。
+  - `master`（当前分支）：第 1、2、3 阶段代码，测试全绿（打包 smoke 待正常环境验证）。
+  - `phase3-briefing`：已快进合并进 master，可删除。
 - 用户的 GitHub 账号是 **Yan-Zheng-Z**；本机 `gh` 登录的是另一个账号 `zyz122302-lang`，**不要用它给本项目建仓库或推送**。
 - 测试基线：审查修复前 pytest 436 通过、vitest 102 通过；修复后 pytest 442 通过（+6 个后端回归测试）、vitest 105 通过（+3 个前端回归测试）。
 - 打包冒烟：本机 DSH 沙箱下 **未验证**（frozen exe 的 `tempfile` 0700 ACL 限制），需在正常环境重跑 `packaging/build.ps1` 与 `packaging/smoke_test.ps1`，确认 `SMOKE OK`。
@@ -34,10 +34,10 @@ Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗�
 
 ## 4. 下一步（按顺序）
 
-1. 用户已于 2026-10-31 批准第 3 阶段，在 `phase3-briefing` 分支上按计划 Task 1 → Task 12 依次执行（执行方式见 `AGENTS.md` 第 4 节）。
-   - **已完成**：Task 1–12 ✅（`d17fa1c`），整分支审查问题已修复并提交。
-   - 待用户在正常环境重跑 `packaging\build.ps1` 与 `packaging\smoke_test.ps1`，确认 `SMOKE OK`。
-2. 审查修复已完成，向用户汇报，**问过用户后**才合并到 master。
+1. 第 3 阶段已合并 master（2026-11-01，快进到 `dd81cd4`）。
+   - 待你在正常环境重跑 `packaging\build.ps1` 与 `packaging\smoke_test.ps1`，确认 `SMOKE OK`；本机沙箱的 `%TEMP%` ACL 与中文路径导致 frozen exe 启动失败。
+   - 若要用真实 DeepSeek Key 验证晨报 AI 部分：在设置里填 Key、打开“外部大模型”，生成一次后抽查引用、红标和复核结果。
+2. 下一阶段是第 4 阶段（组合监控 / 基金筛选），尚未开始。
 
 ## 5. 第 3 阶段已定的关键事项（执行时别改）
 

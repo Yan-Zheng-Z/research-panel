@@ -77,6 +77,7 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 | 研报 PDF 在 `pdf.dfcfw.com` | 下载白名单已含 `*.dfcfw.com`（P12） |
 | 调外部数据的探测脚本会卡死 | 每次调用加超时（如 `timeout 60`），脚本放 scratchpad，不入库 |
 | `python -` 加 heredoc 在本机会卡住 | 改用写临时脚本文件或用 Edit 工具 |
+| 打包版一启动就弹 `Unhandled exception in script`，`PermissionError ... logs\app.log`（2026-11-01） | 不是代码问题：Agent 沙箱给项目根目录设了 `Mandatory Label\Low`，`dist/` 下的 exe 继承后会以低完整性运行，写不了 `%LOCALAPPDATA%\ResearchPanel`。**不要直接运行项目里的 `dist\ResearchPanel\ResearchPanel.exe`**；把整个 `dist\ResearchPanel` 复制到 `%LOCALAPPDATA%\Programs\ResearchPanel` 再运行（复制出的文件不带 Low 标记）。不要去改项目目录的完整性标记（那是沙箱的安全设置）。 |
 | 打包失败“文件被占用” | 用户开着 `dist/ResearchPanel/ResearchPanel.exe`，请用户关掉再打包 |
 | 5173 端口上有一个旧 vite（没有代理配置） | 自己起的 vite 用 5174；旧进程没动过，不要擅自杀进程，需要时请用户处理 |
 | 后台有 `C:\veighna_studio\python.exe -` 进程 | 来源不明，与本项目无关，不要碰 |

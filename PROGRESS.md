@@ -42,7 +42,8 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 - 打包：`dist/ResearchPanel/ResearchPanel.exe` 与 `dist/ResearchPanel-portable.zip` 已用最新代码重建；打包 exe 以 `--smoke` 直接运行返回 **`SMOKE OK`**（2026-11-01）。`packaging/smoke_test.ps1` 已改成会打印失败原因，建议用户在正常 PowerShell 里再复跑一次确认。
 - 已知偶发失败：`test_search_returns_both_for_colliding_code`（约 2/20），原因见第 6 节，不是新改动导致。
 - 已知偶发失败（前端）：`BriefingPage.test.tsx` 的“生成中轮询状态，完成后刷新”约 1/5 失败（停止轮询的 40ms 时序断言），master 原代码上同样复现，未修。
-- **分支 `fix-after-phase3`（2026-11-01，未合并 master）**：用户试用后提出的三项修正，决定记录见 `phase3-decisions.md` Q25–Q27：
+- **分支 `fix-after-phase3`（2026-11-01，用户同意后已快进合并到 master 并删除分支）**：用户试用后提出的修正，决定记录见 `phase3-decisions.md` Q25–Q27：
+  - `ad9dd9a` 修复档案“我的持仓”白屏（持仓接口的 account 是 `{id,name}` 对象，前端当文字渲染导致整页崩溃；第 2 阶段遗留）；基金单位成本显示 4 位小数
   - `45de7ce` 晨报启动即生成，不限交易日（Q25）
   - `79f9aa7` 左侧持仓行“移除”（Q26，新接口 `DELETE /api/positions/{id}?account_id=`）
   - `f32d757` 场外基金买卖按金额 + 份额录入（Q27）

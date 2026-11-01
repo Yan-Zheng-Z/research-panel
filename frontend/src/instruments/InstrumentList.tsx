@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, Tag } from 'antd'
+import { Button, Popconfirm, Tag } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import { KIND_LABEL, type Instrument, type PositionRow, type WatchItem } from '../api/types'
@@ -7,7 +7,15 @@ import { invalidateLedger } from '../format'
 import { useSelection } from '../state/selection'
 import { AddInstrumentDialog } from './AddInstrumentDialog'
 
-function Row({ inst, closed, onRemove }: { inst: Instrument; closed?: boolean; onRemove?: () => void }) {
+type RowProps = {
+  inst: Instrument
+  closed?: boolean
+  onRemove?: () => void
+  /** 持仓行：删除前二次确认的文字 */
+  confirm?: string
+}
+
+function Row({ inst, closed, onRemove, confirm }: RowProps) {
   const { selected, select } = useSelection()
   const active = selected?.id === inst.id
   return (
@@ -30,7 +38,16 @@ function Row({ inst, closed, onRemove }: { inst: Instrument; closed?: boolean; o
       </span>
       <Tag style={{ margin: 0 }}>{KIND_LABEL[inst.kind]}</Tag>
       {closed && <Tag style={{ margin: 0 }}>已清仓</Tag>}
-      {onRemove && (
+      {onRemove && confirm && (
+        <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+          <Popconfirm title={confirm} okText="确认移除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={onRemove}>
+            <Button size="small" type="text">
+              移除
+            </Button>
+          </Popconfirm>
+        </span>
+      )}
+      {onRemove && !confirm && (
         <Button
           size="small"
           type="text"
@@ -55,6 +72,11 @@ export function InstrumentList() {
     mutationFn: (id: number) => api('/api/watchlist/' + id, { method: 'DELETE' }),
     onSuccess: () => invalidateLedger(qc),
   })
+  const removeHolding = useMutation({
+    mutationFn: (p: PositionRow) =>
+      api(`/api/positions/${p.instrument.id}?account_id=${p.account.id}`, { method: 'DELETE' }),
+    onSuccess: () => invalidateLedger(qc),
+  })
 
   const rows = Array.isArray(positions.data) ? positions.data : []
   const watchList = Array.isArray(watch.data) ? watch.data : []
@@ -75,7 +97,13 @@ export function InstrumentList() {
         <div key={account}>
           <div className="g-muted" style={{ fontSize: 12, margin: '10px 0 4px' }}>{account}</div>
           {list.map((p) => (
-            <Row key={p.instrument.id} inst={p.instrument} closed={p.closed} />
+            <Row
+              key={p.instrument.id}
+              inst={p.instrument}
+              closed={p.closed}
+              onRemove={() => removeHolding.mutate(p)}
+              confirm={`删除「${p.instrument.name}」在「${p.account.name}」下的全部流水？删除后不能恢复。`}
+            />
           ))}
         </div>
       ))}

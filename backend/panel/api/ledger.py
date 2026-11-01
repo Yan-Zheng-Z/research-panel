@@ -154,6 +154,17 @@ def tx_delete(tx_id: int, request: Request):
     return {"ok": True}
 
 
+@router.delete("/api/positions/{instrument_id}")
+def position_remove(instrument_id: int, account_id: int, request: Request):
+    """从持仓里移除：删除该标的在该账户下的全部流水。"""
+    ctx = request.app.state.ctx
+    with ctx.lock:
+        n = repo.delete_position(ctx.conn, instrument_id, account_id)
+    if n == 0:
+        raise ApiError(404, "该账户下没有这个标的的流水")
+    return {"ok": True, "deleted": n}
+
+
 @router.get("/api/positions")
 def positions(request: Request):
     ctx = request.app.state.ctx

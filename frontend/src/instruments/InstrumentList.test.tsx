@@ -62,3 +62,24 @@ test('groups holdings by account, greys closed, lists watchlist, refetches after
   expect(await screen.findByText('研究空间标的')).toBeVisible()
   expect(screen.queryByText('浦发银行')).not.toBeInTheDocument()
 })
+
+test('持仓行可移除：二次确认后删除该账户下的流水', async () => {
+  state.current = 'w1'
+  const { api } = await import('../api/client')
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={qc}>
+      <SelectionProvider>
+        <InstrumentList />
+      </SelectionProvider>
+    </QueryClientProvider>,
+  )
+  expect(await screen.findByText('浦发银行')).toBeVisible()
+  const removes = screen.getAllByRole('button', { name: '移除' })
+  expect(removes).toHaveLength(2)
+  await userEvent.click(removes[0])
+  expect(await screen.findByText(/删除「浦发银行」在「东兴证券」下的全部流水/)).toBeInTheDocument()
+  expect(api).not.toHaveBeenCalledWith('/api/positions/1?account_id=1', { method: 'DELETE' })
+  await userEvent.click(screen.getByRole('button', { name: '确认移除' }))
+  expect(api).toHaveBeenCalledWith('/api/positions/1?account_id=1', { method: 'DELETE' })
+})

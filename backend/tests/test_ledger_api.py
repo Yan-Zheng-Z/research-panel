@@ -113,3 +113,21 @@ def test_dividend_and_split_flow(client, stock_id, account_id):
     (pos,) = client.get("/api/positions").json()
     assert pos["quantity"] == "130.0000" and pos["realized_pnl"] == "20.0000"
     assert pos["diluted_total"] == "1280.0000"
+
+
+def test_remove_position_deletes_only_that_account(client, stock_id, account_id):
+    other = client.get("/api/accounts").json()[1]["id"]
+    buy(client, stock_id, account_id, q="10")
+    sell(client, stock_id, account_id, "4")
+    buy(client, stock_id, other, q="5")
+    r = client.delete(f"/api/positions/{stock_id}?account_id={account_id}")
+    assert r.status_code == 200 and r.json() == {"ok": True, "deleted": 2}
+    left = client.get("/api/transactions").json()
+    assert [t["account_id"] for t in left] == [other]
+    pos = client.get("/api/positions").json()
+    assert [(p["account"]["id"], p["quantity"]) for p in pos] == [(other, "5.0000")]
+
+
+def test_remove_position_missing_404(client, stock_id, account_id):
+    r = client.delete(f"/api/positions/{stock_id}?account_id={account_id}")
+    assert r.status_code == 404 and r.json()["message"] == "该账户下没有这个标的的流水"

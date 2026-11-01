@@ -109,6 +109,16 @@ def delete_tx(conn, tx_id: int) -> bool:
     return True
 
 
+def delete_position(conn, instrument_id: int, account_id: int) -> int:
+    """Delete every transaction of one instrument in one account; returns the count."""
+    cur = conn.execute(
+        "DELETE FROM transactions WHERE instrument_id=? AND account_id=?",
+        (instrument_id, account_id),
+    )
+    conn.commit()
+    return cur.rowcount
+
+
 def positions(conn) -> list[PositionRow]:
     pairs = conn.execute(
         "SELECT DISTINCT t.account_id, i.code, i.id AS instrument_id"

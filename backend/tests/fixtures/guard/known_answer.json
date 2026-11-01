@@ -373,5 +373,44 @@
       }
     ],
     "expect": [{"raw": "0.85%", "status": "verified"}]
+  },
+  {
+    "text": "营收增长 15%[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "news",
+        "title": "三季度营收增长 15%",
+        "time": "2026-10-30 07:30:00",
+        "text": "公司发布三季报。"
+      }
+    ],
+    "expect": [{"raw": "15%", "status": "verified"}]
+  },
+  {
+    "text": "营收 1.2 亿美元[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "market",
+        "title": "财务数据",
+        "time": "2026-10-30",
+        "text": "营业收入 1.2 亿元"
+      }
+    ],
+    "expect": [{"raw": "1.2 亿美元", "status": "unverified", "reason": "来源中未找到该数字"}]
+  },
+  {
+    "text": "项目周期 3 年[1]。",
+    "sources": [
+      {
+        "id": 1,
+        "kind": "notice",
+        "title": "项目公告",
+        "time": "2026-10-30",
+        "text": "项目建设周期 3 个月"
+      }
+    ],
+    "expect": [{"raw": "3 年", "status": "unverified", "reason": "来源中未找到该数字"}]
   }
 ]

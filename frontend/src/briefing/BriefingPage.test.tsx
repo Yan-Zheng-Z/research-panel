@@ -19,6 +19,8 @@ const state = vi.hoisted(() => ({
   extraDay: false,
   failStrip: false,
   recordFetchError: null as string | null,
+  recordCalls: 0,
+  background: false,
 }))
 
 vi.mock('../api/client', () => ({
@@ -100,10 +102,22 @@ vi.mock('../api/client', () => ({
       state.record = restoreRecord(state.record!)
       return state.record
     }
+    if (path === '/api/templates/briefing') {
+      return {
+        id: 'briefing',
+        kind: 'briefing',
+        name: '晨报',
+        params: { highlight_count: 4, tone: '', focus: '', extra: '', model: null },
+        builtin: 1,
+        updated_at: '2026-10-01 00:00:00',
+      }
+    }
     if (state.recordFetchError) {
       throw Object.assign(new Error(state.recordFetchError), { status: 500 })
     }
     if (path === `/api/briefings/${DAY}`) {
+      state.recordCalls += 1
+      if (state.background && state.recordCalls >= 2) state.generated = true
       if (state.workspace !== 'w1' || !state.generated || state.record === null) {
         throw Object.assign(new Error('当天没有晨报'), { status: 404 })
       }
@@ -352,7 +366,7 @@ function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(
     <QueryClientProvider client={qc}>
-      <BriefingPage pollIntervalMs={10} />
+      <BriefingPage pollIntervalMs={10} recordPollIntervalMs={10} />
     </QueryClientProvider>,
   )
   return { ...view, qc }
@@ -376,6 +390,8 @@ beforeEach(() => {
   state.extraDay = false
   state.failStrip = false
   state.recordFetchError = null
+  state.recordCalls = 0
+  state.background = false
 })
 
 it('显示五个板块且顺序正确', async () => {
@@ -552,4 +568,31 @@ it('记录读取失败时显示错误而不是尚未生成', async () => {
   renderPage()
   expect(await screen.findByText('晨报读取失败')).toBeInTheDocument()
   expect(screen.queryByText('今天的晨报尚未生成')).toBeNull()
+})
+
+it('空状态也能打开模板设置', async () => {
+  state.generated = false
+  const user = userEvent.setup()
+  renderPage()
+  expect(await screen.findByText('今天的晨报尚未生成')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '模板设置' }))
+  expect(await screen.findByText('晨报模板设置')).toBeInTheDocument()
+  expect(await screen.findByText('要点条数')).toBeInTheDocument()
+})
+
+it('后台任务完成后自动发现晨报', async () => {
+  state.generated = false
+  state.background = true
+  renderPage()
+  expect(await screen.findByText('今日要点', {}, { timeout: 3000 })).toBeInTheDocument()
+  expect(state.recordCalls).toBeGreaterThanOrEqual(2)
+})
+
+it('持仓新闻重要性为空时显示未分类', async () => {
+  const record = makeRecord()
+  record.content.holdings[0].news[0].importance = null
+  state.record = record
+  renderPage()
+  expect(await screen.findByText('未分类')).toBeInTheDocument()
+  expect(screen.queryByText('一般')).toBeNull()
 })

@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from panel import clock, workspaces
+from panel import clock, settings_store, workspaces
 from panel.ai import guard
 from panel.api import briefing as briefing_api
 from panel.briefing import repo, service
@@ -149,6 +149,26 @@ def test_generate_only_today_and_trading_day(client, monkeypatch):
     assert ok.status_code == 202
     assert ok.json() == {"started": True}
     assert started == [(DAY, "manual")]
+
+
+def test_generate_rejected_when_akshare_disabled(ctx, client, monkeypatch):
+    monkeypatch.setattr(clock, "today_cn", lambda: TODAY)
+    monkeypatch.setattr(
+        briefing_api, "load_calendar", lambda conn, lock=None: Calendar({TODAY})
+    )
+    with ctx.lock:
+        settings_store.set_many(ctx.conn, {"network.akshare_enabled": False})
+    started = []
+    monkeypatch.setattr(
+        service,
+        "generate_in_background",
+        lambda ctx, day, reason: started.append((day, reason)) or True,
+    )
+
+    blocked = client.post(f"/api/briefings/{DAY}/generate")
+    assert blocked.status_code == 422
+    assert blocked.json()["message"] == "联网取数已在设置中关闭"
+    assert started == []
 
 
 def test_strip_and_restore(ctx, client):

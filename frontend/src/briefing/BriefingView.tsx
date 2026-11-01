@@ -159,7 +159,11 @@ function NewsRow({ item, sources }: { item: HoldingNewsItem; sources: Source[] }
   return (
     <div style={{ padding: '6px 0', borderBottom: '1px solid rgba(127, 127, 127, 0.16)' }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
-        <Tag color={item.importance === '重要' ? 'red' : 'default'}>{item.importance ?? '一般'}</Tag>
+        {item.importance == null ? (
+          <Tag>未分类</Tag>
+        ) : (
+          <Tag color={item.importance === '重要' ? 'red' : 'default'}>{item.importance}</Tag>
+        )}
         {item.url ? (
           <a
             href={item.url}

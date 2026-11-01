@@ -301,6 +301,19 @@ def test_catch_up_once_per_day(ctx, runner_at, monkeypatch):
     assert calls == [("2026-10-30", "auto")]
 
 
+def test_briefing_retries_stale_running_row(ctx, runner_at, monkeypatch):
+    """A persisted running row with no live run is a crashed attempt, not "done"."""
+    calls = []
+    _patch_briefing(monkeypatch, calls)
+    with ctx.lock:
+        briefing_repo.save(
+            ctx.conn, "2026-10-30", {**_briefing_record(), "status": "running"}
+        )
+    r = runner_at("2026-10-30T10:00:00")
+    assert "briefing" in r.tick()
+    assert calls == [("2026-10-30", "auto")]
+
+
 def test_default_runner_clock_is_beijing(cn_clock):
     cn_clock.now = datetime(2026, 11, 2, 21, 30)
     n = runner_mod.beijing_now()

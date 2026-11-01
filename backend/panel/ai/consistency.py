@@ -88,13 +88,15 @@ def review_highlights(
     omitted: dict | None = None,
     usage=None,
     expected_ws: str | None = None,
-) -> list[dict]:
+) -> tuple[list[dict], bool]:
     """Ask the model to re-check each highlight against only the sources it cites.
 
     The prompt contains both the cited sources and the indexed highlight texts, so the
     model can answer per index instead of guessing. Raises :class:`LlmError` (Chinese
     ``message``) when the model is unavailable, truncated or returns unparseable JSON.
-    ``omitted["review"]`` accumulates the sources dropped to stay inside the budget.
+    Returns ``(verdicts, ran)``; ``ran`` is False when every cited source is missing or
+    was dropped by the budget, so no review call happened.  ``omitted["review"]``
+    accumulates the sources dropped to stay inside the budget.
     """
     del settings, api_key  # llm.service reads both under the workspace lock itself
     wanted = []
@@ -102,11 +104,11 @@ def review_highlights(
         wanted.extend(cited_ids(str(item.get("text") or "")))
     wanted = list(dict.fromkeys(wanted))
     if not wanted:
-        return []
+        return [], False
     by_id = {source.id: source for source in sources}
     candidates = [by_id[source_id] for source_id in wanted if source_id in by_id]
     if not candidates:
-        return []
+        return [], False
 
     base_messages = _messages([], highlights)
     budget = REVIEW_BUDGET - estimate_messages(base_messages) - 8
@@ -117,7 +119,7 @@ def review_highlights(
     if omitted is not None:
         omitted["review"] = omitted.get("review", 0) + dropped
     if not selected:
-        return []
+        return [], False
 
     if expected_ws is not None:
         with ctx.lock:
@@ -141,7 +143,7 @@ def review_highlights(
     if result.truncated:
         raise LlmError("bad_response", "大模型输出不完整，请重试")
     try:
-        return _normalize(guard.parse_json(result.text))
+        return _normalize(guard.parse_json(result.text)), True
     except ValueError:
         try:
             retry = llm_service.call(
@@ -160,6 +162,6 @@ def review_highlights(
         if retry.truncated:
             raise LlmError("bad_response", "大模型输出不完整，请重试") from None
         try:
-            return _normalize(guard.parse_json(retry.text))
+            return _normalize(guard.parse_json(retry.text)), True
         except ValueError:
             raise LlmError("bad_response") from None

@@ -167,7 +167,15 @@ class JobRunner:
             if self.ctx.workspace_id != ws or self.ctx.conn is None:
                 return False
             row = briefing_repo.get(self.ctx.conn, today.isoformat())
-        return row is None or row["status"] not in ("running", "done")
+        if row is None:
+            return True
+        if row["status"] == "done":
+            return False
+        if row["status"] == "running":
+            # A persisted "running" row without a live in-memory run is a crashed
+            # attempt; status() reports "error" for it, so today's catch-up may retry.
+            return briefing_service.status(self.ctx, today.isoformat())["state"] == "error"
+        return True
 
     @staticmethod
     def _post_close_target(calendar, local: datetime) -> date:

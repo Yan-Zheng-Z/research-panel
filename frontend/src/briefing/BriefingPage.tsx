@@ -27,10 +27,11 @@ function beijingToday(): string {
 type BodyProps = {
   workspace: string
   pollIntervalMs: number
+  recordPollIntervalMs: number
   onOpenTemplate?: () => void
 }
 
-function BriefingBody({ workspace, pollIntervalMs, onOpenTemplate }: BodyProps) {
+function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenTemplate }: BodyProps) {
   const qc = useQueryClient()
   const [picked, setPicked] = useState<string | null>(null)
   // 一次生成尝试只属于“某天 + 某个工作空间”；切换后不再沿用
@@ -57,6 +58,14 @@ function BriefingBody({ workspace, pollIntervalMs, onOpenTemplate }: BodyProps) 
     queryKey: ['briefing', day],
     queryFn: () => api<BriefingRecord>(`/api/briefings/${day}`),
     retry: false,
+    refetchInterval: (query) => {
+      if (day !== today || !tradingDay) return false
+      const data = query.state.data
+      if (data !== undefined && data.status !== 'running') return false
+      const error = query.state.error
+      if (error && statusOf(error) !== 404) return false
+      return recordPollIntervalMs
+    },
   })
 
   const record = statusOf(recordQuery.error) === 404 ? undefined : recordQuery.data
@@ -188,6 +197,13 @@ function BriefingBody({ workspace, pollIntervalMs, onOpenTemplate }: BodyProps) 
         })}
       </aside>
       <div style={{ flex: 1, minWidth: 0, height: '100%', overflow: 'auto', padding: 16, boxSizing: 'border-box' }}>
+        {!(record && !recordRunning) && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
+            <Button size="small" onClick={openTemplate}>
+              模板设置
+            </Button>
+          </div>
+        )}
         {record && !recordRunning ? (
           <BriefingView
             record={record}
@@ -235,10 +251,13 @@ function BriefingBody({ workspace, pollIntervalMs, onOpenTemplate }: BodyProps) 
 
 export function BriefingPage({
   pollIntervalMs = 2000,
+  recordPollIntervalMs = 5000,
   onOpenTemplate,
 }: {
   /** 测试注入更短的轮询间隔；正式界面用 2 秒 */
   pollIntervalMs?: number
+  /** 今天尚无终止晨报时低频检查后台任务写库结果的间隔；正式界面用 5 秒 */
+  recordPollIntervalMs?: number
   onOpenTemplate?: () => void
 }) {
   // 与 Shell 共用 ['workspaces'] 缓存；用工作空间 id 做 key，切换时丢弃全部页面状态
@@ -253,6 +272,7 @@ export function BriefingPage({
       key={workspace}
       workspace={workspace}
       pollIntervalMs={pollIntervalMs}
+      recordPollIntervalMs={recordPollIntervalMs}
       onOpenTemplate={onOpenTemplate}
     />
   )

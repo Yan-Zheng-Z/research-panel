@@ -407,7 +407,7 @@ def _highlight_section(
         return section
     _ensure_workspace(ctx, expected_ws)
     try:
-        results = consistency.review_highlights(
+        results, reviewed = consistency.review_highlights(
             ctx,
             settings,
             api_key,
@@ -420,7 +420,8 @@ def _highlight_section(
     except LlmError as exc:
         section["error"] = exc.message
         return section
-    section["consistency_done"] = True
+    if reviewed:
+        section["consistency_done"] = True
     by_index = {item["index"]: item for item in results}
     for index, item in enumerate(section["items"], start=1):
         verdict = by_index.get(index)

@@ -17,7 +17,7 @@ Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗�
 | 1 | 骨架：工作空间、标的列表、持仓台账、设置、打包 | ✅ 已完成，已合并 master | `docs/superpowers/plans/2026-10-30-phase1-skeleton.md` | `docs/superpowers/phase1-decisions.md`（R1–R12） |
 | 2 | 标的档案（股票 / 基金 / ETF，含盘中行情、分时、K 线、财务、新闻公告研报、笔记） | ✅ 已完成，已合并 master（合并提交 `37f412f`） | `docs/superpowers/plans/2026-10-30-phase2-archive.md` | `docs/superpowers/phase2-decisions.md`（P1–P14） |
 | 2b | K 线 MACD + 5/15/30/60 分钟周期 | 📝 只有计划，**已并入第 3 阶段 Task 9–10**，不单独执行 | `docs/superpowers/plans/2026-10-30-phase2b-macd-minute-kline.md` | — |
-| 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ✅ **12 个 Task 代码完成**（`d17fa1c`）；整分支审查中；打包后 smoke 需在正常环境重跑 | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | `docs/superpowers/phase3-decisions.md`（Q1–Q20） |
+| 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ✅ Task 1–12 代码完成（`d17fa1c`），整分支审查问题已修复（见本次提交）；打包后 smoke 需在正常环境重跑 | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | `docs/superpowers/phase3-decisions.md`（Q1–Q20） |
 | 4 | 监控 / 基金筛选 | 未开始 | — | — |
 | 5 | AI 工作区、模板管理、资料库（RAG）、导出 | 未开始（设计规则已写进 spec §6.5） | — | — |
 
@@ -26,17 +26,18 @@ Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗�
 - 本地仓库，**没有远程，没有推送过**。用户明确说"先不推送"。
 - 分支：
   - `master`：第 1、2 阶段代码，测试全绿。
-  - `phase3-briefing`（当前分支）：比 master 多 7 个**纯文档**提交（第 2b、3 阶段计划、spec §6.5 / §7.3 / §8.2 的补充）。外加本交接文档。
+  - `phase3-briefing`（当前分支）：第 3 阶段 Task 1–12 已完成（代码提交 `d17fa1c`，其后 `2264925` 为进度文档），并已提交整分支审查修复 `fix: phase 3 final review findings (verification, lifecycle, template access)`。
 - 用户的 GitHub 账号是 **Yan-Zheng-Z**；本机 `gh` 登录的是另一个账号 `zyz122302-lang`，**不要用它给本项目建仓库或推送**。
-- 测试基线（master 与 phase3-briefing 相同）：pytest 328 通过；vitest 69 通过；`packaging/build.ps1` 打包 + `packaging/smoke_test.ps1` 冒烟通过。
+- 测试基线：审查修复前 pytest 436 通过、vitest 102 通过；修复后 pytest 442 通过（+6 个后端回归测试）、vitest 105 通过（+3 个前端回归测试）。
+- 打包冒烟：本机 DSH 沙箱下 **未验证**（frozen exe 的 `tempfile` 0700 ACL 限制），需在正常环境重跑 `packaging/build.ps1` 与 `packaging/smoke_test.ps1`，确认 `SMOKE OK`。
 - 已知偶发失败：`test_search_returns_both_for_colliding_code`（约 2/20），原因见第 6 节，不是新改动导致。
 
 ## 4. 下一步（按顺序）
 
 1. 用户已于 2026-10-31 批准第 3 阶段，在 `phase3-briefing` 分支上按计划 Task 1 → Task 12 依次执行（执行方式见 `AGENTS.md` 第 4 节）。
-   - **已完成**：Task 1–12 ✅（最新提交 `d17fa1c`）。
+   - **已完成**：Task 1–12 ✅（`d17fa1c`），整分支审查问题已修复并提交。
    - 待用户在正常环境重跑 `packaging\build.ps1` 与 `packaging\smoke_test.ps1`，确认 `SMOKE OK`。
-2. 全部完成后做整分支审查，向用户汇报，**问过用户后**才合并到 master。
+2. 审查修复已完成，向用户汇报，**问过用户后**才合并到 master。
 
 ## 5. 第 3 阶段已定的关键事项（执行时别改）
 

@@ -547,6 +547,27 @@ def test_consistency_review_applied(llm_ctx, monkeypatch):
     assert item["consistency_reason"] == "与资料不符"
 
 
+def test_consistency_not_done_when_review_could_not_run(llm_ctx, monkeypatch):
+    """No cited source is available, so the review model is never called."""
+    fake = FakeChat(highlights=["今日要点[99]"])
+    monkeypatch.setattr(llm_client, "chat", fake)
+    source = _source(1, title="【贵州茅台】业绩", text="营收 100")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+    )
+    content = run(
+        llm_ctx,
+        collected,
+        _template(),
+        _settings(llm_ctx),
+        "sk-test-000000000000",
+    )
+    assert "briefing.review" not in fake.scenes
+    assert content["highlights"]["consistency_done"] is False
+    assert content["highlights"]["items"][0]["consistent"] is None
+
+
 def test_quota_reached_reason_shown(llm_ctx, monkeypatch):
     monkeypatch.setattr(llm_client, "chat", FakeChat(error=LlmError("quota")))
     source = _source(1, title="【贵州茅台】业绩", text="营收 100")
@@ -767,7 +788,7 @@ def test_omitted_review_count(llm_ctx, monkeypatch):
         for sid in (1, 2, 3)
     ]
     omitted = {"classify": 0, "highlights": 0, "review": 0}
-    out = consistency.review_highlights(
+    out, ran = consistency.review_highlights(
         llm_ctx,
         _settings(llm_ctx),
         "sk-test-000000000000",
@@ -776,7 +797,19 @@ def test_omitted_review_count(llm_ctx, monkeypatch):
         omitted=omitted,
     )
     assert out == []
+    assert ran is False
     assert omitted["review"] == 3
+
+
+def test_empty_macro_frame_is_not_a_failure(collect_ctx, monkeypatch):
+    monkeypatch.setattr(
+        briefing_collect.briefing_sources,
+        "fetch_macro_calendar",
+        lambda day: pd.DataFrame(),
+    )
+    collected = briefing_collect.gather(collect_ctx, NOW)
+    assert "macro" not in collected.errors
+    assert collected.macro == []
 
 
 def test_collect_failure_is_isolated(collect_ctx, monkeypatch):

@@ -217,6 +217,7 @@ def _macro_sources(settings: dict, today: date) -> tuple[list[Source], str | Non
             "briefing.macro",
             lambda: briefing_sources.fetch_macro_calendar(today),
             settings=settings,
+            allow_empty=True,
         )
     except DataUnavailable as exc:
         return [], f"宏观日历取数失败：{exc.reason}"

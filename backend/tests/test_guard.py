@@ -44,9 +44,39 @@ def test_unit_conversion_yi_to_yuan():
     checks = guard.verify("营收 1.2 亿元[1]", sources)
     assert len(checks) == 1
     assert checks[0].raw == "1.2 亿元"
-    assert checks[0].unit == "亿"
+    assert checks[0].unit == "亿元"
     assert checks[0].status == "verified"
     assert checks[0].reason is None
+
+
+def test_number_only_in_source_title_is_verified():
+    sources = [
+        guard.Source(
+            id=1,
+            kind="news",
+            title="三季度营收增长 15%",
+            time="2026-10-30 07:30:00",
+            text="公司发布三季报。",
+        )
+    ]
+    checks = guard.verify("营收增长 15%[1]。", sources)
+    assert len(checks) == 1
+    assert checks[0].raw == "15%"
+    assert checks[0].status == "verified"
+    assert checks[0].reason is None
+
+
+def test_currency_and_time_units_do_not_cross_match():
+    usd = guard.verify(
+        "营收 1.2 亿美元[1]。",
+        [guard.Source(id=1, kind="market", title="财务", time="2026-10-30", text="营收 1.2 亿元")],
+    )
+    years = guard.verify(
+        "项目周期 3 年[1]。",
+        [guard.Source(id=1, kind="notice", title="项目", time="2026-10-30", text="项目周期 3 个月")],
+    )
+    assert [check.status for check in usd] == ["unverified"]
+    assert [check.status for check in years] == ["unverified"]
 
 
 def test_strip_unverified_replaces_only_bad_numbers():

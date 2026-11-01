@@ -59,9 +59,9 @@ _NUMBER_RE = re.compile(
     r"(?P<sign>[+\-])?"
     r"(?P<number>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(?:\s*(?:"
-    r"(?P<scale>万亿|亿|万|千)(?:美元|元)?"
+    r"(?P<scale>万亿|亿|万|千)(?P<scale_currency>美元|元)?"
     r"|(?P<currency>美元|元)"
-    r"|(?P<unit>个百分点|％|%|‰|bp|点|倍|手|股|次|年|月|日)"
+    r"|(?P<unit>个百分点|个月|％|%|‰|bp|点|倍|手|股|次|年|月|日)"
     r"))?",
     re.IGNORECASE,
 )
@@ -190,11 +190,13 @@ def extract_numbers(text: str) -> list[tuple[int, int, str, float, str]]:
         if match.group("sign") == "-":
             value = -value
         if match.group("scale"):
-            unit = match.group("scale")
+            unit = match.group("scale") + (match.group("scale_currency") or "")
         elif match.group("currency"):
             unit = match.group("currency")
         elif match.group("unit"):
             unit = match.group("unit")
+            if unit == "个月":
+                unit = "月"
             unit = "%" if unit == "％" else unit.lower()
         else:
             unit = ""
@@ -215,25 +217,64 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
 
 
 def _source_numbers(source: Source) -> list[tuple[int, int, str, float, str]]:
-    text = source.text
+    """Every number the model can see for this source.
+
+    The model receives the rendered header (time and title) as well as the body, so a
+    headline number must verify even when it never appears in the article text.
+    """
+    parts = [source.title or "", source.time or ""]
+    if source.text:
+        parts.append(source.text)
     if source.fields:
-        table = "\n".join(f"{key}: {value}" for key, value in source.fields.items())
-        text = f"{text}\n{table}" if text else table
-    return extract_numbers(text)
+        parts.append("\n".join(f"{key}: {value}" for key, value in source.fields.items()))
+    return extract_numbers("\n".join(parts))
+
+
+_CURRENCY_FAMILY = {"元": "currency_cny", "美元": "currency_usd"}
+_TIME_FAMILY = {"年": "time_year", "月": "time_month", "日": "time_day"}
+_OTHER_FAMILY = {
+    "点": "unit_point",
+    "倍": "unit_multiple",
+    "手": "unit_lot",
+    "股": "unit_share",
+    "次": "unit_time",
+}
+
+
+def _unit_factor(unit: str) -> tuple[float, str]:
+    """Split a raw unit into its magnitude multiplier and its unit family.
+
+    Scale prefixes (万亿/亿/万/千) only multiply; the remaining suffix decides the
+    family so that 美元 never matches 元 and 年 never matches 月.  A bare number is
+    ``numeric`` and may still match any source unit of the same magnitude.
+    """
+    if unit == "%":
+        return 0.01, "percent"
+    if unit == "‰":
+        return 0.001, "percent"
+    if unit == "个百分点":
+        return 1.0, "pp"
+    if unit == "bp":
+        return 0.01, "pp"
+    factor = 1.0
+    rest = unit
+    for scale, multiplier in _SCALE.items():
+        if rest.startswith(scale):
+            factor = multiplier
+            rest = rest[len(scale) :]
+            break
+    if rest in _CURRENCY_FAMILY:
+        return factor, _CURRENCY_FAMILY[rest]
+    if rest in _TIME_FAMILY:
+        return factor, _TIME_FAMILY[rest]
+    if rest in _OTHER_FAMILY:
+        return factor, _OTHER_FAMILY[rest]
+    return factor, "numeric"
 
 
 def _normalized(value: float, unit: str) -> tuple[float, str]:
-    if unit == "%":
-        return value / 100.0, "percent"
-    if unit == "‰":
-        return value / 1000.0, "percent"
-    if unit == "个百分点":
-        return value, "pp"
-    if unit == "bp":
-        return value * 0.01, "pp"
-    if unit in _SCALE:
-        return value * _SCALE[unit], "numeric"
-    return value, "numeric"
+    factor, family = _unit_factor(unit)
+    return value * factor, family
 
 
 def _tolerance(raw: str, value: float, unit: str) -> float:
@@ -242,15 +283,8 @@ def _tolerance(raw: str, value: float, unit: str) -> float:
     number = match.group("number").replace(",", "") if match else "0"
     decimals = len(number.split(".")[1]) if "." in number else 0
     base = 0.5 * 10**-decimals
-    if unit in _SCALE:
-        base *= _SCALE[unit]
-    elif unit == "%":
-        base /= 100
-    elif unit == "‰":
-        base /= 1000
-    elif unit == "bp":
-        base *= 0.01
-    return max(base, abs(_normalized(value, unit)[0]) * 1e-9)
+    factor, _ = _unit_factor(unit)
+    return max(base * factor, abs(_normalized(value, unit)[0]) * 1e-9)
 
 
 def _matches(
@@ -269,10 +303,7 @@ def _matches(
 
     normalized, family = _normalized(value, unit)
     candidate_normalized, candidate_family = _normalized(candidate_value, candidate_unit)
-    compatible = family == candidate_family or {family, candidate_family} == {
-        "percent",
-        "numeric",
-    }
+    compatible = family == candidate_family or "numeric" in (family, candidate_family)
     if not compatible:
         return False
     return abs(normalized - candidate_normalized) <= _tolerance(raw, value, unit)

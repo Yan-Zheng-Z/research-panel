@@ -20,6 +20,8 @@ export function HoldingTab({ instrument }: { instrument: Instrument }) {
   const [adding, setAdding] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const id = instrument.id
+  // 场外基金的单位成本按净值口径显示 4 位小数
+  const unitKind: PriceKind | null = instrument.kind === 'fund' ? 'nav' : null
 
   const holding = useQuery({ queryKey: ['holding', id], queryFn: () => api<HoldingRow[]>(`/api/archive/${id}/holding`) })
   const txs = useQuery({ queryKey: ['transactions', id], queryFn: () => api<Transaction[]>('/api/transactions?instrument_id=' + id) })
@@ -49,18 +51,18 @@ export function HoldingTab({ instrument }: { instrument: Instrument }) {
       {rows.map((p) => {
         const hasPnl = p.floating_pnl != null && p.floating_pnl !== ''
         return (
-          <Card key={p.account} size="small" title={p.account} style={{ marginBottom: 12 }}>
+          <Card key={p.account.id} size="small" title={p.account.name} style={{ marginBottom: 12 }}>
             <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
               <div>数量：{qty(p.quantity)}</div>
               <div>
-                摊薄成本：{money(p.diluted_unit)}
+                摊薄成本：{priceText(p.diluted_unit, unitKind)}
                 <Tooltip title={HINT}>
                   <span role="img" aria-label="成本说明" style={{ marginLeft: 4, cursor: 'help', color: 'var(--accent)' }}>
                     (?)
                   </span>
                 </Tooltip>
               </div>
-              <div>持仓均价：{money(p.avg_unit)}</div>
+              <div>持仓均价：{priceText(p.avg_unit, unitKind)}</div>
               <div>
                 <span>{`现价：${priceText(p.price, p.price_kind)}`}</span>
                 {p.price != null && p.price_kind && (
@@ -101,7 +103,7 @@ export function HoldingTab({ instrument }: { instrument: Instrument }) {
           {
             title: instrument.kind === 'fund' ? '净值' : '价格',
             dataIndex: 'price',
-            render: (v: string | null) => priceText(v, instrument.kind === 'fund' ? 'nav' : null),
+            render: (v: string | null) => priceText(v, unitKind),
           },
           { title: '金额', dataIndex: 'amount', render: (v: string | null) => money(v) },
           { title: '手续费', dataIndex: 'fee', render: (v: string | null) => money(v) },

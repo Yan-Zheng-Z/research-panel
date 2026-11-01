@@ -123,7 +123,7 @@ export type QuoteListItem = {
 export type PriceKind = 'realtime' | 'close' | 'nav' | 'estimate'
 
 export type HoldingRow = {
-  account: string
+  account: Account
   quantity: string
   diluted_unit: string | null
   avg_unit: string | null

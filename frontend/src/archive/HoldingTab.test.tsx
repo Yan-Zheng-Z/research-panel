@@ -15,7 +15,8 @@ vi.mock('../api/client', () => ({
 }))
 
 const row = {
-  account: '主账户',
+  account: { id: 7, name: '主账户' }, // 与后端 /api/archive/{id}/holding 一致
+
   quantity: '100',
   diluted_unit: '10.5',
   avg_unit: '11',
@@ -70,4 +71,11 @@ it('基金净值/估算价格显示 4 位小数，股票 2 位', async () => {
   holding.rows = [{ ...row, price: '12.3456', price_kind: 'close' }]
   renderTab(stock)
   expect(await screen.findByText('现价：12.35')).toBeInTheDocument()
+})
+
+it('场外基金的摊薄成本和持仓均价显示 4 位小数', async () => {
+  holding.rows = [{ ...row, diluted_unit: '2.27590837', avg_unit: '2.27590837', price_kind: 'nav' }]
+  renderTab(fund)
+  expect(await screen.findByText(/摊薄成本：2\.2759/)).toBeInTheDocument()
+  expect(screen.getByText('持仓均价：2.2759')).toBeInTheDocument()
 })

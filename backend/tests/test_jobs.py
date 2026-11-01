@@ -252,25 +252,41 @@ def _patch_briefing(monkeypatch, calls):
     monkeypatch.setattr(runner_mod.briefing_service, "generate_in_background", fake)
 
 
-def test_no_briefing_on_non_trading_day(runner_at, monkeypatch):
+def test_briefing_on_startup_even_on_non_trading_day(runner_at, monkeypatch):
+    # 用户决定（2026-11-01）：打开程序就生成当天晨报，周末节假日也生成。
     calls = []
     _patch_briefing(monkeypatch, calls)
     r = runner_at("2026-10-31T10:00:00")  # Saturday
+    assert "briefing" in r.tick()
+    assert calls == [("2026-10-31", "auto")]
+    r.now.t = at("2026-10-31T10:00:31")
     assert "briefing" not in r.tick()
-    assert calls == []
+    assert calls == [("2026-10-31", "auto")]
 
 
-def test_briefing_job_runs_after_configured_time(ctx, runner_at, monkeypatch):
+def test_briefing_on_startup_before_configured_time(ctx, runner_at, monkeypatch):
     calls = []
     _patch_briefing(monkeypatch, calls)
-    r = runner_at("2026-10-30T08:29:00")
+    r = runner_at("2026-10-30T07:00:00")
+    assert "briefing" in r.tick()
+    assert calls == [("2026-10-30", "auto")]
+    r.now.t = at("2026-10-30T08:31:00")  # already done: the 08:30 slot does not rerun
+    assert "briefing" not in r.tick()
+    assert calls == [("2026-10-30", "auto")]
+
+
+def test_briefing_job_runs_at_configured_time_when_left_open(ctx, runner_at, monkeypatch):
+    calls = []
+    _patch_briefing(monkeypatch, calls)
+    with ctx.lock:
+        briefing_repo.save(ctx.conn, "2026-10-29", _briefing_record())
+    r = runner_at("2026-10-29T20:00:00")  # opened the evening before, already done
+    assert "briefing" not in r.tick()
+    r.now.t = at("2026-10-30T08:29:00")  # left open overnight, before the slot
     assert "briefing" not in r.tick()
     assert calls == []
     r.now.t = at("2026-10-30T08:31:00")
     assert "briefing" in r.tick()
-    assert calls == [("2026-10-30", "auto")]
-    r.now.t = at("2026-10-30T08:32:00")
-    assert "briefing" not in r.tick()
     assert calls == [("2026-10-30", "auto")]
 
 

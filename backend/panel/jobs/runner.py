@@ -43,6 +43,7 @@ class JobRunner:
         self._last_estimates: datetime | None = None
         self._last_post_close_try: tuple[str, datetime] | None = None  # (workspace, when)
         self._last_briefing_try: tuple[str, date, datetime] | None = None
+        self._briefing_seen_ws: str | None = None  # workspace already given its startup run
         self._calendar_day: date | None = None
         self._post_close_done: tuple[str, date] | None = None  # (workspace, target) finished
         self._stop = threading.Event()
@@ -133,11 +134,13 @@ class JobRunner:
             self._last_post_close_try = (ws, now)
             run("post_close", lambda: self._post_close(today, target))
 
+        # 用户决定（2026-11-01）：每个工作空间打开后的第一轮就生成当天晨报
+        # （周末节假日也生成）；一直开着的程序跨天后在设定时间生成。
+        first_look = self._briefing_seen_ws != ws
+        self._briefing_seen_ws = ws
         if (
-            calendar.is_trading_day(today)
-            and local.time() >= self._briefing_at(settings)
-            and self._briefing_due(ws, today, now)
-        ):
+            first_look or local.time() >= self._briefing_at(settings)
+        ) and self._briefing_due(ws, today, now):
             self._last_briefing_try = (ws, today, now)
             run(
                 "briefing",

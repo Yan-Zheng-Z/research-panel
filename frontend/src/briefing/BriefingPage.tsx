@@ -52,6 +52,7 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
 
   const today = market.data?.now?.slice(0, 10) ?? history.data?.days?.[0]?.day ?? beijingToday()
   const day = picked ?? today
+  // 非交易日也生成晨报（用户决定 2026-11-01），只在页面上注明
   const tradingDay = market.data?.trading_day ?? true
 
   const recordQuery = useQuery({
@@ -59,7 +60,7 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
     queryFn: () => api<BriefingRecord>(`/api/briefings/${day}`),
     retry: false,
     refetchInterval: (query) => {
-      if (day !== today || !tradingDay) return false
+      if (day !== today) return false
       const data = query.state.data
       if (data !== undefined && data.status !== 'running') return false
       const error = query.state.error
@@ -139,11 +140,11 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
     ? '正在生成…'
     : staleMessage
       ? staleMessage
-      : day === today && !tradingDay
-        ? '今天不是交易日'
-        : day === today
+      : day === today
+        ? tradingDay
           ? '今天的晨报尚未生成'
-          : '当天没有晨报'
+          : '今天不是交易日，晨报尚未生成（新闻从上一交易日收盘起算）'
+        : '当天没有晨报'
 
   return (
     <div style={{ display: 'flex', height: '100%', minHeight: 0 }}>
@@ -228,7 +229,7 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
         ) : (
           <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}>
             <Empty description={emptyText}>
-              {day === today && tradingDay && !generating && (
+              {day === today && !generating && (
                 <Button type="primary" loading={generate.isPending} onClick={() => generate.mutate(day)}>
                   立即生成
                 </Button>

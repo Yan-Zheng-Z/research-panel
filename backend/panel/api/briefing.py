@@ -1,14 +1,11 @@
 """Briefing API: history, manual trigger/status, strip/restore and the template."""
 
-from datetime import date
-
 from fastapi import APIRouter, Request
 
 from panel import clock, net, settings_store
 from panel.ai import guard
 from panel.briefing import repo, service
 from panel.errors import ApiError
-from panel.market.calendar import load_calendar
 
 router = APIRouter()
 
@@ -122,11 +119,9 @@ def generate(day: str, request: Request):
     ctx = request.app.state.ctx
     if day != clock.today_cn().isoformat():
         raise ApiError(422, "只能生成今天的晨报")
+    # 非交易日也允许生成（用户决定 2026-11-01）；新闻窗口仍从上一交易日 15:00 起。
     with ctx.lock:
-        calendar = load_calendar(ctx.conn)
         settings = settings_store.get_all(ctx.conn)
-    if not calendar.is_trading_day(date.fromisoformat(day)):
-        raise ApiError(422, "今天不是交易日")
     if not net.akshare_allowed(settings):
         raise ApiError(422, "联网取数已在设置中关闭")
     return {"started": service.generate_in_background(ctx, day, "manual")}

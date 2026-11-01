@@ -536,12 +536,12 @@ it('记录级错误和状态条数字都显示', async () => {
   expect(screen.getByText(/新闻范围：10-29 15:00 – 10-30 08:30/)).toBeInTheDocument()
 })
 
-it('非交易日显示今天不是交易日且不显示生成按钮', async () => {
+it('非交易日注明不是交易日，仍可立即生成', async () => {
   state.tradingDay = false
   state.generated = false
   renderPage()
-  expect(await screen.findByText('今天不是交易日')).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: '立即生成' })).toBeNull()
+  expect(await screen.findByText(/今天不是交易日，晨报尚未生成/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '立即生成' })).toBeInTheDocument()
 })
 
 it('切换工作空间后丢弃生成状态并停止轮询', async () => {

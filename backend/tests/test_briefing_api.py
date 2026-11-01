@@ -6,7 +6,6 @@ from panel import clock, settings_store, workspaces
 from panel.ai import guard
 from panel.api import briefing as briefing_api
 from panel.briefing import repo, service
-from panel.market.calendar import Calendar
 
 TODAY = date(2026, 10, 30)
 DAY = TODAY.isoformat()
@@ -118,8 +117,9 @@ def test_list_and_get_briefing(ctx, client):
     assert missing.json()["message"] == "当天没有晨报"
 
 
-def test_generate_only_today_and_trading_day(client, monkeypatch):
-    monkeypatch.setattr(clock, "today_cn", lambda: TODAY)
+def test_generate_only_today_any_day(client, monkeypatch):
+    # 用户决定（2026-11-01）：非交易日也能生成，只限"今天"。
+    monkeypatch.setattr(clock, "today_cn", lambda: date(2026, 10, 31))  # Saturday
     started = []
     monkeypatch.setattr(
         service,
@@ -127,35 +127,19 @@ def test_generate_only_today_and_trading_day(client, monkeypatch):
         lambda ctx, day, reason: started.append((day, reason)) or True,
     )
 
-    other = client.post("/api/briefings/2026-10-29/generate")
+    other = client.post(f"/api/briefings/{DAY}/generate")
     assert other.status_code == 422
     assert "只能生成今天的晨报" in other.json()["message"]
     assert started == []
 
-    monkeypatch.setattr(
-        briefing_api, "load_calendar", lambda conn, lock=None: Calendar(set())
-    )
-    holiday = client.post(f"/api/briefings/{DAY}/generate")
-    assert holiday.status_code == 422
-    assert holiday.json()["message"] == "今天不是交易日"
-    assert started == []
-
-    monkeypatch.setattr(
-        briefing_api,
-        "load_calendar",
-        lambda conn, lock=None: Calendar({TODAY}),
-    )
-    ok = client.post(f"/api/briefings/{DAY}/generate")
+    ok = client.post("/api/briefings/2026-10-31/generate")
     assert ok.status_code == 202
     assert ok.json() == {"started": True}
-    assert started == [(DAY, "manual")]
+    assert started == [("2026-10-31", "manual")]
 
 
 def test_generate_rejected_when_akshare_disabled(ctx, client, monkeypatch):
     monkeypatch.setattr(clock, "today_cn", lambda: TODAY)
-    monkeypatch.setattr(
-        briefing_api, "load_calendar", lambda conn, lock=None: Calendar({TODAY})
-    )
     with ctx.lock:
         settings_store.set_many(ctx.conn, {"network.akshare_enabled": False})
     started = []

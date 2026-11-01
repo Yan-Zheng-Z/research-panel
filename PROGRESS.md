@@ -41,6 +41,14 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
   - 说明：442 是整分支修复后、用 ASCII 临时目录跑出的记录。本机 DSH 沙箱直接用工作区临时目录跑时，`backend/tests/test_ca_bundle.py` 会有 2 个用例因 `tmp_path` 含中文失败（环境性）；排除该文件时 439 passed。
 - 打包：`dist/ResearchPanel/ResearchPanel.exe` 与 `dist/ResearchPanel-portable.zip` 已用最新代码重建；打包 exe 以 `--smoke` 直接运行返回 **`SMOKE OK`**（2026-11-01）。`packaging/smoke_test.ps1` 已改成会打印失败原因，建议用户在正常 PowerShell 里再复跑一次确认。
 - 已知偶发失败：`test_search_returns_both_for_colliding_code`（约 2/20），原因见第 6 节，不是新改动导致。
+- 已知偶发失败（前端）：`BriefingPage.test.tsx` 的“生成中轮询状态，完成后刷新”约 1/5 失败（停止轮询的 40ms 时序断言），master 原代码上同样复现，未修。
+- **分支 `fix-after-phase3`（2026-11-01，未合并 master）**：用户试用后提出的三项修正，决定记录见 `phase3-decisions.md` Q25–Q27：
+  - `45de7ce` 晨报启动即生成，不限交易日（Q25）
+  - `79f9aa7` 左侧持仓行“移除”（Q26，新接口 `DELETE /api/positions/{id}?account_id=`）
+  - `f32d757` 场外基金买卖按金额 + 份额录入（Q27）
+  - 测试：pytest 449 passed（另 2 个 `test_ca_bundle` 为已知中文路径环境失败）；vitest 108 中 107 passed（1 个为上面的已知偶发）；前端构建通过。
+  - 用户数据里有一笔录错的基金流水（南方半导体产业股票发起A，价格 2000、份额 878.77），需用户删除后按新表单重录，**不要替用户改数据库**。
+- 打包版的可运行副本在 `%LOCALAPPDATA%\Programs\ResearchPanel\`（见第 6 节 Low 标记那条）；每次重新打包后都要把 `dist\ResearchPanel` 复制过去，复制前请用户先退出正在运行的面板（含托盘）。
 
 ## 4. 下一步（按顺序）
 

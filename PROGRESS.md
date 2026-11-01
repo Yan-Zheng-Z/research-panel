@@ -1,11 +1,15 @@
 # 投研面板 · 交接进度（PROGRESS）
 
 > 最后更新：2026-11-01。给接手的 Agent 看：先读本文件，再读 `AGENTS.md`（工作规则）。
-> 本文件只记"现在到哪了、下一步做什么、有哪些坑"；需求细节以设计文档和计划为准，不在这里重复。
+> 本文件只记“现在到哪了、下一步做什么、有哪些坑”；需求细节以设计文档和计划为准，不在这里重复。
+
+## 0. 一句话状态
+
+第 1、2、3 阶段全部完成并合并到本地 `master`，工作区干净，**没有远程、没有推送过**。第 4 阶段尚未开始，也还没有计划。打包版已能在本机跑出 `SMOKE OK`；真实 DeepSeek Key 调用和手工点界面还没做。
 
 ## 1. 项目是什么
 
-Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗前练习用。后端 Python（FastAPI，仅监听 127.0.0.1），前端 React，pywebview 包成桌面窗口，PyInstaller 打包。
+Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员岗前练习用。后端 Python（FastAPI，仅监听 127.0.0.1），前端 React，pywebview 包成桌面窗口，PyInstaller 打包。
 
 - 设计文档（唯一需求来源）：`docs/superpowers/specs/2026-10-29-research-panel-design.md`
 - 用户最初的想法：`思考.txt`（只作背景，不作需求）
@@ -16,70 +20,145 @@ Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗�
 |------|------|------|------|--------------|
 | 1 | 骨架：工作空间、标的列表、持仓台账、设置、打包 | ✅ 已完成，已合并 master | `docs/superpowers/plans/2026-10-30-phase1-skeleton.md` | `docs/superpowers/phase1-decisions.md`（R1–R12） |
 | 2 | 标的档案（股票 / 基金 / ETF，含盘中行情、分时、K 线、财务、新闻公告研报、笔记） | ✅ 已完成，已合并 master（合并提交 `37f412f`） | `docs/superpowers/plans/2026-10-30-phase2-archive.md` | `docs/superpowers/phase2-decisions.md`（P1–P14） |
-| 2b | K 线 MACD + 5/15/30/60 分钟周期 | 📝 只有计划，**已并入第 3 阶段 Task 9–10**，不单独执行 | `docs/superpowers/plans/2026-10-30-phase2b-macd-minute-kline.md` | — |
-| 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ✅ **已完成并合并 master**（快进至 `dd81cd4`）；打包后 smoke 需在正常环境重跑 | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | `docs/superpowers/phase3-decisions.md`（Q1–Q20） |
-| 4 | 监控 / 基金筛选 | 未开始 | — | — |
+| 2b | K 线 MACD + 5/15/30/60 分钟周期 | ✅ 已并入第 3 阶段 Task 9–10 并完成，不单独执行 | `docs/superpowers/plans/2026-10-30-phase2b-macd-minute-kline.md` | — |
+| 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ✅ **已完成并合并 master**；整分支审查与修复完成；打包 smoke 已验证 `SMOKE OK` | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | `docs/superpowers/phase3-decisions.md`（Q1–Q24） |
+| 4 | 监控 / 基金筛选 | 未开始，**没有计划** | — | — |
 | 5 | AI 工作区、模板管理、资料库（RAG）、导出 | 未开始（设计规则已写进 spec §6.5） | — | — |
 
 ## 3. 当前 git 状态
 
-- 本地仓库，**没有远程，没有推送过**。用户明确说"先不推送"。
-- 分支：
-  - `master`（当前分支）：第 1、2、3 阶段代码，测试全绿（打包 smoke 待正常环境验证）。
-  - `phase3-briefing`：已快进合并进 master，可删除。
+- 本地仓库，**没有远程，没有推送过**。用户明确说“先不推送”。
+- 当前分支 `master`，工作区干净；`phase3-briefing` 已快进合并后删除。
+- 第 3 阶段的最终功能提交是 `dd81cd4`（整分支审查修复）；其后是打包修复：
+  - `ad8e08d` 打包补 Anaconda 的 OpenSSL DLL（`_ssl`）
+  - `adc184d` 打包版 smoke 失败原因落盘
+  - `0e1c9c3` CA 证书用户临时目录回退
+  - `7312539` 用 Windows 8.3 短路径解决中文路径 CA（最终使 smoke 通过）
+  - `99ac261` 显式候选目录优先于短路径（测试语义）
+  - 本文件更新为交接提交，具体哈希看 `git log --oneline -8`
 - 用户的 GitHub 账号是 **Yan-Zheng-Z**；本机 `gh` 登录的是另一个账号 `zyz122302-lang`，**不要用它给本项目建仓库或推送**。
-- 测试基线：审查修复前 pytest 436 通过、vitest 102 通过；修复后 pytest 442 通过（+6 个后端回归测试）、vitest 105 通过（+3 个前端回归测试）。
-- 打包冒烟：本机 DSH 沙箱下 **未验证**（frozen exe 的 `tempfile` 0700 ACL 限制），需在正常环境重跑 `packaging/build.ps1` 与 `packaging/smoke_test.ps1`，确认 `SMOKE OK`。
+- 测试基线（最新）：**pytest 442 passed、vitest 105 passed**，`npm --prefix frontend run build` 通过。
+  - 说明：442 是整分支修复后、用 ASCII 临时目录跑出的记录。本机 DSH 沙箱直接用工作区临时目录跑时，`backend/tests/test_ca_bundle.py` 会有 2 个用例因 `tmp_path` 含中文失败（环境性）；排除该文件时 439 passed。
+- 打包：`dist/ResearchPanel/ResearchPanel.exe` 与 `dist/ResearchPanel-portable.zip` 已用最新代码重建；打包 exe 以 `--smoke` 直接运行返回 **`SMOKE OK`**（2026-11-01）。`packaging/smoke_test.ps1` 已改成会打印失败原因，建议用户在正常 PowerShell 里再复跑一次确认。
 - 已知偶发失败：`test_search_returns_both_for_colliding_code`（约 2/20），原因见第 6 节，不是新改动导致。
 
 ## 4. 下一步（按顺序）
 
-1. 第 3 阶段已合并 master（2026-11-01，快进到 `dd81cd4`）。
-   - 待你在正常环境重跑 `packaging\build.ps1` 与 `packaging\smoke_test.ps1`，确认 `SMOKE OK`；本机沙箱的 `%TEMP%` ACL 与中文路径导致 frozen exe 启动失败。
-   - 若要用真实 DeepSeek Key 验证晨报 AI 部分：在设置里填 Key、打开“外部大模型”，生成一次后抽查引用、红标和复核结果。
-2. 下一阶段是第 4 阶段（组合监控 / 基金筛选），尚未开始。
+1. 第 3 阶段收尾只剩“人工验证”，不是代码工作：
+   - 在正常环境重跑一次 `packaging\build.ps1` 和 `packaging\smoke_test.ps1`，确认仍是 `SMOKE OK`（这次从源码完整走一遍，不只依赖我直接调 PyInstaller 的产物）。
+   - 真实 DeepSeek Key：设置里填 Key、打开“外部大模型”，生成一份晨报，抽查 3 个已核实数字能在来源里找到、未核实数字确实标红、复核结果有显示。**没有用户同意不要用真 Key 调用。**
+   - 手工点界面：晨报五板块、引用来源卡、删除/恢复未核实数字、模板抽屉、股票和 ETF 的 7 个 K 线周期。未在实机点过。
+2. 第 4 阶段（组合监控 / 基金筛选）**还没有计划**。接手后先按 `AGENTS.md` 与用户确认需求，再写计划；不要直接开写代码。
+3. 用户的总体要求仍是“一步一步来”：一次一个 Task，TDD，单独提交，不推送。
 
 ## 5. 第 3 阶段已定的关键事项（执行时别改）
 
 - 模型：**只用 `deepseek-flash`**（服务端当前是 DeepSeek-V4.1-Flash-1017）。**不用 `deepseek-v4-pro`**。`deepseek-chat` / `deepseek-reasoner` 已从官方文档消失。
 - DeepSeek 用 `httpx` 直调 `POST {base_url}/chat/completions`，不引入 openai SDK，不依赖 `response_format`。
 - token 控制：场景预算、规则抽关键句（≤300 字）、sha256 结果缓存、用量记账、每日上限 300 万、截断时 2× 重试（最多 8000）。详见计划 Global Constraints 与 spec §8.2。
-- 防幻觉：共用系统提示（全文在计划里，模板不能关）、编号来源表、程序核对数字、未核实数字替换为"〔未核实数字已删除〕"、今日要点做一次复核调用。
-- 计划替用户做的决定 E1–E11 列在计划正文"本计划替用户做的决定"一节，交付时要向用户说明。
-- 迁移编号：`004_llm`、`005_briefing`、`006_snapshots`（001–003 已存在）。
+- 防幻觉：共用系统提示（全文在计划里，模板不能关）、编号来源表、程序核对数字、未核实数字替换为“〔未核实数字已删除〕”、今日要点做一次复核调用。核对时来源标题和时间也计入语料；货币/时间单位分开匹配（Q1–Q24 的最终修复）。
+- 计划替用户做的决定 E1–E11 列在计划正文“本计划替用户做的决定”一节，交付时要向用户说明。
+- 迁移编号：`004_llm`、`005_briefing`、`006_snapshots`（001–003 已存在，不要改旧迁移）。
+- 打包相关的 Q21–Q24：Anaconda 的 OpenSSL DLL 必须显式收集；打包版 smoke 失败原因写 `smoke-result.txt`；CA 证书优先用 8.3 短路径，失败才复制到用户临时目录。详细理由见 `docs/superpowers/phase3-decisions.md`。
 
 ## 6. 环境与已知坑（踩过的，别再踩）
 
 | 问题 | 处理办法 |
 |------|----------|
-| 本机有两个 Python：项目 venv 是 3.12，系统里还有 VeighNa 的 3.13 | **永远用 `.venv/Scripts/python.exe`**，不要用裸 `python` |
+| 本机有两个 Python：项目 venv 是 3.12（Anaconda 基底），系统里还有 VeighNa 的 3.13 | **永远用 `.venv/Scripts/python.exe`**，不要用裸 `python` |
 | 本机时区是澳大利亚东部（UTC+11），不是北京时间 | 所有存储时间和时间比较都用 `backend/panel/clock.py`（规则 P14），不要用 `datetime.now()` |
-| 项目路径含中文（`操作面板`），curl_cffi 读不了非 ASCII 路径的 CA 证书 | `ensure_ascii_ca_bundle` 先用 Windows 8.3 短路径（纯 ASCII）指向同一证书文件，取不到才复制到用户临时目录（Q23/Q24）；新增数据源走 `panel/data/` 现有入口即可 |
+| 项目路径含中文（`操作面板`），curl_cffi 读不了非 ASCII 路径的 CA 证书 | `ensure_ascii_ca_bundle` 先用 Windows 8.3 短路径指向同一证书文件，取不到才复制到用户临时目录（Q23/Q24）；新增数据源走 `panel/data/` 现有入口即可 |
+| 打包后启动报 `ImportError: DLL load failed while importing _ssl` | venv 是 Anaconda Python，`_ssl.pyd` 依赖 `anaconda3\Library\bin` 的 `libssl-3-x64.dll`、`libcrypto-3-x64.dll`；`packaging/research_panel.spec` 已显式收集（Q21） |
+| 打包 smoke 只显示 `SMOKE FAIL: exit code 1` | 现在会把原因写到 `dist/ResearchPanel/smoke-result.txt`，并由 `smoke_test.ps1` 打印（Q22） |
+| pytest 在沙箱里因临时目录 0700 ACL 报大量 PermissionError | 用 `.superpowers/scratch/pytest_tmp_mode_plugin.py`（run-only，不入库）强制 0755，并把 `--basetemp` 指到 ASCII 可写目录；正常环境直接 `pytest -q` |
+| vitest/vite 在沙箱里 `spawn EPERM` | `NODE_OPTIONS=--require .superpowers/runtime/noexec.cjs` + `npx vitest run --pool=threads`；正常环境不需要 |
 | 东方财富 push2、雪球接口在本机被拦 | 已换源：K 线 / 指数 / 分钟线用新浪，行情与五档用腾讯 `qt.gtimg.cn`，公司资料用巨潮 |
 | AKShare 版本 | 固定 `==1.20.2`（试过 1.20.6，东财照样被拦，没升级） |
 | 研报 PDF 在 `pdf.dfcfw.com` | 下载白名单已含 `*.dfcfw.com`（P12） |
 | 调外部数据的探测脚本会卡死 | 每次调用加超时（如 `timeout 60`），脚本放 scratchpad，不入库 |
 | `python -` 加 heredoc 在本机会卡住 | 改用写临时脚本文件或用 Edit 工具 |
-| 打包失败"文件被占用" | 用户开着 `dist/ResearchPanel/ResearchPanel.exe`，请用户关掉再打包 |
-| 打包后启动报 `ImportError: DLL load failed while importing _ssl` | venv 是 Anaconda Python，`_ssl.pyd` 依赖 `anaconda3\Library\bin` 的 `libssl-3-x64.dll`、`libcrypto-3-x64.dll`；`packaging/research_panel.spec` 已显式收集（Q21） |
+| 打包失败“文件被占用” | 用户开着 `dist/ResearchPanel/ResearchPanel.exe`，请用户关掉再打包 |
 | 5173 端口上有一个旧 vite（没有代理配置） | 自己起的 vite 用 5174；旧进程没动过，不要擅自杀进程，需要时请用户处理 |
 | 后台有 `C:\veighna_studio\python.exe -` 进程 | 来源不明，与本项目无关，不要碰 |
 | Inno Setup 未安装 | 安装器那一步会自动跳过；安装它需要用户同意（许可证） |
 
-暂缓未修的问题：
-- 证券代码表后台刷新"先删后插"没加锁 → 上面那个偶发测试失败；刷新瞬间搜索可能短暂为空。第 1 阶段遗留。
+暂缓未修的问题（第 3 阶段终审确认可接受、或影响很小）：
+
+- 联网取数关闭时，晨报页仍会每 5 秒轮询记录（没有终止条件；有上限速率，但会一直转）。
+- 后台任务生成完晨报后，记录视图会刷新，但左侧历史列表要等下次刷新/重进页面。
+- 核对语料包含来源时间戳，裸数字（如 `7`）可能匹配到时间里的数字，属于放宽的误报面。
+- 设置页“本月用量”仍用每日上限做分母显示，标签有误导。
+- 复核理由 `consistency_reason` 里的数字没有单独核对/删除。
+- 15:30 收盘后抓基金估算时当天净值通常还没公布，`actual_unit` 多为空；只能日后从净值历史回看。
+- 无法解析的模型输出也会进结果缓存，重新生成会多一次缓存命中 + 一次真实重试。
+- 快讯适配两个来源任一失败会整块失败（没有只保留健康源）。
+- 引用格式只认 `[1][3]`，不认 `[1,3]` / `[ 1 ]`。
+- 旧数据库里已保存的 `deepseek-chat` 不会自动迁移到 `deepseek-flash`。
+- 快照的 valuation / ranking / overview / managers 没有按目标交易日绑定（Q19 已接受），补跑时可能写入“最新缓存”而不是当天值。
+- 晨报列表接口有 N+1 读取（≤60 行本地 SQLite，已接受）。
+- 证券代码表后台刷新“先删后插”没加锁 → 上面那个偶发测试失败；刷新瞬间搜索可能短暂为空。第 1 阶段遗留。
 - 第 2 阶段终审留下的小问题（K 线默认缩放、持仓页重复请求、Chart ref 等），见 `docs/superpowers/phase2-decisions.md`。
 
 ## 7. 常用命令（在项目根目录执行）
 
 ```bash
-.venv/Scripts/python.exe -m pytest -q                 # 后端全量测试
-cd frontend && npx vitest run && cd ..                # 前端测试
-npm --prefix frontend run build                       # 前端构建（含 tsc 类型检查）
-powershell -File packaging/build.ps1                  # 打包（前端 → PyInstaller → 便携 zip）
-powershell -File packaging/smoke_test.ps1             # 打包后冒烟
+# 后端全量（正常环境）
+.venv/Scripts/python.exe -m pytest -q
+
+# 本机 DSH 沙箱里（临时目录 ACL 绕过，run-only，不入库）
+PYTHONPATH=.superpowers/scratch .venv/Scripts/python.exe -m pytest -q \
+  -p pytest_tmp_mode_plugin -p no:cacheprovider \
+  --basetemp="C:/Users/<用户名>/AppData/Local/Temp/rp-pytest"
+
+# 前端
+cd frontend && npx vitest run && cd ..
+npm --prefix frontend run build                       # 含 tsc 类型检查
+
+# 打包与冒烟
+powershell -ExecutionPolicy Bypass -File packaging/build.ps1
+powershell -ExecutionPolicy Bypass -File packaging/smoke_test.ps1
 ```
+
+- `--basetemp` 必须是 ASCII 路径；工作区路径含中文，直接用工作区目录会让 `test_ca_bundle` 的 2 个用例失败。
+- 打包前确认 `ResearchPanel.exe` 没在运行，否则 PyInstaller 会报文件被占用。
 
 ## 8. 交接时要更新本文件
 
-每完成一个 Task、每次合并、每个新发现的坑，都在本文件对应位置更新一行，并把"最后更新"日期改掉。
+每完成一个 Task、每次合并、每个新发现的坑，都在本文件对应位置更新一行，并把“最后更新”日期改掉。
+
+## 9. 交接速览（给下一位 Agent）
+
+**已验证（2026-11-01）**
+
+- 第 3 阶段 12 个 Task 全部完成，整分支审查 + 一轮修复 + 定向复审通过。
+- 后端 442 passed（ASCII 临时目录）、前端 105 passed、前端构建通过。
+- 临时工作空间 + 真实数据源 + 关闭大模型：成功生成晨报，持仓新闻 7 条、宏观 4 条、隔夜市场 8 项、市场要闻 10 条，AI 板块显示“外部大模型已在设置中关闭”。
+- 真实分钟 K 线 1970 根，MACD 正常计算。
+- 打包 exe 直接运行 `--smoke` 返回 `SMOKE OK`（`packaging/smoke_test.ps1` 可复跑）。
+
+**未验证**
+
+- 真实 DeepSeek Key 调用（模型输出、复核、数字核对的真实效果）。
+- 手工点界面（只在测试里渲染过）。
+- 从干净环境完整跑 `packaging\build.ps1` 的产物（我是直接调 PyInstaller 重建的；脚本本身在用户机器上曾因 OpenSSL 失败，配置已修，建议再跑一次）。
+- Inno Setup 安装程序（本机未安装，按设计跳过）。
+
+**代码地图**
+
+- `backend/panel/llm/`：DeepSeek 调用层、预算/缓存/用量。
+- `backend/panel/ai/`：`guard.py`（防幻觉核心）、`consistency.py`（要点复核）。
+- `backend/panel/briefing/`：时间窗、取数、排序、生成、存储、后台服务。
+- `backend/panel/data/briefing_sources.py`：隔夜市场/宏观/快讯适配。
+- `backend/panel/archive/metrics.py`（MACD）、`datasets.py`（分钟数据集）、`snapshots.py`（每日快照）。
+- `backend/panel/api/briefing.py`、`api/archive.py`、`api/llm.py`。
+- `backend/panel/jobs/runner.py`：晨报自动生成/补跑、收盘后快照。
+- `frontend/src/briefing/`：`BriefingPage`、`BriefingView`、`AiText`、`TemplateDrawer`。
+- `frontend/src/archive/KlineChart.tsx`：三栏 K 线 + 成交量 + MACD，股票和 ETF 共用。
+- 迁移：`004_llm.sql`、`005_briefing.sql`、`006_snapshots.sql`。
+
+**接手第一步**
+
+1. 读 `AGENTS.md` → 本文件 → `docs/superpowers/phase3-decisions.md`（Q1–Q24）。
+2. `git status` / `git log --oneline -10` 核对是否与本节一致；不一致以 git 为准并告诉用户。
+3. 不要推送、不要合并、不要用 `deepseek-v4-pro`、不要新增依赖。
+4. 要开始第 4 阶段，先和用户确认需求并写计划；当前没有第 4 阶段计划文件。

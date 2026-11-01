@@ -98,7 +98,11 @@ export function HoldingTab({ instrument }: { instrument: Instrument }) {
           { title: '账户', dataIndex: 'account_id', render: (v: number) => accountName(v) },
           { title: '类型', dataIndex: 'type', render: (v: Transaction['type'], r) => TX_LABEL[v] + (r.is_dca ? '（定投）' : '') },
           { title: '数量', dataIndex: 'quantity', render: (v: string | null) => qty(v) },
-          { title: '价格', dataIndex: 'price', render: (v: string | null) => money(v) },
+          {
+            title: instrument.kind === 'fund' ? '净值' : '价格',
+            dataIndex: 'price',
+            render: (v: string | null) => priceText(v, instrument.kind === 'fund' ? 'nav' : null),
+          },
           { title: '金额', dataIndex: 'amount', render: (v: string | null) => money(v) },
           { title: '手续费', dataIndex: 'fee', render: (v: string | null) => money(v) },
           { title: '比例', dataIndex: 'ratio', render: (v: string | null) => qty(v) },

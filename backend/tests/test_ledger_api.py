@@ -131,3 +131,44 @@ def test_remove_position_deletes_only_that_account(client, stock_id, account_id)
 def test_remove_position_missing_404(client, stock_id, account_id):
     r = client.delete(f"/api/positions/{stock_id}?account_id={account_id}")
     assert r.status_code == 404 and r.json()["message"] == "该账户下没有这个标的的流水"
+
+
+@pytest.fixture
+def fund_id(conn):
+    return irepo.add_instrument(conn, "fund", "020553", "南方半导体产业股票发起A", None)
+
+
+def fund_tx(client, f, a, type, d, amount, shares, fee=None):
+    kw = {"trade_date": d, "amount": amount, "quantity": shares}
+    if fee is not None:
+        kw["fee"] = fee
+    return post(client, f, a, type, **kw)
+
+
+def test_fund_buy_by_amount_and_shares(client, fund_id, account_id):
+    r = fund_tx(client, fund_id, account_id, "BUY", "2026-02-03", "2000", "878.77")
+    assert r.status_code == 200
+    (pos,) = client.get("/api/positions").json()
+    assert pos["quantity"] == "878.7700" and pos["diluted_total"] == "2000.0000"
+
+
+def test_fund_buy_fee_included_in_amount(client, fund_id, account_id):
+    fund_tx(client, fund_id, account_id, "BUY", "2026-02-03", "2000", "877.45", fee="3")
+    (pos,) = client.get("/api/positions").json()
+    assert pos["diluted_total"] == "2000.0000" and pos["avg_total"] == "2000.0000"
+
+
+def test_fund_several_buys_and_a_sell_at_different_prices(client, fund_id, account_id):
+    fund_tx(client, fund_id, account_id, "BUY", "2026-02-03", "2000", "878.77")
+    fund_tx(client, fund_id, account_id, "BUY", "2026-03-10", "1000", "400")
+    r = fund_tx(client, fund_id, account_id, "SELL", "2026-04-01", "1200", "500", fee="2")
+    assert r.status_code == 200
+    (pos,) = client.get("/api/positions").json()
+    assert pos["quantity"] == "778.7700"
+    assert pos["diluted_total"] == "1800.0000"  # 3000 投入 − 1200 到账
+
+
+def test_fund_buy_amount_must_exceed_fee(client, fund_id, account_id):
+    r = fund_tx(client, fund_id, account_id, "BUY", "2026-02-03", "3", "1", fee="3")
+    assert r.status_code == 422 and r.json()["field"] == "amount"
+    assert r.json()["message"] == "金额必须大于手续费"

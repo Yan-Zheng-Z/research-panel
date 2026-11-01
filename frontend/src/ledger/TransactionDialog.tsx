@@ -26,7 +26,38 @@ const FIELDS: Record<TxType, FieldKey[]> = {
   SPLIT: ['trade_date', 'ratio'],
 }
 
-const EMPTY: Record<FieldKey, string> = { trade_date: '', quantity: '', price: '', amount: '', fee: '', ratio: '' }
+// 场外基金（支付宝等）买卖按"金额 + 份额"录入，每笔由后端换算成交净值
+const FUND_FIELDS: Partial<Record<TxType, FieldKey[]>> = {
+  BUY: ['trade_date', 'amount', 'quantity', 'fee'],
+  SELL: ['trade_date', 'quantity', 'amount', 'fee'],
+}
+
+const FUND_LABEL: Partial<Record<TxType, Partial<Record<FieldKey, string>>>> = {
+  INITIAL: { quantity: '持有份额', price: '成本价（单位净值）' },
+  BUY: { amount: '买入金额（元，含手续费）', quantity: '确认份额', fee: '手续费（元）' },
+  SELL: { quantity: '卖出份额', amount: '到账金额（元，已扣手续费）', fee: '手续费（元）' },
+  DIVIDEND_REINVEST: { quantity: '再投资份额', price: '再投资净值' },
+}
+
+function fieldsFor(type: TxType, kind: Instrument['kind'] | undefined): FieldKey[] {
+  return (kind === 'fund' && FUND_FIELDS[type]) || FIELDS[type]
+}
+
+function labelFor(f: FieldKey, type: TxType, kind: Instrument['kind'] | undefined): string {
+  return (kind === 'fund' && FUND_LABEL[type]?.[f]) || FIELD_LABEL[f]
+}
+
+/** 基金按金额录入时，提示折合的成交净值 */
+function navHint(type: TxType, v: Record<FieldKey, string>): string | null {
+  const amount = Number(v.amount)
+  const shares = Number(v.quantity)
+  const fee = v.fee.trim() === '' ? 0 : Number(v.fee)
+  if (!(amount > 0) || !(shares > 0) || !Number.isFinite(fee)) return null
+  const nav = type === 'BUY' ? (amount - fee) / shares : (amount + fee) / shares
+  return nav > 0 ? `折合成交净值约 ${nav.toFixed(4)}` : null
+}
+
+const EMPTY: Record<FieldKey, string> ={ trade_date: '', quantity: '', price: '', amount: '', fee: '', ratio: '' }
 
 type Props = { open: boolean; instrument: Instrument | null; onClose: () => void }
 
@@ -47,6 +78,9 @@ export function TransactionDialog({ open, instrument, onClose }: Props) {
   })
   const accountList = Array.isArray(accounts.data) ? accounts.data : []
   const accountId = pickedAccount ?? accountList[0]?.id
+  const kind = instrument?.kind
+  const fields = fieldsFor(type, kind)
+  const hint = kind === 'fund' && FUND_FIELDS[type] ? navHint(type, values) : null
 
   const reset = () => {
     setValues(EMPTY)
@@ -76,7 +110,7 @@ export function TransactionDialog({ open, instrument, onClose }: Props) {
         is_dca: type === 'BUY' && isDca,
         note,
       }
-      for (const f of FIELDS[type]) if (values[f].trim() !== '') body[f] = values[f].trim()
+      for (const f of fields) if (values[f].trim() !== '') body[f] = values[f].trim()
       return api('/api/transactions', { method: 'POST', body: JSON.stringify(body) })
     },
     onSuccess: () => {
@@ -89,7 +123,7 @@ export function TransactionDialog({ open, instrument, onClose }: Props) {
   })
 
   // 422 的 field 与表单上的某一项对应时显示在该项下面，否则显示为表单顶部提示
-  const inline = new Set<string>(['type', 'account', ...FIELDS[type]])
+  const inline = new Set<string>(['type', 'account', ...fields])
   const fieldError = (name: string) => (error?.field === name ? error.message : undefined)
   const formLevel = error && !(error.field && inline.has(error.field))
 
@@ -151,12 +185,12 @@ export function TransactionDialog({ open, instrument, onClose }: Props) {
             </Button>
           </div>,
         )}
-        {FIELDS[type].map((f) =>
+        {fields.map((f) =>
           item(
             f,
-            FIELD_LABEL[f] + (type === 'INITIAL' && f === 'trade_date' ? '（可选）' : ''),
+            labelFor(f, type, kind) + (type === 'INITIAL' && f === 'trade_date' ? '（可选）' : ''),
             <Input
-              aria-label={FIELD_LABEL[f]}
+              aria-label={labelFor(f, type, kind)}
               type={f === 'trade_date' ? 'date' : 'text'}
               inputMode={f === 'trade_date' ? undefined : 'decimal'}
               value={values[f]}
@@ -164,6 +198,7 @@ export function TransactionDialog({ open, instrument, onClose }: Props) {
             />,
           ),
         )}
+        {hint && <div className="g-muted" style={{ marginTop: -12, marginBottom: 12 }}>{hint}</div>}
         {type === 'BUY' && (
           <Form.Item>
             <Checkbox checked={isDca} onChange={(e) => setIsDca(e.target.checked)}>

@@ -31,13 +31,14 @@ vi.mock('../api/client', () => ({
 }))
 
 const inst = { id: 1, kind: 'stock' as const, code: '600519', name: '贵州茅台', exchange: 'SH' }
+const fund = { id: 2, kind: 'fund' as const, code: '020553', name: '南方半导体产业股票发起A', exchange: null }
 
-async function renderDialog() {
+async function renderDialog(instrument: typeof inst | typeof fund = inst) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <ConfigProvider theme={{ token: { motion: false } }}>
       <QueryClientProvider client={qc}>
-        <TransactionDialog open instrument={inst} onClose={() => {}} />
+        <TransactionDialog open instrument={instrument} onClose={() => {}} />
       </QueryClientProvider>
     </ConfigProvider>,
   )
@@ -87,4 +88,27 @@ test('fields follow the type; initial holding shows hint, buy shows DCA', async 
   await pickType('送转/拆分')
   expect(screen.getByLabelText('拆分比例')).toBeInTheDocument()
   expect(screen.queryByLabelText('数量')).not.toBeInTheDocument()
+})
+
+test('场外基金买入按金额 + 份额录入，不填价格', async () => {
+  const { api } = await import('../api/client')
+  await renderDialog(fund)
+  expect(screen.queryByLabelText('价格')).toBeNull()
+  await userEvent.type(screen.getByLabelText('交易日期'), '2026-02-03')
+  await userEvent.type(screen.getByLabelText('买入金额（元，含手续费）'), '2000')
+  await userEvent.type(screen.getByLabelText('确认份额'), '878.77')
+  expect(screen.getByText(/折合成交净值约 2\.2759/)).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }))
+  const call = vi.mocked(api).mock.calls.find(([path, init]) => path === '/api/transactions' && init?.method === 'POST')
+  const body = JSON.parse(String(call![1]!.body))
+  expect(body).toMatchObject({ type: 'BUY', amount: '2000', quantity: '878.77', trade_date: '2026-02-03' })
+  expect(body.price).toBeUndefined()
+})
+
+test('场外基金卖出填卖出份额和到账金额', async () => {
+  await renderDialog(fund)
+  await pickType('卖出')
+  expect(screen.getByLabelText('卖出份额')).toBeInTheDocument()
+  expect(screen.getByLabelText('到账金额（元，已扣手续费）')).toBeInTheDocument()
+  expect(screen.queryByLabelText('价格')).toBeNull()
 })

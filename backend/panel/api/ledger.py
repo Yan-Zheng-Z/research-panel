@@ -55,6 +55,22 @@ def _req(v: Decimal | None, field: str, label: str, positive: bool) -> Decimal:
     return v
 
 
+_PRICE_Q = Decimal("0.00000001")
+
+
+def _price_from_amount(t: str, qty: Decimal, amount: Decimal, fee: Decimal) -> Decimal:
+    """场外基金按金额 + 份额录入时换算成交价（每笔单独算）。
+
+    买入金额含手续费：成本 = 份额 × 价格 + 手续费 = 金额。
+    卖出金额是到账金额：到账 = 份额 × 价格 − 手续费 = 金额。
+    """
+    if t == "BUY":
+        if amount <= fee:
+            raise ApiError(422, "金额必须大于手续费", field="amount")
+        return ((amount - fee) / qty).quantize(_PRICE_Q)
+    return ((amount + fee) / qty).quantize(_PRICE_Q)
+
+
 def _to_tx(b: TxBody) -> Tx:
     t = b.type
     if t not in TYPES:
@@ -76,9 +92,12 @@ def _to_tx(b: TxBody) -> Tx:
     ratio = None
     if t in ("INITIAL", "BUY", "SELL", "DIVIDEND_REINVEST"):
         qty = _req(q, "quantity", "数量", True)
-        price = _req(p, "price", "价格", False)
         if t in ("BUY", "SELL") and f is not None:
             fee = _req(f, "fee", "手续费", False)
+        if t in ("BUY", "SELL") and p is None and a is not None:
+            price = _price_from_amount(t, qty, _req(a, "amount", "金额", True), fee)
+        else:
+            price = _req(p, "price", "价格", False)
     elif t == "DIVIDEND_CASH":
         amount = _req(a, "amount", "金额", True)
     else:

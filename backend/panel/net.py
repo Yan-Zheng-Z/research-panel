@@ -85,10 +85,37 @@ def _default_ca_candidates() -> list[Path]:
     return out
 
 
+# Diagnostics for smoke: why each ASCII CA candidate failed (never contains data).
+CA_ERRORS: list[str] = []
+
+
+def _windows_short_path(path: Path) -> Path | None:
+    """Return an ASCII 8.3 short path for ``path`` when Windows provides one.
+
+    The project lives under ``操作面板``; the short form (e.g. ``C119~1``) is
+    pure ASCII and points at the same file, so curl_cffi can read the bundled
+    CA without copying anything.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(32768)
+        n = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, len(buf))
+        short = buf.value
+        if n and short and str(short).isascii() and Path(short).exists():
+            return Path(short)
+    except (AttributeError, OSError):
+        pass
+    return None
+
+
 def ensure_ascii_ca_bundle(
     src: Path | None = None, candidates: list[Path] | None = None
 ) -> Path | None:
     """curl_cffi cannot open a CA file under a non-ASCII path; make sure one exists at an ASCII path."""
+    CA_ERRORS.clear()
     if src is None:
         import certifi
 
@@ -98,18 +125,27 @@ def ensure_ascii_ca_bundle(
     if str(src).isascii():
         chosen = src
     else:
-        for d in _default_ca_candidates() if candidates is None else candidates:
-            d = Path(d)
-            target = d / "cacert.pem"
-            if not str(target).isascii():
-                continue
-            try:
-                d.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, target)
-            except OSError:
-                continue
-            chosen = target
-            break
+        short = _windows_short_path(src)
+        if short is not None:
+            chosen = short
+        if not src.exists():
+            CA_ERRORS.append(f"src missing: {src}")
+        if chosen is None:
+            pool = _default_ca_candidates() if candidates is None else candidates
+            for d in pool:
+                d = Path(d)
+                target = d / "cacert.pem"
+                if not str(target).isascii():
+                    CA_ERRORS.append(f"non-ascii: {target}")
+                    continue
+                try:
+                    d.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, target)
+                except OSError as e:
+                    CA_ERRORS.append(f"{target}: {type(e).__name__}: {e}")
+                    continue
+                chosen = target
+                break
     if chosen is None:
         log.warning("no ASCII-safe location for CA bundle: %s", src)
         return None

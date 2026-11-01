@@ -54,7 +54,7 @@ Windows 桌面应用"投研面板"，给用户个人投资 + 券商研究员岗�
 |------|----------|
 | 本机有两个 Python：项目 venv 是 3.12，系统里还有 VeighNa 的 3.13 | **永远用 `.venv/Scripts/python.exe`**，不要用裸 `python` |
 | 本机时区是澳大利亚东部（UTC+11），不是北京时间 | 所有存储时间和时间比较都用 `backend/panel/clock.py`（规则 P14），不要用 `datetime.now()` |
-| 项目路径含中文（`操作面板`），curl_cffi 读不了非 ASCII 路径的 CA 证书 | 已有 `ensure_ascii_ca_bundle` 处理；新增数据源走 `panel/data/` 现有入口即可 |
+| 项目路径含中文（`操作面板`），curl_cffi 读不了非 ASCII 路径的 CA 证书 | `ensure_ascii_ca_bundle` 先用 Windows 8.3 短路径（纯 ASCII）指向同一证书文件，取不到才复制到用户临时目录（Q23/Q24）；新增数据源走 `panel/data/` 现有入口即可 |
 | 东方财富 push2、雪球接口在本机被拦 | 已换源：K 线 / 指数 / 分钟线用新浪，行情与五档用腾讯 `qt.gtimg.cn`，公司资料用巨潮 |
 | AKShare 版本 | 固定 `==1.20.2`（试过 1.20.6，东财照样被拦，没升级） |
 | 研报 PDF 在 `pdf.dfcfw.com` | 下载白名单已含 `*.dfcfw.com`（P12） |

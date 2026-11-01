@@ -136,7 +136,6 @@ def _smoke_report(ok: bool, message: str) -> int:
     The packaged build is a windowed exe, so ``print`` has no console; the
     PowerShell wrapper reads ``smoke-result.txt`` to show the reason.
     """
-    print(message)
     if getattr(sys, "frozen", False):
         try:
             (Path(sys.executable).parent / "smoke-result.txt").write_text(
@@ -144,6 +143,11 @@ def _smoke_report(ok: bool, message: str) -> int:
             )
         except OSError:
             pass
+    try:
+        print(message)
+    except (UnicodeEncodeError, OSError):
+        # Windowed builds have no console; a redirected console may not encode Chinese.
+        pass
     return 0 if ok else 1
 
 
@@ -168,7 +172,8 @@ def smoke() -> int:
                     False,
                     "SMOKE FAIL: no ASCII-safe CA bundle"
                     f" (temp={tempfile.gettempdir()},"
-                    f" profile={os.environ.get('USERPROFILE')})",
+                    f" profile={os.environ.get('USERPROFILE')},"
+                    f" errors={net.CA_ERRORS})",
                 )
             try:
                 import akshare  # noqa: F401  (packaged build must bundle it fully)

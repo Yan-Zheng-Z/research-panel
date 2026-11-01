@@ -125,9 +125,12 @@ def ensure_ascii_ca_bundle(
     if str(src).isascii():
         chosen = src
     else:
-        short = _windows_short_path(src)
-        if short is not None:
-            chosen = short
+        # An explicit candidate list means the caller wants the copy semantics
+        # (tests do this); production uses the bundled file's ASCII short path.
+        if candidates is None:
+            short = _windows_short_path(src)
+            if short is not None:
+                chosen = short
         if not src.exists():
             CA_ERRORS.append(f"src missing: {src}")
         if chosen is None:

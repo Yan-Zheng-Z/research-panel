@@ -23,3 +23,12 @@ def test_ca_bundle_ascii_source_used_in_place(tmp_path, monkeypatch):
 def test_ca_bundle_no_ascii_candidate_returns_none(tmp_path):
     src = tmp_path / "操作面板" / "c.pem"; src.parent.mkdir(); src.write_text("PEM")
     assert net.ensure_ascii_ca_bundle(src=src, candidates=[tmp_path / "中文"]) is None
+
+
+def test_default_candidates_include_user_temp(monkeypatch, tmp_path):
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("ProgramData", str(tmp_path / "pd"))
+    monkeypatch.setenv("PUBLIC", str(tmp_path / "pub"))
+    monkeypatch.setattr(net.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    candidates = net._default_ca_candidates()
+    assert tmp_path / "AppData" / "Local" / "Temp" / "ResearchPanel" in candidates

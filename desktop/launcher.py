@@ -164,7 +164,12 @@ def smoke() -> int:
             os.environ["LOCALAPPDATA"] = str(Path(tmp) / "local")
             _ensure_std_streams()
             if net.ensure_ascii_ca_bundle() is None:
-                return _smoke_report(False, "SMOKE FAIL: no ASCII-safe CA bundle")
+                return _smoke_report(
+                    False,
+                    "SMOKE FAIL: no ASCII-safe CA bundle"
+                    f" (temp={tempfile.gettempdir()},"
+                    f" profile={os.environ.get('USERPROFILE')})",
+                )
             try:
                 import akshare  # noqa: F401  (packaged build must bundle it fully)
             except Exception as e:  # noqa: BLE001

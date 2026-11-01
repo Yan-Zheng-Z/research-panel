@@ -73,6 +73,14 @@ def _default_ca_candidates() -> list[Path]:
         base = os.environ.get(var)
         if base:
             out.append(Path(base) / "ResearchPanel")
+    # The Windows temp dir is not always usable (or not ASCII when the project
+    # lives under a non-ASCII path); the per-user temp folder is the reliable spot.
+    profile = os.environ.get("USERPROFILE")
+    if profile:
+        out.append(Path(profile) / "AppData" / "Local" / "Temp" / "ResearchPanel")
+    system_root = os.environ.get("SystemRoot")
+    if system_root:
+        out.append(Path(system_root) / "Temp" / "ResearchPanel")
     out.append(Path(tempfile.gettempdir()) / "ResearchPanel")
     return out
 

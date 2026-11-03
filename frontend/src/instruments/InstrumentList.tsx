@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { Button, Popconfirm, Tag } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
-import { KIND_LABEL, type Instrument, type PositionRow, type WatchItem } from '../api/types'
+import { KIND_LABEL, type Instrument, type PositionRow, type Settle, type WatchItem } from '../api/types'
 import { invalidateLedger } from '../format'
 import { useSelection } from '../state/selection'
 import { AddInstrumentDialog } from './AddInstrumentDialog'
+import { SettleTag } from './SettleTag'
 
 type RowProps = {
   inst: Instrument
@@ -13,9 +14,10 @@ type RowProps = {
   onRemove?: () => void
   /** 持仓行：删除前二次确认的文字 */
   confirm?: string
+  settle?: Settle
 }
 
-function Row({ inst, closed, onRemove, confirm }: RowProps) {
+function Row({ inst, closed, onRemove, confirm, settle }: RowProps) {
   const { selected, select } = useSelection()
   const active = selected?.id === inst.id
   return (
@@ -25,19 +27,17 @@ function Row({ inst, closed, onRemove, confirm }: RowProps) {
       onClick={() => select(inst)}
       onKeyDown={(e) => e.key === 'Enter' && select(inst)}
       className={active ? 'g-row on' : 'g-row'}
-      style={{
-        cursor: 'pointer',
-        opacity: closed ? 0.5 : 1,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 4,
-      }}
+      style={{ cursor: 'pointer', opacity: closed ? 0.5 : 1 }}
     >
-      <span style={{ flex: 1, minWidth: 0 }}>
+      {/* 两行：名称 + 代码；标签 + 操作。左栏窄时名称不会被标签挤成一列 */}
+      <div style={{ overflowWrap: 'anywhere' }}>
         {inst.name} <span className="g-muted">{inst.code}</span>
-      </span>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
       <Tag style={{ margin: 0 }}>{KIND_LABEL[inst.kind]}</Tag>
+      <SettleTag settle={settle} />
       {closed && <Tag style={{ margin: 0 }}>已清仓</Tag>}
+      <span style={{ flex: 1 }} />
       {onRemove && confirm && (
         <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
           <Popconfirm title={confirm} okText="确认移除" cancelText="取消" okButtonProps={{ danger: true }} onConfirm={onRemove}>
@@ -59,6 +59,7 @@ function Row({ inst, closed, onRemove, confirm }: RowProps) {
           取消关注
         </Button>
       )}
+      </div>
     </div>
   )
 }
@@ -101,6 +102,7 @@ export function InstrumentList() {
               key={p.instrument.id}
               inst={p.instrument}
               closed={p.closed}
+              settle={p.settle}
               onRemove={() => removeHolding.mutate(p)}
               confirm={`删除「${p.instrument.name}」在「${p.account.name}」下的全部流水？删除后不能恢复。`}
             />
@@ -110,7 +112,7 @@ export function InstrumentList() {
       <h4 style={{ margin: '12px 0 4px' }}>关注</h4>
       {watchList.length === 0 && <div className="g-muted">暂无关注</div>}
       {watchList.map((w) => (
-        <Row key={w.id} inst={w} onRemove={() => unwatch.mutate(w.id)} />
+        <Row key={w.id} inst={w} settle={w.settle} onRemove={() => unwatch.mutate(w.id)} />
       ))}
       <AddInstrumentDialog open={adding} onClose={() => setAdding(false)} />
     </div>

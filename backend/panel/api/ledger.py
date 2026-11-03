@@ -6,6 +6,7 @@ from pydantic import BaseModel
 
 from panel.errors import ApiError
 from panel.instruments import repo as instruments_repo
+from panel.instruments.settle import settle_for
 from panel.ledger import repo
 from panel.ledger.positions import LedgerError, Tx
 
@@ -189,6 +190,7 @@ def positions(request: Request):
     ctx = request.app.state.ctx
     with ctx.lock:
         rows = repo.positions(ctx.conn)
+        settles = {r.instrument["id"]: settle_for(ctx.conn, r.instrument) for r in rows}
     return [
         {
             "instrument": r.instrument,
@@ -203,6 +205,7 @@ def positions(request: Request):
                 r.position.first_date.isoformat() if r.position.first_date else None
             ),
             "closed": r.position.quantity == 0,
+            "settle": settles[r.instrument["id"]],
         }
         for r in rows
     ]

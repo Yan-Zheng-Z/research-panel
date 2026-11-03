@@ -65,6 +65,9 @@ def runner_at(ctx, calls, monkeypatch):
                 )
                 ctx.conn.commit()
         r = JobRunner(ctx, now=Clock(s))
+        # Completion stamps follow the fake clock, not the machine's date; otherwise
+        # tests set before today see post_close as "already done" (failed on 2026-11-03).
+        monkeypatch.setattr(source, "_now", lambda: r.now().replace(tzinfo=None).isoformat(timespec="seconds"))
         r._calendar_day = at(s).date()  # keep "calendar" out of unrelated tests
         r._post_close_done = (ctx.workspace_id, at(s).date())  # and post_close, unless a test resets it
         return r

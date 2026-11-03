@@ -24,8 +24,12 @@ export type SearchResult = {
 
 export type Account = { id: number; name: string }
 
+/** 交易规则标签（后端 instruments/settle.py） */
+export type Settle = { label: string; t0: boolean; hint: string }
+
 export type PositionRow = {
   instrument: Instrument
+  settle?: Settle
   account: Account
   quantity: string
   diluted_total: string | null
@@ -37,7 +41,7 @@ export type PositionRow = {
   closed: boolean
 }
 
-export type WatchItem = Instrument & { note: string; added_at: string }
+export type WatchItem = Instrument & { note: string; added_at: string; settle?: Settle }
 
 export type TxType = 'INITIAL' | 'BUY' | 'SELL' | 'DIVIDEND_CASH' | 'DIVIDEND_REINVEST' | 'SPLIT'
 

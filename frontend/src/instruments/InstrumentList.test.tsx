@@ -83,3 +83,25 @@ test('持仓行可移除：二次确认后删除该账户下的流水', async ()
   await userEvent.click(screen.getByRole('button', { name: '确认移除' }))
   expect(api).toHaveBeenCalledWith('/api/positions/1?account_id=1', { method: 'DELETE' })
 })
+
+test('持仓与关注行显示交易规则标签，T+0 醒目并有说明', async () => {
+  state.current = 'w1'
+  const { api } = await import('../api/client')
+  vi.mocked(api).mockImplementation(async (path: string) => {
+    if (path === '/api/positions')
+      return [{ ...pos(1, '沪深300ETF', '东兴证券'), settle: { label: 'T+1', t0: false, hint: '股票类 ETF' } }]
+    if (path === '/api/watchlist')
+      return [{ id: 9, kind: 'etf', code: '518880', name: '黄金ETF', exchange: 'SH', note: '', added_at: 'x', settle: { label: 'T+0', t0: true, hint: '当天买入当天可卖' } }]
+    return {}
+  })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={qc}>
+      <SelectionProvider>
+        <InstrumentList />
+      </SelectionProvider>
+    </QueryClientProvider>,
+  )
+  expect(await screen.findByLabelText('交易规则 T+0')).toHaveClass('ant-tag-gold')
+  expect(screen.getByLabelText('交易规则 T+1')).not.toHaveClass('ant-tag-gold')
+})

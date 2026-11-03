@@ -54,13 +54,32 @@ def build_rows(stocks, funds) -> list[tuple]:
     return list(rows.values())
 
 
-def replace_universe(conn, rows: list[tuple], lock=None) -> None:
+def build_fund_types(funds) -> list[tuple]:
+    """``(code, fund_type)`` pairs from the fund list; empty when the column is absent."""
+    if "fund_type" not in getattr(funds, "columns", ()):
+        return []
+    return [
+        (code, t)
+        for code, t in zip(funds["code"], funds["fund_type"])
+        if isinstance(t, str) and t.strip() and t != "nan"
+    ]
+
+
+def replace_universe(
+    conn, rows: list[tuple], lock=None, fund_types: list[tuple] | None = None
+) -> None:
     with lock or nullcontext():
         with conn:  # one transaction
             conn.execute("DELETE FROM universe")
             conn.executemany(
                 "INSERT INTO universe (kind, code, name, exchange) VALUES (?,?,?,?)", rows
             )
+            if fund_types is not None:
+                conn.execute("DELETE FROM fund_types")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO fund_types (code, fund_type) VALUES (?,?)",
+                    fund_types,
+                )
     mark_success(conn, UNIVERSE_SOURCE, lock)
 
 
@@ -106,7 +125,9 @@ def refresh_universe(conn, settings: dict, lock=None) -> None:
                 conn, UNIVERSE_SOURCE, e.reason, lock, at=stamp()
             )
             raise
-        replace_universe(conn, build_rows(stocks, funds), lock)
+        replace_universe(
+            conn, build_rows(stocks, funds), lock, fund_types=build_fund_types(funds)
+        )
 
 
 def refresh_in_flight() -> threading.Thread | None:

@@ -11,6 +11,7 @@ from panel.archive import datasets, metrics, service, snapshots
 from panel.archive.datasets import Instrument, market_instrument
 from panel.errors import ApiError
 from panel.instruments import repo
+from panel.instruments.settle import settle_for
 
 log = logging.getLogger("panel.archive")
 
@@ -194,7 +195,9 @@ def archive(instrument_id: int, request: Request):
     for spec in datasets.SPECS[inst["kind"]]:
         b = service.read_block(ctx, inst, spec.name)
         blocks[spec.name] = {k: b[k] for k in ("status", "fetched_at", "stale", "error")}
-    return {"instrument": inst, "blocks": blocks}
+    with ctx.lock:
+        settle = settle_for(ctx.conn, inst)
+    return {"instrument": inst, "blocks": blocks, "settle": settle}
 
 
 @router.get("/api/archive/{instrument_id}/blocks/{name}")

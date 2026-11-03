@@ -8,6 +8,7 @@ from panel import settings_store
 from panel.data import selfcheck
 from panel.errors import ApiError
 from panel.instruments import classify, repo
+from panel.instruments.settle import settle_for
 
 router = APIRouter()
 
@@ -70,7 +71,9 @@ def add(body: InstrumentBody, request: Request):
 def watch_list(request: Request):
     ctx = request.app.state.ctx
     with ctx.lock:
-        return repo.list_watch(ctx.conn)
+        return [
+            {**w, "settle": settle_for(ctx.conn, w)} for w in repo.list_watch(ctx.conn)
+        ]
 
 
 @router.post("/api/watchlist")
@@ -89,7 +92,8 @@ def watch_add(body: WatchBody, request: Request):
             code, name, exchange = _validated(body.kind, body.code, body.name)
             iid = repo.add_instrument(ctx.conn, body.kind, code, name, exchange)
         repo.add_watch(ctx.conn, iid, body.note)
-        return next(w for w in repo.list_watch(ctx.conn) if w["id"] == iid)
+        w = next(w for w in repo.list_watch(ctx.conn) if w["id"] == iid)
+        return {**w, "settle": settle_for(ctx.conn, w)}
 
 
 @router.delete("/api/watchlist/{instrument_id}")

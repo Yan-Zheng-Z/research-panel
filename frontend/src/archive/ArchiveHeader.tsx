@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Button, Tag, message } from 'antd'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
-import { KIND_LABEL, type Instrument, type QuoteListItem } from '../api/types'
+import { KIND_LABEL, type Instrument, type QuoteListItem, type Settle } from '../api/types'
+import { SettleTag } from '../instruments/SettleTag'
 import { mdHm, pnlColor } from '../format'
 import { useBlock } from './useBlock'
 import { useQuote } from './useMarket'
@@ -60,6 +61,11 @@ export function ArchiveHeader({ instrument }: { instrument: Instrument }) {
   const ov = !isStock ? (overview.block?.data?.[0] ?? null) : null
   const color = pnlColor(p.change ?? p.pct)
   const digits = instrument.kind === 'stock' ? 2 : instrument.kind === 'fund' ? 4 : 3
+  // 交易规则标签；基金概况到达后重新取一次（类型可能来自概况缓存）
+  const settle = useQuery({
+    queryKey: ['archive-settle', instrument.id, overview.block?.fetched_at ?? ''],
+    queryFn: () => api<{ settle?: Settle }>(`/api/archive/${instrument.id}`),
+  })
 
   async function refreshAll() {
     setBusy(true)
@@ -85,6 +91,7 @@ export function ArchiveHeader({ instrument }: { instrument: Instrument }) {
         <h3 style={{ margin: 0 }}>{instrument.name}</h3>
         <span className="g-muted">{instrument.code}</span>
         <Tag>{KIND_LABEL[instrument.kind]}</Tag>
+        <SettleTag settle={settle.data?.settle} />
         <span style={{ fontSize: 24, fontWeight: 600, color }}>{p.price != null ? p.price.toFixed(digits) : '—'}</span>
         <span style={{ color }}>{p.change != null ? (p.change > 0 ? '+' : '') + p.change.toFixed(digits) : '—'}</span>
         <span style={{ color }}>{p.pct != null ? (p.pct > 0 ? '+' : '') + p.pct.toFixed(2) + '%' : '—'}</span>

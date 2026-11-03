@@ -232,7 +232,10 @@ def chat(
     }
     if max_tokens is not None:
         body["max_tokens"] = max_tokens
-    headers = {"Authorization": f"Bearer {api_key}"}
+    effort = settings.get("llm.reasoning_effort", "none")
+    if effort:
+        body["reasoning_effort"] = effort
+    headers ={"Authorization": f"Bearer {api_key}"}
 
     owns_client = client is None
     http = client or net.httpx_client(settings)

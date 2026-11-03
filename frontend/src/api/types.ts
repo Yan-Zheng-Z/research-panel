@@ -176,6 +176,8 @@ export type HighlightItem = {
 
 export type HoldingNewsItem = {
   source: number
+  /** news / notice / announcement（改版后才有） */
+  kind?: string
   title: string
   time: string | null
   url: string | null
@@ -190,6 +192,15 @@ export type HoldingSection = {
   group: string
   news: HoldingNewsItem[]
   error: string | null
+  /** 改版字段：旧晨报里没有 */
+  quote?: { pct: number; kind: 'quote' | 'estimate' | 'nav'; as_of: string | null } | null
+  settle?: Settle | null
+  summary?: {
+    text: string
+    stance: '利好' | '利空' | '中性' | null
+    checks: NumberCheck[]
+    stripped_text?: string
+  } | null
 }
 
 export type SectionItem = {
@@ -202,7 +213,12 @@ export type SectionItem = {
 
 export type MacroItem = SectionItem
 export type OvernightItem = SectionItem
-export type MarketNewsItem = SectionItem
+export type MarketNewsItem = SectionItem & {
+  /** 改版字段：旧晨报里没有 */
+  group?: string
+  outlets?: string[]
+  fresh?: boolean
+}
 
 export type BriefingContent = {
   highlights: {

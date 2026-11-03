@@ -394,26 +394,33 @@ beforeEach(() => {
   state.background = false
 })
 
-it('显示五个板块且顺序正确', async () => {
+it('显示五个板块且顺序正确（改版：关键数字气泡在最上方）', async () => {
   renderPage()
   await screen.findByText('今日要点')
-  const sections = Array.from(document.querySelectorAll('[data-section]')).map((el) => el.textContent)
-  expect(sections).toEqual([
-    '今日要点',
-    '我的持仓 · 隔夜相关新闻',
-    '今日 / 今晚宏观数据日历',
-    '隔夜市场',
-    '市场要闻',
-  ])
+  const sections = Array.from(document.querySelectorAll('[data-section]')).map((el) => el.getAttribute('data-section'))
+  expect(sections).toEqual(['kpi', 'highlights', 'holdings', 'macro', 'market_news'])
+  expect(screen.getByRole('heading', { name: '我的持仓' })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: '今日 / 今晚宏观数据' })).toBeInTheDocument()
   expect(screen.getByText('已核实 2/3')).toBeInTheDocument()
 })
 
-it('引用编号可点开来源卡', async () => {
+it('引用编号跳到页面里对应的条目并高亮', async () => {
   const user = userEvent.setup()
   renderPage()
   await screen.findAllByText(/美联储维持利率不变/)
   await user.click(screen.getAllByRole('button', { name: '引用 1' })[0])
-  expect(await screen.findByText('美联储维持利率不变（来源）')).toBeInTheDocument()
+  expect(document.getElementById('brief-src-1')).toHaveAttribute('data-flash', 'on')
+})
+
+it('引用编号在页面上没有对应条目时弹出来源卡', async () => {
+  const user = userEvent.setup()
+  const record = makeRecord()
+  record.content.holdings[0].news[0].impact = '见资料 [9]'
+  record.sources.push({ id: 9, kind: 'news', title: '页面外资料', time: null, text: '正文九', url: 'https://example.com/9', fields: null, keywords: [] })
+  state.record = record
+  renderPage()
+  await user.click(await screen.findByRole('button', { name: '引用 9' }))
+  expect(await screen.findByText('页面外资料')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: '打开原文' })).toBeInTheDocument()
 })
 
@@ -442,9 +449,9 @@ it('大模型关闭时 AI 板块显示原因，数据板块照常', async () => 
   state.record = record
   renderPage()
   expect((await screen.findAllByText('外部大模型已在设置中关闭')).length).toBeGreaterThanOrEqual(2)
-  expect(screen.getAllByText('美国 10 月 CPI').length).toBeGreaterThanOrEqual(1)
+  expect(screen.getAllByText(/美国 10 月 CPI/).length).toBeGreaterThanOrEqual(1)
   expect(screen.getByText('央行开展逆回购')).toBeInTheDocument()
-  expect(screen.getByText('纳斯达克综合指数')).toBeInTheDocument()
+  expect(screen.getByText(/纳斯达克综合指数/)).toBeInTheDocument()
 })
 
 it('删除未核实数字后显示替换文本，恢复后显示原文', async () => {
@@ -472,10 +479,54 @@ it('生成中轮询状态，完成后刷新', async () => {
   expect(state.statusCalls).toBe(calls)
 })
 
-it('无新闻的标的显示"无新闻"', async () => {
+it('无消息的标的合并成一行，不单独占卡片', async () => {
   renderPage()
-  expect(await screen.findByText('宁德时代')).toBeInTheDocument()
-  expect(screen.getByText('无新闻')).toBeInTheDocument()
+  expect(await screen.findByTestId('quiet-instruments')).toHaveTextContent('以下标的无隔夜消息：宁德时代')
+  expect(screen.getAllByTestId('holding-card')).toHaveLength(1)
+})
+
+it('关键数字气泡显示隔夜涨跌、宏观项数和重要消息数', async () => {
+  renderPage()
+  await screen.findByText('今日要点')
+  const bubbles = screen.getAllByTestId('kpi-bubble').map((el) => el.textContent)
+  expect(bubbles).toEqual(['纳斯达克综合指数 +0.72%', '10年期美债收益率 4.25%', '重要宏观数据 1 项', '持仓重要消息 1 条'])
+})
+
+it('持仓卡片显示交易规则、涨跌、一句话结论和倾向，新闻可在页面内展开原文', async () => {
+  const user = userEvent.setup()
+  const record = makeRecord()
+  Object.assign(record.content.holdings[0], {
+    quote: { pct: 1.5, kind: 'quote', as_of: '2026-10-29 15:00:00' },
+    settle: { label: 'T+1', t0: false, hint: 'A 股' },
+    summary: { text: '整体偏积极 [1]', stance: '利好', checks: [] },
+  })
+  record.content.holdings[0].news[0].kind = 'announcement'
+  state.record = record
+  renderPage()
+  const card = await screen.findByTestId('holding-card')
+  expect(card).toHaveTextContent('T+1')
+  expect(card).toHaveTextContent('+1.50%')
+  expect(card).toHaveTextContent('偏利好')
+  expect(card).toHaveTextContent('一句话：整体偏积极')
+  expect(card).toHaveTextContent('公告')
+  await user.click(screen.getAllByRole('button', { name: '原文' })[0])
+  expect(await screen.findByTestId('original-text')).toHaveTextContent('在浏览器打开原文')
+})
+
+it('市场要闻按主题分组，合并的事件显示来源数并标新', async () => {
+  const record = makeRecord()
+  record.content.market_news.items = [
+    { source: 5, title: '央行开展逆回购', time: '2026-10-30 08:00:00', url: null, fields: null, group: '宏观政策', outlets: ['财联社'], fresh: false },
+    { source: 1, title: '茅台获增持', time: '2026-10-30 08:10:00', url: null, fields: null, group: '与持仓相关', outlets: ['财联社', '东方财富'], fresh: true },
+  ]
+  state.record = record
+  renderPage()
+  await screen.findByText('茅台获增持')
+  const section = document.querySelector('[data-section="market_news"]')!.parentElement!
+  const text = section.textContent ?? ''
+  expect(text.indexOf('与持仓相关')).toBeLessThan(text.indexOf('宏观政策'))
+  expect(text).toContain('2 个来源')
+  expect(text).toContain('新茅台获增持')
 })
 
 it('生成状态已终止时停止轮询并提示上次生成被中断', async () => {
@@ -595,4 +646,24 @@ it('持仓新闻重要性为空时显示未分类', async () => {
   renderPage()
   expect(await screen.findByText('未分类')).toBeInTheDocument()
   expect(screen.queryByText('一般')).toBeNull()
+})
+
+it('宏观数据默认只显示两星及以上，其余可展开；地区不重复', async () => {
+  const user = userEvent.setup()
+  const record = makeRecord()
+  record.content.macro.items.push({
+    source: 8,
+    title: '美国国债竞拍',
+    time: '2026-10-30 00:30:00',
+    url: null,
+    fields: { 时间: '2026-10-30 00:30:00', 地区: '美国', 事件: '美国3月期国债竞拍', 公布: '4.05', 预期: null, 前值: '4.0', 重要性: 1 },
+  })
+  state.record = record
+  renderPage()
+  await screen.findByText('今日要点')
+  expect(screen.getAllByTestId('macro-row')).toHaveLength(1)
+  expect(screen.getByTestId('macro-row')).toHaveTextContent('美国 10 月 CPI')
+  expect(screen.getByTestId('macro-row')).not.toHaveTextContent('美国 · 美国')
+  await user.click(screen.getByRole('button', { name: '另有 1 项低重要性数据（展开）' }))
+  expect(screen.getAllByTestId('macro-row')).toHaveLength(2)
 })

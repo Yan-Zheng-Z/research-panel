@@ -18,6 +18,21 @@ type Mark =
   | { start: number; end: number; kind: 'check'; check: NumberCheck }
   | { start: number; end: number; kind: 'cite'; id: number }
 
+/** 晨报页面里有该来源的条目时，滚动过去并高亮 2 秒；没有则返回 false（改为弹出来源卡） */
+function jumpTo(id: number): boolean {
+  const el = document.getElementById(`brief-src-${id}`)
+  if (!el) return false
+  el.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+  el.dataset.flash = 'on'
+  el.style.outline = '2px solid var(--accent)'
+  el.style.borderRadius = '6px'
+  window.setTimeout(() => {
+    el.style.outline = ''
+    delete el.dataset.flash
+  }, 2000)
+  return true
+}
+
 function collectMarks(text: string, checks: NumberCheck[]): Mark[] {
   const marks: Mark[] = []
   for (const check of checks) {
@@ -71,7 +86,7 @@ export function AiText({
           <button
             type="button"
             aria-label={`引用 ${mark.id}`}
-            onClick={() => setActiveId(mark.id)}
+            onClick={() => (jumpTo(mark.id) ? undefined : setActiveId(mark.id))}
             style={{
               border: 'none',
               background: 'none',

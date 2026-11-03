@@ -51,6 +51,19 @@ def _insert_usage(
     )
 
 
+# 开启思考时，推理过程也计入输出 token 且更慢：在场景的输出上限之外留出思考额度，
+# 并放宽超时（用户 2026-11-04 要求晨报与 AI 工作区分别可调）
+THINKING_EXTRA = {"low": 4000, "high": 16000, "max": 32000}
+THINKING_TIMEOUT = {"low": 180.0, "high": 300.0, "max": 600.0}
+DEFAULT_TIMEOUT = 120.0
+
+
+def effort_for(settings: dict, scene: str) -> str:
+    """晨报场景（briefing.*）用晨报的设置，其余（AI 工作区等）用工作区的设置。"""
+    key = "llm.reasoning_effort.briefing" if scene.startswith("briefing") else "llm.reasoning_effort.workspace"
+    return str(settings.get(key, "none") or "")
+
+
 def _one_call(
     settings: dict,
     api_key: str | None,
@@ -58,14 +71,17 @@ def _one_call(
     model: str,
     max_tokens: int,
     on_delta,
+    effort: str = "none",
 ) -> ChatResult:
     return llm_client.chat(
         settings,
         api_key,
         messages,
         model=model,
-        max_tokens=max_tokens,
+        max_tokens=max_tokens + THINKING_EXTRA.get(effort, 0),
         on_delta=on_delta,
+        reasoning_effort=effort or None,
+        timeout_s=THINKING_TIMEOUT.get(effort, DEFAULT_TIMEOUT),
     )
 
 
@@ -130,7 +146,9 @@ def call(
         settings = settings_store.get_all(conn)
         api_key = secrets.get_api_key(workspace_id)
         effective = model or settings["llm.default_model"]
-        key = cache_key(effective, messages)
+        effort = effort_for(settings, scene)
+        # 思考强度不同，答案也不同：不关闭思考时把强度并入缓存键
+        key = cache_key(effective if effort == "none" else f"{effective}|{effort}", messages)
 
         estimated_input = estimate_messages(messages)
         if estimated_input > input_budget:
@@ -177,6 +195,7 @@ def call(
             effective,
             limit,
             deltas.append if on_delta is not None else None,
+            effort,
         )
         return result, deltas
 

@@ -208,19 +208,14 @@ def test_estimate_tokens_rounds_up():
     assert estimate_tokens("a" * 4) == 3  # ceil(4 / 1.5)
 
 
-def test_thinking_disabled_by_default_via_reasoning_effort():
-    # DeepSeek 文档：不传参数默认开启思考模式，推理 token 计入输出，导致晨报输出被截断。
+def test_reasoning_effort_sent_only_when_given():
     bodies = []
 
     def handler(request):
         bodies.append(json.loads(request.content))
         return httpx.Response(200, json=_ok_body())
 
-    chat(_settings(), "sk-mock", [{"role": "user", "content": "x"}], client=_client(handler))
+    chat(_settings(), "sk-mock", [{"role": "user", "content": "x"}], reasoning_effort="none", client=_client(handler))
     assert bodies[-1]["reasoning_effort"] == "none"
-
-    chat(_settings(**{"llm.reasoning_effort": "high"}), "sk-mock", [{"role": "user", "content": "x"}], client=_client(handler))
-    assert bodies[-1]["reasoning_effort"] == "high"
-
-    chat(_settings(**{"llm.reasoning_effort": ""}), "sk-mock", [{"role": "user", "content": "x"}], client=_client(handler))
-    assert "reasoning_effort" not in bodies[-1]  # 留空 = 不发送，交给服务端默认
+    chat(_settings(), "sk-mock", [{"role": "user", "content": "x"}], client=_client(handler))
+    assert "reasoning_effort" not in bodies[-1]

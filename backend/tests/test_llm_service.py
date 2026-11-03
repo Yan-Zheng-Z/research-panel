@@ -295,3 +295,30 @@ def test_usage_api(client, cn_clock):
         "month": {"tokens": 150, "calls": 2, "cached_calls": 1},
         "cap": 3000000,
     }
+
+
+
+def test_reasoning_effort_per_area_with_room_for_thinking(llm_ctx, monkeypatch):
+    # 用户要求（2026-11-04）：晨报与 AI 工作区分别可调思考强度；开启思考时放宽输出上限与超时
+    seen = []
+    _patch_chat(monkeypatch, lambda *a, **k: seen.append(k) or _result())
+    with llm_ctx.lock:
+        settings_store.set_many(llm_ctx.conn, {"llm.reasoning_effort.workspace": "high"})
+    msgs = [{"role": "user", "content": "x"}]
+    llm_service.call(llm_ctx, "briefing.highlights", msgs, max_tokens=1500, input_budget=1000)
+    llm_service.call(llm_ctx, "workspace.chat", msgs, max_tokens=1500, input_budget=1000)
+    assert seen[0]["reasoning_effort"] == "none" and seen[0]["max_tokens"] == 1500
+    assert seen[1]["reasoning_effort"] == "high"
+    assert seen[1]["max_tokens"] == 1500 + llm_service.THINKING_EXTRA["high"]
+    assert seen[1]["timeout_s"] > seen[0]["timeout_s"]
+
+
+def test_cache_separated_by_reasoning_effort(llm_ctx, monkeypatch):
+    calls = []
+    _patch_chat(monkeypatch, lambda *a, **k: calls.append(k) or _result())
+    msgs = [{"role": "user", "content": "同一个问题"}]
+    llm_service.call(llm_ctx, "briefing.highlights", msgs, max_tokens=100, input_budget=1000)
+    with llm_ctx.lock:
+        settings_store.set_many(llm_ctx.conn, {"llm.reasoning_effort.briefing": "low"})
+    llm_service.call(llm_ctx, "briefing.highlights", msgs, max_tokens=100, input_budget=1000)
+    assert len(calls) == 2  # 换了思考强度不命中旧缓存

@@ -156,11 +156,13 @@ def test_keyring_failure_is_api_error(client, fake_keyring, monkeypatch):
     assert r.status_code == 500 and r.json() == {"message": "无法访问 Windows 凭据管理器"}
 
 
-def test_reasoning_effort_default_and_validation(conn):
+def test_reasoning_effort_defaults_and_validation(conn):
     from panel import settings_store
 
-    assert settings_store.get_all(conn)["llm.reasoning_effort"] == "none"
-    settings_store.set_many(conn, {"llm.reasoning_effort": "high"})
+    got = settings_store.get_all(conn)
+    assert got["llm.reasoning_effort.briefing"] == "none"
+    assert got["llm.reasoning_effort.workspace"] == "none"
+    settings_store.set_many(conn, {"llm.reasoning_effort.workspace": "high"})
     with pytest.raises(settings_store.SettingsError) as e:
-        settings_store.set_many(conn, {"llm.reasoning_effort": "turbo"})
-    assert e.value.field == "llm.reasoning_effort"
+        settings_store.set_many(conn, {"llm.reasoning_effort.briefing": "turbo"})
+    assert e.value.field == "llm.reasoning_effort.briefing"

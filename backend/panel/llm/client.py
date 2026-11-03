@@ -208,6 +208,7 @@ def chat(
     max_tokens: int | None = None,
     on_delta: Callable[[str], None] | None = None,
     client: httpx.Client | None = None,
+    reasoning_effort: str | None = None,
 ) -> ChatResult:
     """Call the configured model, retrying transient failures at most twice.
 
@@ -232,9 +233,8 @@ def chat(
     }
     if max_tokens is not None:
         body["max_tokens"] = max_tokens
-    effort = settings.get("llm.reasoning_effort", "none")
-    if effort:
-        body["reasoning_effort"] = effort
+    if reasoning_effort:
+        body["reasoning_effort"] = reasoning_effort
     headers ={"Authorization": f"Bearer {api_key}"}
 
     owns_client = client is None

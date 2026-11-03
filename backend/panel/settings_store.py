@@ -7,9 +7,11 @@ DEFAULTS: dict[str, Any] = {
     "llm.base_url": "https://api.deepseek.com",
     "llm.default_model": "deepseek-flash",
     "llm.daily_token_cap": 3000000,
-    # OpenAI 兼容字段 reasoning_effort；"none" = 关闭思考模式（DeepSeek 默认开启，
-    # 推理 token 计入输出上限，曾导致晨报输出被截断）；空 = 不发送
-    "llm.reasoning_effort": "none",
+    # 思考强度（OpenAI 兼容字段 reasoning_effort），按区域分别设置：
+    # "none" = 关闭思考（DeepSeek 不传参数时默认开启，推理 token 计入输出上限，
+    # 曾导致晨报输出被截断）；low / high / max = 开启；"" = 不发送，交给服务端默认
+    "llm.reasoning_effort.briefing": "none",
+    "llm.reasoning_effort.workspace": "none",
     "refresh.intraday_seconds": 30,
     "briefing.time": "08:30",
     "network.akshare_enabled": True,
@@ -74,7 +76,7 @@ def _validate_one(key: str, value: Any) -> None:
         raise SettingsError(key, "接口地址必须以 http:// 或 https:// 开头")
     if key == "llm.default_model" and not value.strip():
         raise SettingsError(key, "模型名称不能为空")
-    if key == "llm.reasoning_effort" and value not in REASONING_EFFORTS:
+    if key.startswith("llm.reasoning_effort.") and value not in REASONING_EFFORTS:
         raise SettingsError(key, "思考强度只能是 none、low、high、max 或留空")
     if key == "llm.daily_token_cap":
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:

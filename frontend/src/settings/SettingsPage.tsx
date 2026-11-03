@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, AutoComplete, Button, Card, Form, Input, InputNumber, Popconfirm, Radio, Space, Switch, Table, Typography } from 'antd'
+import { Alert, AutoComplete, Button, Card, Form, Input, InputNumber, Popconfirm, Radio, Select, Space, Switch, Table, Typography } from 'antd'
 import { api, ApiError } from '../api/client'
 
 type Settings = Record<string, unknown> & { has_api_key?: boolean }
@@ -13,6 +13,8 @@ const DEFAULTS: Record<string, unknown> = {
   'llm.base_url': 'https://api.deepseek.com',
   'llm.default_model': 'deepseek-flash',
   'llm.daily_token_cap': 3000000,
+  'llm.reasoning_effort.briefing': 'none',
+  'llm.reasoning_effort.workspace': 'none',
   'refresh.intraday_seconds': 30,
   'briefing.time': '08:30',
   'network.akshare_enabled': true,
@@ -27,6 +29,16 @@ const DEFAULTS: Record<string, unknown> = {
 }
 
 const MODEL_OPTIONS = [{ value: 'deepseek-flash' }]
+
+/** 思考强度：后端 settings_store.REASONING_EFFORTS */
+const EFFORT_OPTIONS = [
+  { value: 'none', label: '关闭（推荐）' },
+  { value: 'low', label: '低' },
+  { value: 'high', label: '高' },
+  { value: 'max', label: '最高' },
+]
+const EFFORT_HINT =
+  '开启后模型会先思考再回答：更慢，token 用量明显增加（思考过程也计费），系统会自动放宽输出上限和等待时间。晨报这类基于资料的归纳一般不需要开启。'
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : '请求失败'
@@ -207,6 +219,17 @@ export function SettingsPage() {
               'llm.daily_token_cap',
               <InputNumber aria-label="每日 token 上限" min={0} step={100000} value={get('llm.daily_token_cap')} onChange={(v) => set('llm.daily_token_cap', v)} style={{ width: 200 }} />,
               '0 表示不限',
+            )}
+            {item(
+              '晨报思考强度',
+              'llm.reasoning_effort.briefing',
+              <Select aria-label="晨报思考强度" options={EFFORT_OPTIONS} value={get('llm.reasoning_effort.briefing')} onChange={(v) => set('llm.reasoning_effort.briefing', v)} style={{ width: 200 }} />,
+            )}
+            {item(
+              'AI 工作区思考强度',
+              'llm.reasoning_effort.workspace',
+              <Select aria-label="AI 工作区思考强度" options={EFFORT_OPTIONS} value={get('llm.reasoning_effort.workspace')} onChange={(v) => set('llm.reasoning_effort.workspace', v)} style={{ width: 200 }} />,
+              EFFORT_HINT,
             )}
             <Form.Item label="用量">
               <Space direction="vertical" size={0}>

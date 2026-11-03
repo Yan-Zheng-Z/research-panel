@@ -138,3 +138,14 @@ test('shows data dir, restore notice and selfcheck table', async () => {
   await userEvent.click(screen.getByRole('button', { name: '接口自检' }))
   expect(await screen.findByText('akshare.stocks')).toBeVisible()
 })
+
+test('晨报与 AI 工作区的思考强度分别可调，默认关闭', async () => {
+  renderPage()
+  const briefing = await screen.findByRole('combobox', { name: '晨报思考强度' })
+  expect(screen.getByRole('combobox', { name: 'AI 工作区思考强度' })).toBeInTheDocument()
+  expect(screen.getAllByTitle('关闭（推荐）')).toHaveLength(2)
+  await userEvent.click(briefing)
+  await userEvent.click(await screen.findByTitle('高'))
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
+  await waitFor(() => expect(mocks.calls).toContain('PATCH /api/settings {"llm.reasoning_effort.briefing":"high"}'))
+})

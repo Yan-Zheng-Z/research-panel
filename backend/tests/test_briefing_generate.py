@@ -99,6 +99,7 @@ class FakeChat:
         error=None,
         bad_json=False,
         truncated=False,
+        summary=None,
     ):
         self.highlights = highlights or ["今日要点一[1]"]
         self.classify_impact = classify_impact
@@ -106,6 +107,7 @@ class FakeChat:
         self.error = error
         self.bad_json = bad_json
         self.truncated = truncated
+        self.summary = summary  # (text, stance) → 新格式对象
         self.calls = []
         self.scenes = []
 
@@ -147,6 +149,9 @@ class FakeChat:
                 items.append(
                     {"source": sid, "importance": importance, "impact": impact}
                 )
+            if self.summary is not None:
+                text, stance = self.summary
+                return _result(json.dumps({"summary": text, "stance": stance, "items": items}, ensure_ascii=False))
             return _result(json.dumps(items, ensure_ascii=False))
         if scene == "briefing.highlights":
             return _result(
@@ -842,3 +847,100 @@ def test_collect_failure_is_isolated(collect_ctx, monkeypatch):
     assert content["macro"]["items"] == []
     assert content["holdings"][0]["error"] == "贵州茅台新闻取数失败：新闻源超时"
     assert content["overnight"]["items"] and content["market_news"]["items"]
+
+
+# ---- 改版（计划 2026-11-03）：要闻合并 / 分组 / 新；持仓涨跌与交易规则 ----
+
+
+def test_market_news_merged_grouped_and_fresh(collect_ctx, monkeypatch):
+    monkeypatch.setattr(
+        briefing_collect.briefing_sources,
+        "fetch_flash_news",
+        lambda: pd.DataFrame(
+            [
+                {"title": "【快讯】贵州茅台获机构增持", "content": "财联社正文", "time": "2026-10-30 08:00",
+                 "source": "财联社", "url": None},
+                {"title": "贵州茅台获机构增持", "content": "东财正文", "time": "2026-10-30 07:50",
+                 "source": "东方财富", "url": "http://example.com/m"},
+                {"title": "央行开展逆回购操作", "content": "公开市场", "time": "2026-10-30 04:00",
+                 "source": "财联社", "url": None},
+            ]
+        ),
+    )
+    collected = briefing_collect.gather(collect_ctx, NOW)
+    assert [s.title for s in collected.market_news] == ["【快讯】贵州茅台获机构增持", "央行开展逆回购操作"]
+    assert collected.market_meta == [
+        {"group": "与持仓相关", "outlets": ["财联社", "东方财富"], "fresh": True},
+        {"group": "宏观政策", "outlets": ["财联社"], "fresh": False},  # 08:30 前 4.5 小时
+    ]
+    merged = collected.market_news[0]
+    assert "【财联社 08:00】财联社正文" in merged.text and "【东方财富 07:50】东财正文" in merged.text
+    assert merged.url == "http://example.com/m"
+
+    content = run(collect_ctx, collected, _template(),
+                  _settings(collect_ctx, **{"network.llm_enabled": False}), None)
+    first = content["market_news"]["items"][0]
+    assert first["group"] == "与持仓相关" and first["outlets"] == ["财联社", "东方财富"] and first["fresh"]
+
+
+def test_holding_blocks_carry_quote_and_settle(collect_ctx):
+    from panel.data.store import put_block
+
+    with collect_ctx.lock:
+        put_block(collect_ctx.conn, "stock", "600519", "quote",
+                  {"price": 1500, "pct": 1.5, "time": "2026-10-29 15:00:00"}, "tx")
+    collected = briefing_collect.gather(collect_ctx, NOW)
+    maotai = collected.holdings[0]
+    assert maotai.quote == {"pct": 1.5, "kind": "quote", "as_of": "2026-10-29 15:00:00"}
+    assert maotai.settle["label"] == "T+1"
+    assert collected.holdings[1].quote is None  # 没有行情缓存就不显示
+
+    content = run(collect_ctx, collected, _template(),
+                  _settings(collect_ctx, **{"network.llm_enabled": False}), None)
+    assert content["holdings"][0]["quote"]["pct"] == 1.5
+    assert content["holdings"][0]["settle"]["label"] == "T+1"
+    assert content["holdings"][0]["news"][0]["kind"] == "news"
+    assert content["holdings"][2]["news"][0]["kind"] == "announcement"
+
+
+def test_fund_quote_prefers_today_estimate_then_latest_nav():
+    from panel.briefing.collect import _fund_quote
+
+    nav = [{"date": "2026-10-28", "unit": 2.0, "daily_pct": -0.5}, {"date": "2026-10-29", "unit": 2.1, "daily_pct": 1.2}]
+    est_today = {"estimate": 2.2, "estimate_pct": 0.8, "as_of": "2026-10-30 14:30:00"}
+    est_old = {"estimate": 2.2, "estimate_pct": 0.8, "as_of": "2026-10-29 14:30:00"}
+    assert _fund_quote(est_today, nav, "2026-10-30") == {"pct": 0.8, "kind": "estimate", "as_of": "2026-10-30 14:30:00"}
+    assert _fund_quote(est_old, nav, "2026-10-30") == {"pct": 1.2, "kind": "nav", "as_of": "2026-10-29"}
+    assert _fund_quote(None, [], "2026-10-30") is None
+
+
+def test_holding_summary_and_stance_verified(llm_ctx, monkeypatch):
+    fake = FakeChat(
+        classify_impact=lambda sid: "营收 1.2 亿元[1]",
+        summary=("营收 1.2 亿元，利润 9.9 亿元[1]", "利好"),
+    )
+    monkeypatch.setattr(llm_client, "chat", fake)
+    source = _source(1, title="【贵州茅台】业绩", text="营业收入 120000000")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+    )
+    content = run(llm_ctx, collected, _template(),
+                  _settings(llm_ctx, **{"consistency.scenes": []}), "sk-test-000000000000")
+    summary = content["holdings"][0]["summary"]
+    assert summary["text"] == "营收 1.2 亿元，利润 9.9 亿元[1]" and summary["stance"] == "利好"
+    assert [c["status"] for c in summary["checks"]] == ["verified", "unverified"]
+    assert fake.scenes.count("briefing.classify") == 1  # 不增加模型调用（R1）
+
+
+def test_legacy_classify_array_has_no_summary(llm_ctx, monkeypatch):
+    monkeypatch.setattr(llm_client, "chat", FakeChat())
+    source = _source(1, title="【贵州茅台】业绩", text="正文")
+    collected = _collected(
+        [source],
+        holdings=[HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [source])],
+    )
+    content = run(llm_ctx, collected, _template(),
+                  _settings(llm_ctx, **{"consistency.scenes": []}), "sk-test-000000000000")
+    assert content["holdings"][0]["summary"] is None
+    assert content["holdings"][0]["news"][0]["importance"] == "重要"

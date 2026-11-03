@@ -18,7 +18,9 @@ from panel.briefing import rank, window
 from panel.data import akshare_fund, akshare_stock, briefing_sources, store
 from panel.data.source import DataUnavailable, fetch_frame
 from panel.instruments.repo import list_watch
+from panel.instruments.settle import settle_for
 from panel.ledger.repo import positions
+from panel.clock import today_cn
 from panel.market.calendar import load_calendar
 from panel.settings_store import get_all
 
@@ -32,6 +34,12 @@ class HoldingBlock:
     group: str
     news: list[Source] = field(default_factory=list)
     error: str | None = None
+    # 改版：卡片标题上的涨跌（R5）与交易规则标签；取不到为 None
+    quote: dict | None = None
+    settle: dict | None = None
+
+
+FRESH_HOURS = 3  # 要闻“新”：生成前 3 小时内（R4）
 
 
 @dataclass
@@ -44,6 +52,8 @@ class Collected:
     overnight: list[Source] = field(default_factory=list)
     market_news: list[Source] = field(default_factory=list)
     errors: dict[str, str] = field(default_factory=dict)
+    # 与 market_news 一一对应：{"group", "outlets", "fresh"}
+    market_meta: list[dict] = field(default_factory=list)
 
 
 _DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d")
@@ -152,7 +162,48 @@ def _snapshot(ctx):
             seen.add(inst["id"])
             candidates.append((dict(inst), GROUP_WATCH))
         keywords = {f"{inst['kind']}:{inst['code']}": _terms(inst, conn) for inst, _ in candidates}
-    return candidates, keywords, settings, calendar
+        extras = {inst["id"]: (_quote_of(conn, inst), settle_for(conn, inst)) for inst, _ in candidates}
+    return candidates, keywords, settings, calendar, extras
+
+
+def _num(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number else None  # NaN → None
+
+
+def _fund_quote(estimate: dict | None, nav: list | None, today: str) -> dict | None:
+    """场外基金：当天的估值优先，否则最近一期净值的日涨跌（R5）。"""
+    if isinstance(estimate, dict):
+        pct = _num(estimate.get("estimate_pct"))
+        as_of = str(estimate.get("as_of") or "")
+        if pct is not None and as_of[:10] == today:
+            return {"pct": pct, "kind": "estimate", "as_of": as_of}
+    rows = [r for r in (nav or []) if isinstance(r, dict) and r.get("date")]
+    if rows:
+        last = max(rows, key=lambda r: str(r["date"]))
+        pct = _num(last.get("daily_pct"))
+        if pct is not None:
+            return {"pct": pct, "kind": "nav", "as_of": str(last["date"])[:10]}
+    return None
+
+
+def _quote_of(conn, inst: dict) -> dict | None:
+    """卡片标题上的涨跌，只读本地缓存（锁内调用，不联网）。"""
+    kind, code = inst["kind"], inst["code"]
+    if kind == "fund":
+        est = store.get_block(conn, kind, code, "estimate")
+        nav = store.get_block(conn, kind, code, "nav")
+        return _fund_quote(
+            est.data if est else None, nav.data if nav else None, today_cn().isoformat()
+        )
+    block = store.get_block(conn, kind, code, "quote")
+    data = block.data if block else None
+    if isinstance(data, dict) and _num(data.get("pct")) is not None:
+        return {"pct": _num(data.get("pct")), "kind": "quote", "as_of": data.get("time")}
+    return None
 
 
 def _news_for(inst: dict, terms: list[str], settings: dict, start, end) -> list[Source]:
@@ -351,7 +402,7 @@ def _overnight_sources(settings: dict) -> tuple[list[Source], str | None]:
 
 def _flash_sources(
     settings: dict, keywords: dict[str, list[str]], start, end
-) -> tuple[list[Source], str | None]:
+) -> tuple[list[Source], str | None, list[dict]]:
     try:
         df = fetch_frame(
             "briefing.flash",
@@ -359,7 +410,7 @@ def _flash_sources(
             settings=settings,
         )
     except DataUnavailable as exc:
-        return [], f"市场快讯取数失败：{exc.reason}"
+        return [], f"市场快讯取数失败：{exc.reason}", []
     items = []
     for row in _records(df):
         moment = _parse_dt(row.get("time"))
@@ -369,7 +420,16 @@ def _flash_sources(
         if not title:
             continue
         items.append(row)
-    top = rank.top_market_news(items, keywords, n=10)
+    # 改版：先把同一事件的多条报道合并（R2），再按命中次数和时间取前 10
+    top = rank.top_market_news(rank.cluster(items), keywords, n=10)
+    terms = [t for values in keywords.values() for t in values]
+    meta = []
+    for row in top:
+        moment = _parse_dt(row.get("time"))
+        fresh = moment is not None and 0 <= (end - moment).total_seconds() <= FRESH_HOURS * 3600
+        meta.append(
+            {"group": rank.group_of(row, terms), "outlets": list(row.get("outlets") or []), "fresh": fresh}
+        )
     return [
         Source(
             id=0,
@@ -380,18 +440,19 @@ def _flash_sources(
             url=row.get("url"),
         )
         for row in top
-    ], None
+    ], None, meta
 
 
 def gather(ctx, now: datetime) -> Collected:
     """Snapshot inputs, fetch every source once and return the globally numbered set."""
-    candidates, keywords, settings, calendar = _snapshot(ctx)
+    candidates, keywords, settings, calendar, extras = _snapshot(ctx)
     start, end = window.compute(calendar, now)
 
     holdings: list[HoldingBlock] = []
     errors: dict[str, str] = {}
     for inst, group in candidates:
-        block = HoldingBlock(instrument=inst, group=group)
+        quote, settle = extras.get(inst["id"], (None, None))
+        block = HoldingBlock(instrument=inst, group=group, quote=quote, settle=settle)
         terms = keywords[f"{inst['kind']}:{inst['code']}"]
         try:
             block.news = _news_for(inst, terms, settings, start, end)
@@ -403,7 +464,7 @@ def gather(ctx, now: datetime) -> Collected:
 
     macro, macro_error = _macro_sources(settings, now.date())
     overnight, overnight_error = _overnight_sources(settings)
-    market_news, flash_error = _flash_sources(settings, keywords, start, end)
+    market_news, flash_error, market_meta = _flash_sources(settings, keywords, start, end)
 
     next_id = 1
     for block in holdings:
@@ -432,4 +493,5 @@ def gather(ctx, now: datetime) -> Collected:
         overnight=overnight,
         market_news=market_news,
         errors=errors,
+        market_meta=market_meta,
     )

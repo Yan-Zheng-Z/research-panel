@@ -253,3 +253,20 @@ def test_template_get_put_reset(client):
     assert template["builtin"] == 1
     assert template["params"]["highlight_count"] == 4
     assert client.get("/api/templates/briefing").json()["params"] == template["params"]
+
+
+def test_strip_and_restore_cover_holding_summary(ctx, client):
+    content = _content()
+    summary_text = "毛利 20 亿元，偏利好 [2]。"
+    content["holdings"][0]["summary"] = {
+        "text": summary_text,
+        "stance": "利好",
+        "checks": [_check(summary_text, "20 亿元")],
+    }
+    _seed(ctx, DAY, content=content)
+    stripped = client.post(f"/api/briefings/{DAY}/strip-unverified").json()
+    summary = stripped["content"]["holdings"][0]["summary"]
+    assert summary["text"] == summary_text
+    assert summary["stripped_text"] == "毛利 " + guard.DELETED_MARK + "，偏利好 [2]。"
+    restored = client.post(f"/api/briefings/{DAY}/restore").json()
+    assert "stripped_text" not in restored["content"]["holdings"][0]["summary"]

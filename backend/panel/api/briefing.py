@@ -76,6 +76,8 @@ def _apply_strip(content: dict) -> None:
     for holding in content.get("holdings") or []:
         for news in holding.get("news") or []:
             _strip_item(news, "impact")
+        if isinstance(holding.get("summary"), dict):
+            _strip_item(holding["summary"], "text")
     content["stripped"] = True
 
 
@@ -86,6 +88,8 @@ def _apply_restore(content: dict) -> None:
     for holding in content.get("holdings") or []:
         for news in holding.get("news") or []:
             news.pop("stripped_text", None)
+        if isinstance(holding.get("summary"), dict):
+            holding["summary"].pop("stripped_text", None)
     content.pop("stripped", None)
 
 

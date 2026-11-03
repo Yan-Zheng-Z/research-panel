@@ -24,12 +24,16 @@ INCOMPLETE = "大模型输出不完整，请重试"
 UNPARSEABLE = "大模型返回内容无法解析"
 
 CLASSIFY_INSTRUCTION = (
-    "请对以下每条新闻判断其对该持仓的重要程度，并写一句话影响。\n"
-    "只输出 JSON 数组，不要输出其他文字，格式："
-    '[{"source": 资料编号, "importance": "重要" 或 "一般", '
-    '"impact": "一句话说明对该持仓的影响，带来源编号，例如 [3]"}]。\n'
-    "每条新闻都要有一条结果，source 必须是资料编号。"
+    "请对以下每条新闻判断其对该持仓的重要程度，并写一句话影响；"
+    "再用一句话总结这些资料对该持仓的整体影响，并给出倾向。\n"
+    "只输出 JSON 对象，不要输出其他文字，格式："
+    '{"summary": "一句话总结，带来源编号，例如 [3]", '
+    '"stance": "利好" 或 "利空" 或 "中性", '
+    '"items": [{"source": 资料编号, "importance": "重要" 或 "一般", '
+    '"impact": "一句话说明对该持仓的影响，带来源编号，例如 [3]"}]}。\n'
+    "每条新闻都要在 items 里有一条结果，source 必须是资料编号。"
 )
+STANCES = ("利好", "利空", "中性")
 
 
 class _OutputError(Exception):
@@ -112,6 +116,19 @@ def _classify_messages(batch: list[Source]) -> list[dict]:
     return _messages(
         "【资料】\n" + guard.format_sources(batch) + "\n\n" + CLASSIFY_INSTRUCTION
     )
+
+
+def _classify_result(data) -> tuple[dict[int, dict], dict | None]:
+    """Parse the classify answer: ``{"summary","stance","items"}``, or a bare items array
+    (the pre-redesign format, still accepted so cached answers stay usable)."""
+    summary = None
+    if isinstance(data, dict):
+        text = data.get("summary")
+        if isinstance(text, str) and text.strip():
+            stance = data.get("stance")
+            summary = {"text": text.strip(), "stance": stance if stance in STANCES else None}
+        data = data.get("items")
+    return _classify_items(data), summary
 
 
 def _classify_items(data) -> dict[int, dict]:
@@ -209,10 +226,14 @@ def _json_call(
 
 
 def _classify(
-    ctx, collected, model, usage, omitted, expected_ws: str | None = None
+    ctx, collected, model, usage, omitted, expected_ws: str | None = None, summaries=None
 ) -> tuple[dict[int, dict], str | None]:
+    """``summaries`` (optional) is filled with ``id(block) -> {"text","stance"}``: the
+    first summary a block's batches return."""
     classified: dict[int, dict] = {}
     fatal: str | None = None
+    if summaries is None:
+        summaries = {}
     for block in collected.holdings:
         if fatal is not None:
             if block.news and block.error is None:
@@ -230,7 +251,7 @@ def _classify(
                     model=model,
                     max_tokens=CLASSIFY_MAX_TOKENS,
                     budget=CLASSIFY_BUDGET,
-                    validate=_classify_items,
+                    validate=_classify_result,
                     usage=usage,
                 )
             except LlmError as exc:
@@ -243,7 +264,10 @@ def _classify(
                 if block.error is None:
                     block.error = str(exc)
                 break
-            classified.update(data)
+            items, summary = data
+            classified.update(items)
+            if summary is not None and id(block) not in summaries:
+                summaries[id(block)] = summary
     return classified, fatal
 
 
@@ -444,9 +468,21 @@ def _section_items(sources: list[Source]) -> list[dict]:
     ]
 
 
-def _holdings_content(collected, classified, by_id) -> tuple[list[dict], list]:
+def _market_items(collected) -> list[dict]:
+    items = _section_items(collected.market_news)
+    meta = list(collected.market_meta or [])
+    for index, item in enumerate(items):
+        extra = meta[index] if index < len(meta) else {}
+        item["group"] = extra.get("group") or "其他要闻"
+        item["outlets"] = list(extra.get("outlets") or [])
+        item["fresh"] = bool(extra.get("fresh"))
+    return items
+
+
+def _holdings_content(collected, classified, by_id, summaries=None) -> tuple[list[dict], list]:
     holdings = []
     checks = []
+    summaries = summaries or {}
     for block in collected.holdings:
         news = []
         for source in block.news:
@@ -457,6 +493,7 @@ def _holdings_content(collected, classified, by_id) -> tuple[list[dict], list]:
             news.append(
                 {
                     "source": source.id,
+                    "kind": source.kind,
                     "title": source.title,
                     "time": source.time,
                     "url": source.url,
@@ -465,12 +502,25 @@ def _holdings_content(collected, classified, by_id) -> tuple[list[dict], list]:
                     "checks": [asdict(check) for check in item_checks],
                 }
             )
+        summary = None
+        found = summaries.get(id(block))
+        if found and block.news:
+            summary_checks = _verify_cited(found["text"], by_id)
+            checks.extend(summary_checks)
+            summary = {
+                "text": found["text"],
+                "stance": found.get("stance"),
+                "checks": [asdict(check) for check in summary_checks],
+            }
         holdings.append(
             {
                 "instrument": block.instrument,
                 "group": block.group,
                 "news": news,
                 "error": block.error,
+                "quote": getattr(block, "quote", None),
+                "settle": getattr(block, "settle", None),
+                "summary": summary,
             }
         )
     return holdings, checks
@@ -490,6 +540,7 @@ def run(
     model = params.get("model") or None
     usage = _Usage()
     omitted = {"classify": 0, "highlights": 0, "review": 0}
+    summaries: dict[int, dict] = {}
     _ensure_workspace(ctx, expected_ws)
 
     reason = _unavailable(settings, api_key)
@@ -505,7 +556,7 @@ def run(
         }
     else:
         classified, fatal = _classify(
-            ctx, collected, model, usage, omitted, expected_ws=expected_ws
+            ctx, collected, model, usage, omitted, expected_ws=expected_ws, summaries=summaries
         )
         if fatal is not None:
             for block in collected.holdings:
@@ -527,7 +578,7 @@ def run(
             )
 
     by_id = {source.id: source for source in collected.sources}
-    holdings, impact_checks = _holdings_content(collected, classified, by_id)
+    holdings, impact_checks = _holdings_content(collected, classified, by_id, summaries)
     all_checks = list(impact_checks)
     for item in highlights["items"]:
         all_checks.extend(_verify_cited(item["text"], by_id))
@@ -544,7 +595,7 @@ def run(
             "error": collected.errors.get("overnight"),
         },
         "market_news": {
-            "items": _section_items(collected.market_news),
+            "items": _market_items(collected),
             "error": collected.errors.get("market_news"),
         },
         "verification": guard.summary(all_checks),

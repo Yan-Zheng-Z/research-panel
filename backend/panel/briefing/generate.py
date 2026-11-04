@@ -6,6 +6,7 @@ verify every number the model wrote against the numbered sources. Model failures
 raise: the affected section records a Chinese reason while the data sections remain.
 """
 
+import re
 from dataclasses import asdict
 from datetime import datetime, timedelta
 
@@ -485,6 +486,14 @@ def _focus_candidates(collected, classified: dict) -> list[tuple[Source, tuple]]
     return out
 
 
+_FOREIGN_MARKER = re.compile(r"\s*\[\d+\]")
+
+
+def strip_foreign_markers(text: str) -> str:
+    """Drop ``[n]`` markers of another report's numbering (they would cite the wrong source here)."""
+    return _FOREIGN_MARKER.sub("", text).strip()
+
+
 def _previous_close_watch(ctx, today) -> list[str]:
     """Watch-item texts of the previous trading day's close report (empty when none)."""
     from panel.briefing import reports_repo
@@ -503,7 +512,9 @@ def _previous_close_watch(ctx, today) -> list[str]:
     for item in watch.get("items") or []:
         text = item.get("text") if isinstance(item, dict) else None
         if isinstance(text, str) and text.strip():
-            texts.append(text.strip())
+            cleaned = strip_foreign_markers(text)
+            if cleaned:
+                texts.append(cleaned)
     return texts
 
 
@@ -606,7 +617,7 @@ def run(
 
     today = collected.window_end.date()
     want_watch = _is_trading_day(ctx, today)
-    review_items = _previous_close_watch(ctx, today)
+    review_items = _previous_close_watch(ctx, today) if want_watch else []
 
     headline = None
     focus = {"items": [], "error": None}

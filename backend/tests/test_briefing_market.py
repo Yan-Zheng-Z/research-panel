@@ -152,7 +152,10 @@ def test_market_no_previous_snapshot_omits_comparisons(ctx, patched):
 def test_market_turnover_compares_previous_slot(ctx, patched):
     ctx.ensure_connection()
     with ctx.lock:
-        reports_repo.add_snapshot(ctx.conn, "2026-11-03", "midday", {"turnover_yi": 14464.29})
+        reports_repo.add_snapshot(
+            ctx.conn, "2026-11-03", "midday",
+            {"turnover_yi": 14464.29, "captured_at": "2026-11-03 11:35:00"},
+        )
     data = market.gather_market(ctx, NOW, "midday")
     assert data.by_key["turnover"].fields["比上一交易日同时段"] == "+12.0%"
 
@@ -160,8 +163,10 @@ def test_market_turnover_compares_previous_slot(ctx, patched):
 def test_market_streaks_use_stored_close_snapshots(ctx, patched):
     ctx.ensure_connection()
     with ctx.lock:
-        reports_repo.add_snapshot(ctx.conn, "2026-11-03", "close", {"industry_top5": ["半导体", "白酒", "x"]})
-        reports_repo.add_snapshot(ctx.conn, "2026-11-02", "close", {"industry_top5": ["半导体", "y"]})
+        reports_repo.add_snapshot(ctx.conn, "2026-11-03", "close",
+            {"industry_top5": ["半导体", "白酒", "x"], "captured_at": "2026-11-03 15:10:00"})
+        reports_repo.add_snapshot(ctx.conn, "2026-11-02", "close",
+            {"industry_top5": ["半导体", "y"], "captured_at": "2026-11-02 15:10:00"})
         reports_repo.add_snapshot(ctx.conn, TODAY, "close", {"industry_top5": ["半导体"]})
     fields = market.gather_market(ctx, NOW, "close").by_key["streaks"].fields
     assert fields["半导体"] == "连续3天"
@@ -302,3 +307,44 @@ def test_gather_window_and_include(gather_env):
         gather_env, now, include=frozenset({"macro"}), macro_day=datetime(2026, 11, 3).date()
     )
     assert c.macro[0].time == "2026-11-03 09:30"
+
+
+def _seed_midday(ctx, captured_at):
+    ctx.ensure_connection()
+    with ctx.lock:
+        reports_repo.add_snapshot(
+            ctx.conn, "2026-11-03", "midday", {"turnover_yi": 14464.29, "captured_at": captured_at}
+        )
+
+
+def test_market_turnover_ignores_off_window_previous_snapshot(ctx, patched):
+    _seed_midday(ctx, "2026-11-03 15:40:00")  # captured after the close, not a midday value
+    data = market.gather_market(ctx, NOW, "midday")
+    assert "比上一交易日同时段" not in data.by_key["turnover"].fields
+
+
+def test_market_turnover_ignores_snapshot_without_capture_time(ctx, patched):
+    ctx.ensure_connection()
+    with ctx.lock:
+        reports_repo.add_snapshot(ctx.conn, "2026-11-03", "midday", {"turnover_yi": 14464.29})
+    data = market.gather_market(ctx, NOW, "midday")
+    assert "比上一交易日同时段" not in data.by_key["turnover"].fields
+
+
+def test_market_snapshot_records_capture_time(ctx, patched):
+    data = market.gather_market(ctx, NOW, "midday")
+    assert data.snapshot["captured_at"] == "2026-11-04 11:30:00"
+
+
+def test_snapshot_window_rules():
+    assert market.snapshot_in_window("midday", datetime(2026, 11, 4, 11, 30))
+    assert market.snapshot_in_window("midday", datetime(2026, 11, 4, 12, 59))
+    assert not market.snapshot_in_window("midday", datetime(2026, 11, 4, 13, 0))
+    assert not market.snapshot_in_window("midday", datetime(2026, 11, 4, 11, 29))
+    assert market.snapshot_in_window("close", datetime(2026, 11, 4, 15, 0))
+    assert not market.snapshot_in_window("close", datetime(2026, 11, 4, 14, 59))
+
+
+def test_breadth_source_carries_activity(ctx, patched):
+    data = market.gather_market(ctx, NOW, "midday")
+    assert data.by_key["breadth"].fields["活跃度"] == "80.00%"

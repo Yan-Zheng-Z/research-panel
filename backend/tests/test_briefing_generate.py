@@ -1142,3 +1142,27 @@ def test_verification_counts_new_ai_texts(llm_ctx, monkeypatch):
     collected.sources[0] = _source(1, title="美股收涨", text="道指 上涨 1 元", kind="market")
     content = run(llm_ctx, collected, _template(), _settings(llm_ctx), "sk-test-000000000000")
     assert content["verification"]["total"] == 1
+
+
+def test_morning_review_strips_foreign_markers(llm_ctx, monkeypatch):
+    llm_ctx.ensure_connection()
+    _save_close(llm_ctx, "2026-10-29", ["看北向资金回流[3]"])
+    fake = FakeChat(summary_obj={"headline": "标题[1]", "highlights": ["要点[1]"], "watch": [], "review": []})
+    monkeypatch.setattr(llm_client, "chat", fake)
+    content = run(llm_ctx, _morning_collected(), _template(), _settings(llm_ctx), "sk-test-000000000000")
+    prompt = [m for scene, m in fake.calls if scene == "briefing.highlights"][0][-1]["content"]
+    assert "看北向资金回流" in prompt and "回流[3]" not in prompt
+    assert content["review"]["items"][0]["text"] == "看北向资金回流"
+
+
+def test_morning_review_skipped_on_non_trading_day(llm_ctx, monkeypatch):
+    llm_ctx.ensure_connection()
+    _save_close(llm_ctx, "2026-10-30", ["看北向资金回流"])
+    fake = FakeChat(summary_obj={"headline": "标题[1]", "highlights": ["要点[1]"], "watch": []})
+    monkeypatch.setattr(llm_client, "chat", fake)
+    collected = _morning_collected()
+    collected.window_end = datetime(2026, 10, 31, 8, 30)  # 周六
+    content = run(llm_ctx, collected, _template(), _settings(llm_ctx), "sk-test-000000000000")
+    assert content["review"] == {"items": [], "error": None}
+    prompt = [m for scene, m in fake.calls if scene == "briefing.highlights"][0][-1]["content"]
+    assert "此前的待验证事项" not in prompt

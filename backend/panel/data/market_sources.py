@@ -12,6 +12,7 @@ Source units (checked against real data on 2026-11-04):
 - SSE margin 融资余额: 元 -> /1e8 = 亿元.
 """
 
+import contextlib
 import threading
 from datetime import date, timedelta
 
@@ -32,6 +33,17 @@ INDICES = (
 
 # The THS functions run py_mini_racer (V8); concurrent calls crash the process.
 _THS_LOCK = threading.Lock()
+_THS_LOCK_TIMEOUT = 60  # seconds; AKShare has no request timeout, so a hung call must not block the rest
+
+
+@contextlib.contextmanager
+def _ths_guard():
+    if not _THS_LOCK.acquire(timeout=_THS_LOCK_TIMEOUT):
+        raise RuntimeError("同花顺接口繁忙，稍后重试")
+    try:
+        yield
+    finally:
+        _THS_LOCK.release()
 
 _INDEX_COLS = ["symbol", "name", "price", "change", "pct", "amount_yi", "time"]
 _BREADTH_COLS = [
@@ -113,7 +125,7 @@ def fetch_breadth() -> pd.DataFrame:
 def fetch_ths_industries() -> pd.DataFrame:
     import akshare as ak
 
-    with _THS_LOCK:
+    with _ths_guard():
         raw = ak.stock_board_industry_summary_ths()
     raw = _need(
         raw,
@@ -138,7 +150,7 @@ def fetch_ths_industries() -> pd.DataFrame:
 def fetch_ths_fund_flow() -> pd.DataFrame:
     import akshare as ak
 
-    with _THS_LOCK:
+    with _ths_guard():
         raw = ak.stock_fund_flow_industry(symbol="即时")
     raw = _need(raw, ["行业", "行业-涨跌幅", "流入资金", "流出资金", "净额"], "同花顺行业资金流")
     return pd.DataFrame(

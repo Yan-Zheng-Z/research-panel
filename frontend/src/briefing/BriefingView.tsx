@@ -238,7 +238,14 @@ export function bubbleValue(item: OvernightItem): { text: string; color?: string
   const pct = fields['涨跌幅']
   if (pct != null && pct !== '') {
     const n = numeric(pct)
-    return { text: (n != null && n > 0 ? '+' : '') + display(pct), color: pnlColor(n) }
+    const shown = display(pct)
+    const signed = n != null && n > 0 && !/^[+-]/.test(shown.trim()) ? '+' + shown : shown
+    return { text: signed, color: pnlColor(n) }
+  }
+  const amount = fields['成交额(亿元)']
+  if (amount != null && amount !== '') {
+    const change = fields['比上一交易日同时段']
+    return { text: `${display(amount)} 亿` + (change != null && change !== '' ? `（比上一交易日同时段 ${display(change)}）` : '') }
   }
   const level = fields['收益率'] ?? fields['收盘'] ?? fields['最新价'] ?? fields['现价']
   return { text: display(level) }

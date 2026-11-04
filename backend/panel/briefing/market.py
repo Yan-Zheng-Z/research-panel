@@ -72,6 +72,21 @@ def _source(title: str, time, fields: dict) -> Source:
     )
 
 
+def snapshot_in_window(slot: str, moment: datetime) -> bool:
+    """Whether a snapshot taken at ``moment`` is a genuine midday (11:30-13:00) / close (15:00+) value."""
+    minutes = moment.hour * 60 + moment.minute
+    if slot == "midday":
+        return 11 * 60 + 30 <= minutes < 13 * 60
+    return minutes >= 15 * 60
+
+
+def _comparable(slot: str, payload: dict) -> bool:
+    try:
+        return snapshot_in_window(slot, datetime.fromisoformat(str(payload.get("captured_at"))))
+    except ValueError:
+        return False
+
+
 def _history(ctx, now: datetime, slot: str):
     """Previous same-slot snapshot and recent close snapshots (newest first), read under the lock."""
     ctx.ensure_connection()
@@ -82,7 +97,9 @@ def _history(ctx, now: datetime, slot: str):
         settings = get_all(conn)
         previous = reports_repo.latest_snapshot(conn, slot, today)
         closes = reports_repo.snapshots_since(conn, "close", since) if slot == "close" else []
-    return settings, previous, [payload for day, payload in closes if day < today]
+    return settings, previous, [
+        payload for day, payload in closes if day < today and _comparable("close", payload)
+    ]
 
 
 def gather_market(ctx, now: datetime, slot: Literal["midday", "close"]) -> MarketData:
@@ -90,6 +107,8 @@ def gather_market(ctx, now: datetime, slot: Literal["midday", "close"]) -> Marke
     stamp = clock.stamp()
     data = MarketData()
     prev_payload = previous[1] if previous else {}
+    if not _comparable(slot, prev_payload):
+        prev_payload = {}
 
     def add(key: str, source: Source) -> None:
         data.by_key[key] = source
@@ -196,6 +215,7 @@ def gather_market(ctx, now: datetime, slot: Literal["midday", "close"]) -> Marke
                     "真实涨停": count("real_limit_up"),
                     "真实跌停": count("real_limit_down"),
                     "停牌": count("suspended"),
+                    "活跃度": None if _fnum(row.get("activity_pct")) is None else f"{_fnum(row['activity_pct']):.2f}%",
                 },
             ),
         )
@@ -373,6 +393,7 @@ def gather_market(ctx, now: datetime, slot: Literal["midday", "close"]) -> Marke
             }
             for r in index_rows
         ],
+        "captured_at": now.isoformat(sep=" ", timespec="seconds"),
         "turnover_yi": turnover_yi,
         "industry_top5": industry_top5,
         "concept_top5": concept_top5,

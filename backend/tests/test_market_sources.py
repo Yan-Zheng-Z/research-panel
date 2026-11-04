@@ -130,3 +130,18 @@ def test_ths_calls_are_serialized(monkeypatch):
     for t in threads:
         t.join()
     assert state["max"] == 1
+
+
+def test_ths_lock_timeout_gives_chinese_error(monkeypatch):
+    monkeypatch.setattr(market_sources, "_THS_LOCK_TIMEOUT", 0.05)
+    called = []
+    monkeypatch.setattr(akshare, "stock_board_industry_summary_ths", lambda **kw: called.append(1))
+    market_sources._THS_LOCK.acquire()
+    try:
+        with pytest.raises(RuntimeError, match="同花顺接口繁忙"):
+            market_sources.fetch_ths_industries()
+        with pytest.raises(RuntimeError, match="同花顺接口繁忙"):
+            market_sources.fetch_ths_fund_flow()
+    finally:
+        market_sources._THS_LOCK.release()
+    assert called == []

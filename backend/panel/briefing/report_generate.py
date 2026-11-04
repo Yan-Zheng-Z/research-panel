@@ -24,6 +24,7 @@ from panel.briefing.generate import (
     _unavailable,
     _Usage,
     _verify_cited,
+    strip_foreign_markers,
 )
 
 ANGLES = {
@@ -87,14 +88,24 @@ def _sentiment_line(m: market_mod.MarketData) -> str:
     highest = _f(m.by_key.get("limit_up"), "最高连板")
     if highest is not None:
         line += f"，最高连板 {highest}"
+    activity = _f(breadth, "活跃度")
+    if activity is not None:
+        line += f"，活跃度 {activity}"
     return line
 
 
-def _sectors_line(m: market_mod.MarketData) -> str:
+def _sectors_line(m: market_mod.MarketData, with_flow: bool = False) -> str:
     top = _ranked(m.by_key.get("industry_top"), "领涨")
     if not top:
         return ""
     line = f"行业领涨：{top}"
+    flow = m.by_key.get("flow_top") if with_flow else None
+    inflow = _ranked(flow, "净流入")
+    if inflow:
+        line += f"；净流入：{inflow}"
+        outflow = _ranked(flow, "净流出", 1)
+        if outflow:
+            line += f"；净流出：{outflow}"
     concept = _f(m.by_key.get("concept_top"), "领涨1")
     if concept:
         line += f"；概念领涨：{concept}"
@@ -133,12 +144,12 @@ _LINES = {
 }
 
 
-def _angle_sources(key: str, m: market_mod.MarketData) -> list[Source]:
+def _angle_sources(key: str, m: market_mod.MarketData, midday: bool = False) -> list[Source]:
     indices = [s for name, s in m.by_key.items() if name.startswith("index:")]
     names = {
         "index": None,
         "sentiment": ("breadth", "limit_up"),
-        "sectors": ("industry_top", "concept_top", "streaks"),
+        "sectors": ("industry_top", "flow_top") if midday else ("industry_top", "concept_top", "streaks"),
         "funds": ("flow_top", "margin"),
         "style": ("style",),
     }[key]
@@ -172,8 +183,9 @@ def _watch_texts(record) -> list[str]:
     texts = []
     for item in watch.get("items") or []:
         text = item.get("text") if isinstance(item, dict) else None
-        if isinstance(text, str) and text.strip():
-            texts.append(text.strip())
+        cleaned = strip_foreign_markers(text) if isinstance(text, str) else ""
+        if cleaned:
+            texts.append(cleaned)
     return texts
 
 
@@ -226,7 +238,7 @@ def run(
             )
             continue
         build, error_keys = _LINES[key]
-        line = build(market)
+        line = _sectors_line(market, with_flow=True) if not close and key == "sectors" else build(market)
         error = None
         if not line:
             error = next(
@@ -237,7 +249,7 @@ def run(
                 "key": key,
                 "title": title,
                 "line": line,
-                "sources": [s.id for s in _angle_sources(key, market)] if line else [],
+                "sources": [s.id for s in _angle_sources(key, market, not close)] if line else [],
                 "analysis": None,
                 "error": error,
             }
@@ -340,7 +352,7 @@ def run(
                 elif angle["error"] is not None:
                     continue  # no line: nothing to ground a question on
                 else:
-                    sources = _angle_sources(key, market)
+                    sources = _angle_sources(key, market, not close)
                 out = ai_parts.angle_analysis(
                     ctx, key, ANGLES[key][1], sources,
                     model=model, usage=usage, expected_ws=expected_ws,

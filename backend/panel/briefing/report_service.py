@@ -102,7 +102,7 @@ def _empty_content(kind: str, message: str) -> dict:
         "usage": {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0, "cached_calls": 0},
     }
     if kind == "close":
-        content["tomorrow"] = {"items": [], "error": message}
+        content["tomorrow"] = {"macro": [], "error": message}
         content["nav_updated"] = False
     return content
 
@@ -245,7 +245,8 @@ def _run(ctx, day: str, kind: str, expected_ws: str, state: dict, now: datetime)
             "error": error,
         }
         record = clean.clean_record(record)
-        _finish_with_snapshot(ctx, day, kind, expected_ws, record, market.snapshot)
+        snapshot = market.snapshot if market_mod.snapshot_in_window(kind, now) else None
+        _finish_with_snapshot(ctx, day, kind, expected_ws, record, snapshot)
     finally:
         with _runs_lock:
             if _runs.get(key) is state:

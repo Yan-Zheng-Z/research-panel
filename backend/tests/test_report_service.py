@@ -144,7 +144,8 @@ def test_report_saved_cleaned(ctx, monkeypatch):
     assert record["kind"] == "midday"
 
 
-def test_snapshot_written_after_success(ctx, monkeypatch):
+def test_snapshot_written_after_success(ctx, monkeypatch, cn_clock):
+    cn_clock.now = datetime(2030, 1, 2, 15, 10)
     ctx.ensure_connection()
     _patch(monkeypatch, market=_market({"turnover": 12345}))
     assert rs.generate_in_background(ctx, DAY, "close", "manual") is True
@@ -270,3 +271,31 @@ def test_update_nav_waits_for_todays_nav(ctx):
     assert record["content"]["nav_updated"] is False
     assert record["content"]["holdings"][0]["quote"]["as_of"] == "2030-01-01"
     assert rs.update_nav(ctx, "2030-01-09") is False  # no such review
+
+
+def test_snapshot_skipped_outside_its_window(ctx, monkeypatch, cn_clock):
+    ctx.ensure_connection()
+    _patch(monkeypatch, market=_market({"turnover": 1}))
+    cn_clock.now = datetime(2030, 1, 2, 14, 0)  # midday report run in the afternoon
+    assert rs.generate_in_background(ctx, DAY, "midday", "manual") is True
+    assert _wait(ctx, "midday")["state"] == "done"
+    cn_clock.now = datetime(2030, 1, 2, 11, 40)  # close report run before the close
+    assert rs.generate_in_background(ctx, DAY, "close", "manual") is True
+    assert _wait(ctx, "close")["state"] == "done"
+    with ctx.lock:
+        assert ctx.conn.execute("SELECT COUNT(*) FROM market_snapshots").fetchone()[0] == 0
+
+
+def test_midday_snapshot_written_in_window(ctx, monkeypatch):
+    ctx.ensure_connection()
+    _patch(monkeypatch, market=_market({"turnover": 7}))
+    assert rs.generate_in_background(ctx, DAY, "midday", "manual") is True
+    assert _wait(ctx, "midday")["state"] == "done"
+    with ctx.lock:
+        rows = ctx.conn.execute("SELECT slot FROM market_snapshots").fetchall()
+    assert [r["slot"] for r in rows] == ["midday"]
+
+
+def test_empty_content_close_tomorrow_shape():
+    content = rs._empty_content("close", "失败")
+    assert content["tomorrow"] == {"macro": [], "error": "失败"}

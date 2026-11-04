@@ -94,3 +94,24 @@ it('前一日净值不加上午 / 全天前缀', () => {
   render(<ReportView record={base} {...props} />)
   expect(screen.getByText('净值 11-03 +0.50%')).toBeInTheDocument()
 })
+
+it('气泡：指数不重复加号，成交额显示金额与同时段变化', () => {
+  render(
+    <ReportView
+      record={record('midday', {
+        bubbles: [
+          { source: 1, time: '', url: null, title: '上证指数', fields: { 最新价: '4000.12', 涨跌幅: '+0.52%' } },
+          { source: 2, time: '', url: null, title: '深证成指', fields: { 涨跌幅: '-0.31%' } },
+          { source: 3, time: '', url: null, title: '两市成交额', fields: { '成交额(亿元)': '16200.00', 比上一交易日同时段: '+12.0%' } },
+          { source: 4, time: '', url: null, title: '两市成交额', fields: { '成交额(亿元)': '9000.00' } },
+        ],
+      })}
+      {...props}
+    />,
+  )
+  const texts = screen.getAllByTestId('kpi-bubble').map((el) => el.textContent)
+  expect(texts[0]).toBe('上证指数 +0.52%')
+  expect(texts[1]).toBe('深证成指 -0.31%')
+  expect(texts[2]).toBe('两市成交额 16200.00 亿（比上一交易日同时段 +12.0%）')
+  expect(texts[3]).toBe('两市成交额 9000.00 亿')
+})

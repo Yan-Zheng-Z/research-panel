@@ -223,3 +223,39 @@ def test_fatal_angle_stops_remaining_angles(ctx, monkeypatch):
     errors = {a["key"]: a["error"] for a in c["angles"]}
     assert errors["index"] is None
     assert all(errors[k] for k in ("sentiment", "sectors", "funds", "style", "news"))
+
+
+def test_midday_sectors_angle_includes_fund_flow(ctx, monkeypatch):
+    c, _ = _go(ctx, monkeypatch, "midday")
+    angle = c["angles"][0]
+    assert "净流入：半导体 +12.30亿元" in angle["line"]
+    market = _market(False)
+    rg.section_sources("midday", _collected([_src(1)]), market)
+    assert market.by_key["flow_top"] in rg._angle_sources("sectors", market, True)
+
+
+def test_sentiment_line_includes_activity(ctx, monkeypatch):
+    market = _market()
+    market.by_key["breadth"].fields["活跃度"] = "82.91%"
+    c, _ = _go(ctx, monkeypatch, market=market)
+    sentiment = next(a for a in c["angles"] if a["key"] == "sentiment")
+    assert "活跃度 82.91%" in sentiment["line"]
+
+
+def test_earlier_watch_foreign_markers_stripped(ctx, monkeypatch):
+    seen = []
+    base = FakeModel()
+
+    def spy(ctx_, scene, messages, **kw):
+        if scene.endswith(".summary"):
+            seen.append(messages[-1]["content"])
+        return base(ctx_, scene, messages, **kw)
+
+    spy.scenes = base.scenes
+    c, _ = _go(
+        ctx, monkeypatch, "midday", model=spy,
+        earlier={"morning": _record(watch=["看北向回流[3] 与消费[12]"]), "midday": None},
+    )
+    assert seen and "[3]" not in seen[0].split("此前的待验证事项")[1]
+    assert "[12]" not in seen[0].split("此前的待验证事项")[1]
+    assert c["review"]["items"][0]["text"] == "看北向回流 与消费"

@@ -48,6 +48,23 @@ def test_briefing_time_format(conn, bad):
     assert e.value.field == "briefing.time"
 
 
+def test_report_settings_defaults(conn):
+    s = get_all(conn)
+    assert s["report.midday.time"] == "12:10"
+    assert s["report.close.time"] == "15:30"
+    assert s["report.midday.enabled"] is True
+    assert s["report.close.enabled"] is True
+
+
+@pytest.mark.parametrize("key", ["report.midday.time", "report.close.time"])
+@pytest.mark.parametrize("bad", ["25:00", "1210"])
+def test_report_time_rejects_bad_format(conn, key, bad):
+    with pytest.raises(SettingsError) as e:
+        set_many(conn, {key: bad})
+    assert e.value.field == key
+    assert e.value.message == "简报时间格式应为 HH:MM"
+
+
 def test_manual_proxy_requires_url(conn):
     with pytest.raises(SettingsError) as e:
         set_many(conn, {"network.proxy_mode": "manual", "network.proxy_url": "10.0.0.1:80"})
@@ -83,6 +100,13 @@ def test_api_patch_422(client, fake_keyring):
     r = client.patch("/api/settings", json={"refresh.intraday_seconds": 10})
     assert r.status_code == 422
     assert r.json() == {"message": "盘中刷新间隔不能小于 15 秒", "field": "refresh.intraday_seconds"}
+
+
+@pytest.mark.parametrize("key", ["report.midday.time", "report.close.time"])
+def test_api_report_time_422(client, fake_keyring, key):
+    r = client.patch("/api/settings", json={key: "1210"})
+    assert r.status_code == 422
+    assert r.json() == {"message": "简报时间格式应为 HH:MM", "field": key}
 
 
 def test_patch_applies_proxy(client, fake_keyring, clean_proxy_env):

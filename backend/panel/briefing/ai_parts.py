@@ -11,6 +11,7 @@ from dataclasses import asdict
 from panel.ai import guard
 from panel.ai.guard import Source
 from panel.briefing.generate import (
+    FATAL_KINDS,
     _OutputError,
     _Usage,
     _ensure_workspace,
@@ -107,11 +108,12 @@ def focus_section(
     expected_ws: str | None = None,
 ) -> dict:
     if not sources:
-        return {"items": [], "error": None}
+        return {"items": [], "error": None, "fatal": False}
     selected = _fit(sources, lambda batch: _focus_messages(batch, sectors), FOCUS_BUDGET)
     by_id = {source.id: source for source in sources}
     found: dict[int, dict] = {}
     error = None
+    fatal = False
     try:
         if not selected:  # every source trimmed: nothing to ground a model answer
             raise _NothingToSend()
@@ -130,6 +132,7 @@ def focus_section(
         pass
     except LlmError as exc:
         error = exc.message
+        fatal = exc.kind in FATAL_KINDS
     except _OutputError as exc:
         error = str(exc)
     allowed = set(sectors)
@@ -155,7 +158,7 @@ def focus_section(
                 "analysis": _checked(text, by_id) if text else None,
             }
         )
-    return {"items": items, "error": error}
+    return {"items": items, "error": error, "fatal": fatal}
 
 
 # ---------------------------------------------------------------- angle analysis
@@ -188,12 +191,12 @@ def angle_analysis(
     usage: _Usage,
     expected_ws: str | None = None,
 ) -> dict:
-    """Returns ``{"analysis": {"text","checks"} | None, "error": str | None}``."""
+    """Returns ``{"analysis": {"text","checks"} | None, "error": str | None, "fatal": bool}``."""
     if not sources:
-        return {"analysis": None, "error": NO_SOURCES}
+        return {"analysis": None, "error": NO_SOURCES, "fatal": False}
     selected = _fit(sources, lambda batch: _angle_messages(question, batch), ANGLE_BUDGET)
     if not selected:
-        return {"analysis": None, "error": NO_SOURCES}
+        return {"analysis": None, "error": NO_SOURCES, "fatal": False}
     by_id = {source.id: source for source in sources}
     try:
         _ensure_workspace(ctx, expected_ws)
@@ -208,10 +211,10 @@ def angle_analysis(
             usage=usage,
         )
     except LlmError as exc:
-        return {"analysis": None, "error": exc.message}
+        return {"analysis": None, "error": exc.message, "fatal": exc.kind in FATAL_KINDS}
     except _OutputError as exc:
-        return {"analysis": None, "error": str(exc)}
-    return {"analysis": _checked(text, by_id), "error": None}
+        return {"analysis": None, "error": str(exc), "fatal": False}
+    return {"analysis": _checked(text, by_id), "error": None, "fatal": False}
 
 
 # ---------------------------------------------------------------------- summary
@@ -318,6 +321,7 @@ def summary_section(
             ],
             "error": None,
         },
+        "fatal": False,
     }
     if not sources:
         result["highlights"]["error"] = NO_SOURCES
@@ -345,6 +349,7 @@ def summary_section(
         )
     except LlmError as exc:
         _fail(result, exc.message, want_watch, review_items)
+        result["fatal"] = exc.kind in FATAL_KINDS
         return result
     except _OutputError as exc:
         _fail(result, str(exc), want_watch, review_items)

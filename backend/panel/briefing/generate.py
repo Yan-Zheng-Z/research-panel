@@ -663,7 +663,9 @@ def run(
                 "error": result["review"]["error"],
             }
             picked = ai_parts.pick_focus(_focus_candidates(collected, classified))
-            if picked:
+            if result.get("fatal"):  # quota/auth: no more model calls
+                focus["error"] = highlights["error"]
+            elif picked:
                 sectors, sector_error = market.sector_whitelist(settings)  # network: no lock
                 focus = ai_parts.focus_section(
                     ctx, picked, sectors, model=model, usage=usage, expected_ws=expected_ws

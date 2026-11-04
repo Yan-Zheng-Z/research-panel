@@ -59,14 +59,15 @@ def _collected(news=(), macro=(), errors=None):
 
 
 class FakeModel:
-    def __init__(self, fail_scene=None):
+    def __init__(self, fail_scene=None, fail_kind="server"):
+        self.fail_kind = fail_kind
         self.scenes = []
         self.fail_scene = fail_scene
 
     def __call__(self, ctx, scene, messages, **kw):
         self.scenes.append(scene)
         if scene == self.fail_scene:
-            raise LlmError("server", "上游错误")
+            raise LlmError(self.fail_kind, "上游错误")
         if scene.endswith(".summary"):
             data = {"headline": "标题[1]", "highlights": ["a[1]", "b[1]", "c[1]"], "watch": ["w1[1]"],
                     "review": [{"index": 1, "verdict": "应验", "reason": "依据[1]"},
@@ -186,7 +187,8 @@ def test_close_tomorrow_macro_next_trading_day(ctx, monkeypatch):
 def test_no_api_key_keeps_data_blocks(ctx, monkeypatch):
     c, fake = _go(ctx, monkeypatch, api_key=None)
     assert c["bubbles"] and fake.scenes == []
-    assert all(a["line"] for a in c["angles"])
+    assert all(a["line"] for a in c["angles"] if a["key"] != "news")
+    assert next(a for a in c["angles"] if a["key"] == "news")["line"] == ""
     assert c["highlights"]["error"] == "尚未设置 API Key"
     assert c["watch"]["error"] == "尚未设置 API Key"
     assert c["more"]["industries"]
@@ -200,3 +202,24 @@ def test_sources_numbered_contiguously(ctx):
     assert market.by_key["turnover"].id > 2
     again = rg.section_sources("close", col, market)
     assert [s.id for s in again] == [s.id for s in sources]
+
+
+def test_fatal_summary_stops_all_further_calls(ctx, monkeypatch):
+    fake = FakeModel(fail_scene="briefing.close.summary", fail_kind="quota")
+    c, _ = _go(ctx, monkeypatch, model=fake, earlier={"morning": _record(watch=["甲"]), "midday": None})
+    assert not [s for s in fake.scenes if s.startswith("briefing.angle.")]
+    assert c["highlights"]["error"]
+    assert all(a["error"] == c["highlights"]["error"] for a in c["angles"])
+    news = next(a for a in c["angles"] if a["key"] == "news")
+    assert news["line"] == ""
+    assert c["review"]["error"] == c["highlights"]["error"]
+
+
+def test_fatal_angle_stops_remaining_angles(ctx, monkeypatch):
+    fake = FakeModel(fail_scene="briefing.angle.sentiment", fail_kind="auth")
+    c, _ = _go(ctx, monkeypatch, model=fake)
+    angle_scenes = [s for s in fake.scenes if s.startswith("briefing.angle.")]
+    assert angle_scenes == ["briefing.angle.index", "briefing.angle.sentiment"]
+    errors = {a["key"]: a["error"] for a in c["angles"]}
+    assert errors["index"] is None
+    assert all(errors[k] for k in ("sentiment", "sectors", "funds", "style", "news"))

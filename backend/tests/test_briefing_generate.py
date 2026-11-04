@@ -1007,6 +1007,24 @@ def test_morning_content_has_new_sections(llm_ctx, monkeypatch):
     assert content["signal"] == {"label": None, "basis": None}
 
 
+def test_morning_fatal_summary_skips_focus(llm_ctx, monkeypatch):
+    class QuotaOnSummary(FakeChat):
+        def __call__(self, settings, api_key, messages, **kwargs):
+            if "今日要点" in messages[-1]["content"]:
+                self.scenes.append("briefing.highlights")
+                raise LlmError("quota")
+            return super().__call__(settings, api_key, messages, **kwargs)
+
+    fake = QuotaOnSummary()
+    monkeypatch.setattr(llm_client, "chat", fake)
+    content = run(
+        llm_ctx, _morning_collected(), _template(), _settings(llm_ctx), "sk-test-000000000000"
+    )
+    assert "briefing.focus" not in fake.scenes
+    assert content["highlights"]["error"]
+    assert content["focus"]["error"] == content["highlights"]["error"]
+
+
 def test_morning_focus_candidates_priority(llm_ctx, monkeypatch):
     monkeypatch.setattr(llm_client, "chat", FakeChat())
     news = [

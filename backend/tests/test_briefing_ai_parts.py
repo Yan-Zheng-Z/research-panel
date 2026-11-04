@@ -87,7 +87,7 @@ def test_focus_strips_uncited_numbers(ctx, monkeypatch):
 def test_focus_empty_sources_no_call(ctx, monkeypatch):
     fake = _patch(monkeypatch, reply=[])
     out = ai_parts.focus_section(ctx, [], ["半导体"], model=None, usage=_Usage())
-    assert out == {"items": [], "error": None}
+    assert out == {"items": [], "error": None, "fatal": False}
     assert fake.scenes == []
 
 

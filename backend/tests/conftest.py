@@ -5,10 +5,28 @@ from panel.context import AppContext
 from panel.main import create_app
 
 
+def _join_briefing_threads(timeout: float = 10.0) -> None:
+    """Wait for background briefing runs (they hold ctx.conn and call the network)."""
+    from panel.briefing import service as briefing_service
+
+    with briefing_service._runs_lock:
+        threads = [s.get("thread") for s in briefing_service._runs.values()]
+    for t in threads:
+        if t is not None and t.is_alive():
+            t.join(timeout)
+
+
+@pytest.fixture(autouse=True)
+def _join_briefing_runs():
+    yield
+    _join_briefing_threads()
+
+
 @pytest.fixture
 def ctx(tmp_path):
     c = AppContext(data_root=tmp_path, workspace_id="personal", token="t")
     yield c
+    _join_briefing_threads()  # must finish before the connection is closed
     if c.conn is not None:
         c.conn.close()
 

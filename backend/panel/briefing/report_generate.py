@@ -244,19 +244,24 @@ def run(
         )
 
     def fail_ai(message: str) -> None:
-        highlights["error"] = message
-        focus["error"] = message
-        watch["error"] = message
-        if review_items:
+        """Give every AI block that has no content yet the reason (no model calls follow)."""
+        if highlights["error"] is None and not highlights["items"]:
+            highlights["error"] = message
+        if focus["error"] is None:
+            focus["error"] = message
+        if watch["error"] is None and not watch["items"]:
+            watch["error"] = message
+        if review_items and review["error"] is None:
             review["error"] = message
         for angle in angles:
-            if angle["error"] is None:
+            if angle["error"] is None and angle["analysis"] is None:
                 angle["error"] = message
 
     # the focus / digest views never include macro in the close (that is tomorrow's calendar)
     view = replace(collected, macro=[]) if close else collected
     classified: dict = {}
     picked: list[Source] = []
+    stop = False
     reason = _unavailable(settings, api_key)
     if reason is not None:
         for block in collected.holdings:
@@ -290,36 +295,43 @@ def run(
                 )
                 if sector_error and focus["error"] is None:
                     focus["error"] = sector_error
+                if focus.get("fatal"):
+                    fail_ai(focus["error"])
+                    stop = True
 
             # summary: market numbers first, then the news digest by priority
-            digest, priority = _digest_candidates(view, classified)
-            digest.sort(key=lambda s: priority.get(s.id, (9, 0.0)))
-            selected = list(market.sources) + digest
-            result = ai_parts.summary_section(
-                ctx,
-                selected,
-                model=model,
-                usage=usage,
-                count=params.get("highlight_count") or DEFAULT_COUNT,
-                want_watch=True,
-                review_items=review_items,
-                extra_context=_summary_context(params, digest, classified),
-                scene=f"briefing.{kind}.summary",
-                expected_ws=expected_ws,
-            )
-            headline = result["headline"]
-            highlights = result["highlights"]
-            watch = result["watch"]
-            review = {
-                "items": [
-                    {**item, "from": origin}
-                    for item, origin in zip(result["review"]["items"], review_from)
-                ],
-                "error": result["review"]["error"],
-            }
+            if not stop:
+                digest, priority = _digest_candidates(view, classified)
+                digest.sort(key=lambda s: priority.get(s.id, (9, 0.0)))
+                selected = list(market.sources) + digest
+                result = ai_parts.summary_section(
+                    ctx,
+                    selected,
+                    model=model,
+                    usage=usage,
+                    count=params.get("highlight_count") or DEFAULT_COUNT,
+                    want_watch=True,
+                    review_items=review_items,
+                    extra_context=_summary_context(params, digest, classified),
+                    scene=f"briefing.{kind}.summary",
+                    expected_ws=expected_ws,
+                )
+                headline = result["headline"]
+                highlights = result["highlights"]
+                watch = result["watch"]
+                review = {
+                    "items": [
+                        {**item, "from": origin}
+                        for item, origin in zip(result["review"]["items"], review_from)
+                    ],
+                    "error": result["review"]["error"],
+                }
+                if result.get("fatal"):
+                    fail_ai(highlights["error"])
+                    stop = True
 
-            # per-angle analysis
-            for angle in angles:
+            # per-angle analysis (the news angle gets its line only once a selection exists)
+            for angle in angles if not stop else []:
                 key = angle["key"]
                 if key == "news":
                     sources = picked
@@ -335,10 +347,9 @@ def run(
                 )
                 angle["analysis"] = out["analysis"]
                 angle["error"] = out["error"]
-    for angle in angles:
-        if angle["key"] == "news" and not angle["line"]:
-            angle["sources"] = [s.id for s in picked]
-            angle["line"] = f"值得关注消息 {len(picked)} 条"
+                if out.get("fatal"):
+                    fail_ai(out["error"])
+                    break
 
     holdings, impact_checks = _holdings_content(collected, classified, by_id, summaries)
     all_checks = list(impact_checks)

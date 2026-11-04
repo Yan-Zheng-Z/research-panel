@@ -255,3 +255,21 @@ def test_item_citation_fallback_still_rejects_numbers_not_in_sources():
 
 def test_system_prompt_asks_citation_in_every_clause():
     assert "每个分句" in guard.SYSTEM_PROMPT
+
+
+def test_format_sources_marks_field_numbers():
+    market = _fields_source(103, "行业板块涨跌幅排名", {"领涨1": "半导体 +10.55%"})
+    news = guard.Source(id=5, kind="flash", title="快讯", time=None, text="营收增长 20%")
+    assert "半导体 +10.55%〔F103-1〕" in guard.format_sources([market])
+    assert "〔F" not in guard.format_sources([news])
+
+
+def test_format_sources_budget_counts_placeholders():
+    market = _fields_source(103, "行业板块涨跌幅排名", {f"领涨{i}": f"板块{i} +{i}.5%" for i in range(1, 9)})
+    header = f"【资料 103】market｜2026-11-04｜行业板块涨跌幅排名"
+    plain = header + "\n" + "\n".join(f"{k}: {v}" for k, v in market.fields.items())
+    assert estimate_tokens(guard.format_sources([market])) > estimate_tokens(plain)
+
+
+def test_system_prompt_mentions_placeholders():
+    assert "〔F编号〕" in guard.SYSTEM_PROMPT

@@ -100,3 +100,34 @@ def test_clean_old_record_without_new_keys():
     out = clean_record(_record(old))["content"]
     assert set(out) == {"highlights", "holdings", "verification"}
     assert out["verification"]["removed"] == 0
+
+
+MARKET = {"id": 103, "kind": "market", "title": "行业板块涨跌幅排名", "time": "2026-11-04", "text": "",
+          "url": None, "fields": {"领涨1": "半导体 +10.55%", "领涨2": "贵金属 +10.08%", "领跌1": "白酒 -1.68%"},
+          "keywords": []}
+
+
+def _placeholder_record(text: str) -> dict:
+    return {"day": "2026-11-04", "status": "done", "sources": [MARKET],
+            "content": {"highlights": {"items": [{"text": text, "checks": []}], "error": None}}}
+
+
+def test_clean_fills_placeholders_then_verifies():
+    out = clean_record(_placeholder_record("半导体〔F103-1〕领涨，白酒〔F103-3〕领跌"))
+    item = out["content"]["highlights"]["items"][0]
+    assert item["text"] == "半导体+10.55%[103]领涨，白酒-1.68%[103]领跌"
+    assert [c["status"] for c in item["checks"]] == ["verified", "verified"]
+    assert out["content"]["verification"]["removed"] == 0
+
+
+def test_clean_unknown_placeholder_counts_removed():
+    out = clean_record(_placeholder_record("半导体领涨〔F999-1〕，白酒跌〔F103-3〕"))
+    item = out["content"]["highlights"]["items"][0]
+    assert item["text"] == "半导体领涨，白酒跌1.68%[103]"
+    assert out["content"]["verification"]["removed"] == 1
+
+
+def test_clean_without_placeholders_unchanged():
+    first = clean_record(_record(_content()))
+    again = clean_record(first)
+    assert again["content"] == first["content"]

@@ -22,7 +22,9 @@ SYSTEM_PROMPT = (
     "每个分句（逗号、分号隔开的部分）里出现数字时，编号要紧跟在这个分句后面，不要只写在整段末尾。\n"
     '2. 资料里没有的信息，明确写"资料中未提及"，不推测，不用你自己的知识补充任何数字。\n'
     '3. 可以写观点和推理，但要与事实分开，并在句首标注"分析："。分析里出现的数字同样必须带来源编号。\n'
-    "4. 不要编造来源编号；不要引用不存在的编号。"
+    "4. 不要编造来源编号；不要引用不存在的编号。\n"
+    "5. 【资料】里数字后面带〔F编号〕的，引用这个数字时只写〔F编号〕，不要自己抄写或改写数字，"
+    "程序会填入准确数值并加上来源编号；不带〔F编号〕的数字照常写出并标来源编号。"
 )
 
 DELETED_MARK = "〔未核实数字已删除〕"
@@ -131,7 +133,9 @@ def format_sources(sources: list[Source]) -> str:
     for source in sources:
         header = f"【资料 {source.id}】{source.kind}｜{source.time or ''}｜{source.title}"
         if source.fields:
-            body = "\n".join(f"{key}: {value}" for key, value in source.fields.items())
+            from panel.ai import facts  # 延迟导入：facts 依赖本模块
+
+            body = "\n".join(f"{key}: {value}" for key, value in facts.annotate_fields(source).items())
         elif source.kind in _BRIEF_KINDS:
             body = brief_text(source.text, source.keywords)
         else:

@@ -1166,3 +1166,17 @@ def test_morning_review_skipped_on_non_trading_day(llm_ctx, monkeypatch):
     assert content["review"] == {"items": [], "error": None}
     prompt = [m for scene, m in fake.calls if scene == "briefing.highlights"][0][-1]["content"]
     assert "此前的待验证事项" not in prompt
+
+
+def test_morning_highlights_with_placeholder_answers(llm_ctx, monkeypatch):
+    from panel.briefing import clean
+
+    overnight = [_source(1, title="美股三大指数", text="", kind="market", fields={"道琼斯": "+0.85%"})]
+    collected = _collected(overnight, overnight=overnight)
+    obj = {"headline": "道指涨〔F1-1〕", "highlights": ["道指〔F1-1〕收涨", "b", "c"], "watch": [], "review": []}
+    monkeypatch.setattr(llm_client, "chat", FakeChat(summary_obj=obj))
+    content = run(llm_ctx, collected, _template(highlight_count=3), _settings(llm_ctx), "sk-test-000000000000")
+    saved = clean.clean_record({"sources": [s.__dict__ for s in collected.sources], "content": content})["content"]
+    assert saved["headline"]["text"] == "道指涨0.85%[1]"
+    assert saved["highlights"]["items"][0]["text"] == "道指+0.85%[1]收涨"
+    assert [c["status"] for c in saved["highlights"]["items"][0]["checks"]] == ["verified"]

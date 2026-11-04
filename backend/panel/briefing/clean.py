@@ -7,7 +7,7 @@
 
 import copy
 
-from panel.ai import guard
+from panel.ai import facts, guard
 from panel.ai.consistency import cited_ids
 
 
@@ -45,6 +45,15 @@ def _clean_text(
     text: str, by_id: dict[int, guard.Source], fallback: list[int] | None = None
 ) -> tuple[str, list[dict], int]:
     """Return ``(cleaned text, checks of the cleaned text, numbers removed)``."""
+    # 先把模型写的〔F编号〕换成程序数值 + 来源编号（数字由程序填写，Q52–Q54）
+    text, unknown = facts.fill(text, list(by_id.values()))
+    cleaned, checks, removed = _verify_and_strip(text, by_id, fallback)
+    return cleaned, checks, removed + unknown
+
+
+def _verify_and_strip(
+    text: str, by_id: dict[int, guard.Source], fallback: list[int] | None = None
+) -> tuple[str, list[dict], int]:
     text, added = _with_citations(text, fallback or [])
     subset = [by_id[i] for i in cited_ids(text) if i in by_id]
     checks = guard.verify(text, subset)

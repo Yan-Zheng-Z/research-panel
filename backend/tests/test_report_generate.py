@@ -259,3 +259,38 @@ def test_earlier_watch_foreign_markers_stripped(ctx, monkeypatch):
     assert seen and "[3]" not in seen[0].split("此前的待验证事项")[1]
     assert "[12]" not in seen[0].split("此前的待验证事项")[1]
     assert c["review"]["items"][0]["text"] == "看北向回流 与消费"
+
+
+class PlaceholderModel(FakeModel):
+    """Answers with the 〔F〕 placeholder the prompt shows for 半导体's industry move."""
+
+    def __call__(self, ctx, scene, messages, **kw):
+        prompt = messages[-1]["content"]
+        found = re.search(r"领涨1: 半导体 \+3\.20%(〔F\d+-\d+〕)", prompt)
+        if found and (scene.startswith("briefing.angle.") or scene.endswith(".summary")):
+            self.scenes.append(scene)
+            ph = found.group(1)
+            if scene.endswith(".summary"):
+                data = {"headline": f"半导体涨{ph}领涨", "highlights": [f"半导体{ph}领涨"], "watch": []}
+            else:
+                data = {"analysis": f"分析：半导体涨{ph}，主线延续"}
+            return ChatResult(text=json.dumps(data, ensure_ascii=False), model="deepseek-flash",
+                              served_model="deepseek-flash", prompt_tokens=1, completion_tokens=1,
+                              truncated=False, cached=False)
+        return super().__call__(ctx, scene, messages, **kw)
+
+
+def test_close_report_with_placeholder_answers(ctx, monkeypatch):
+    from panel.briefing import clean
+
+    collected = _collected([_src(1, "芯片新闻")])
+    market = _market()
+    c, _ = _go(ctx, monkeypatch, collected=collected, market=market, model=PlaceholderModel())
+    sources = [s.__dict__ for s in collected.sources + market.sources]
+    saved = clean.clean_record({"sources": sources, "content": c})["content"]
+    sectors = next(a for a in saved["angles"] if a["key"] == "sectors")
+    sid = market.by_key["industry_top"].id
+    assert sectors["analysis"]["text"] == f"分析：半导体涨3.20%[{sid}]，主线延续"
+    assert [ch["status"] for ch in sectors["analysis"]["checks"]] == ["verified"]
+    assert saved["headline"]["text"] == f"半导体涨3.20%[{sid}]领涨"
+    assert "〔F" not in json.dumps(saved, ensure_ascii=False)

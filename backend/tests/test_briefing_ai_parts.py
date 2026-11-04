@@ -160,3 +160,42 @@ def test_summary_no_sources(ctx, monkeypatch):
                                    review_items=[], extra_context=[], scene="s")
     assert out["highlights"]["error"] == "没有可用于生成要点的资料"
     assert fake.scenes == []
+
+
+def test_budget_trimming_keeps_earliest_and_fits(ctx, monkeypatch):
+    from panel.llm.client import estimate_messages
+
+    monkeypatch.setattr(ai_parts, "SUMMARY_BUDGET", 900)
+    fake = _patch(monkeypatch, reply={"headline": "h", "highlights": ["a[1]"]})
+    sizes = []
+    orig = fake.__call__
+
+    def spy(ctx_, scene, messages, **kw):
+        sizes.append(estimate_messages(messages))
+        return orig(ctx_, scene, messages, **kw)
+
+    monkeypatch.setattr(llm_service, "call", spy)
+    sources = [_src(i, text="长" * 300) for i in range(1, 21)]
+    ai_parts.summary_section(ctx, sources, model=None, usage=_Usage(), count=1, want_watch=False,
+                             review_items=[], extra_context=[], scene="s")
+    assert sizes and all(n <= 900 for n in sizes)
+    import re
+    kept = [int(x) for x in re.findall(r"【资料 (\d+)】", fake.prompts[0])]
+    assert 0 < len(kept) < 20
+    assert kept == list(range(1, len(kept) + 1))
+
+
+def test_all_sources_trimmed_skips_model(ctx, monkeypatch):
+    monkeypatch.setattr(ai_parts, "SUMMARY_BUDGET", 300)
+    monkeypatch.setattr(ai_parts, "FOCUS_BUDGET", 300)
+    monkeypatch.setattr(ai_parts, "ANGLE_BUDGET", 300)
+    fake = _patch(monkeypatch, reply={})
+    big = [_src(1, text="长" * 5000)]
+    s = ai_parts.summary_section(ctx, big, model=None, usage=_Usage(), count=1, want_watch=True,
+                                 review_items=[], extra_context=["背景"], scene="s")
+    assert s["highlights"]["error"] == "没有可用于生成要点的资料"
+    f = ai_parts.focus_section(ctx, big, ["半导体"], model=None, usage=_Usage())
+    assert f["error"] is None and f["items"][0]["analysis"] is None
+    a = ai_parts.angle_analysis(ctx, "k", "q", big, model=None, usage=_Usage())
+    assert a["error"] == "没有可用于生成要点的资料"
+    assert fake.scenes == []

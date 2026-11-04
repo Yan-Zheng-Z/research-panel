@@ -32,6 +32,10 @@ VERDICTS = ("应验", "未应验", "无法判断")
 NO_SOURCES = "没有可用于生成要点的资料"
 
 
+class _NothingToSend(Exception):
+    pass
+
+
 def pick_focus(candidates: list[tuple[Source, tuple]], limit: int = FOCUS_MAX) -> list[Source]:
     ordered = sorted(candidates, key=lambda pair: pair[1])
     return [source for source, _ in ordered[:limit]]
@@ -109,6 +113,8 @@ def focus_section(
     found: dict[int, dict] = {}
     error = None
     try:
+        if not selected:  # every source trimmed: nothing to ground a model answer
+            raise _NothingToSend()
         _ensure_workspace(ctx, expected_ws)
         found = _json_call(
             ctx,
@@ -120,6 +126,8 @@ def focus_section(
             validate=_focus_parse,
             usage=usage,
         )
+    except _NothingToSend:
+        pass
     except LlmError as exc:
         error = exc.message
     except _OutputError as exc:
@@ -184,6 +192,8 @@ def angle_analysis(
     if not sources:
         return {"analysis": None, "error": NO_SOURCES}
     selected = _fit(sources, lambda batch: _angle_messages(question, batch), ANGLE_BUDGET)
+    if not selected:
+        return {"analysis": None, "error": NO_SOURCES}
     by_id = {source.id: source for source in sources}
     try:
         _ensure_workspace(ctx, expected_ws)
@@ -317,6 +327,9 @@ def summary_section(
         lambda batch: _summary_messages(batch, count, want_watch, review_items, extra_context),
         SUMMARY_BUDGET,
     )
+    if not selected:
+        result["highlights"]["error"] = NO_SOURCES
+        return result
     by_id = {source.id: source for source in sources}
     try:
         _ensure_workspace(ctx, expected_ws)

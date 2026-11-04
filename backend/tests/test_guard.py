@@ -167,3 +167,52 @@ def test_brief_text_prefers_sentences_with_numbers_and_keywords():
     preferred = "茅台收涨 1.29%。"
     out = guard.brief_text(news, ["茅台"], limit=len(preferred))
     assert out == preferred
+
+
+# ---- 实测漏匹配（2026-11-04 用户晨报，17/18 个被误删的数字） ----
+
+
+def _market(text: str, title: str = "NYMEX原油") -> list[guard.Source]:
+    return [guard.Source(id=1, kind="market", title=title, time="2026-11-04", text=text)]
+
+
+def _statuses(text: str, sources) -> dict[str, str]:
+    return {c.raw: c.status for c in guard.verify(text, sources)}
+
+
+def test_down_words_match_negative_source_numbers():
+    src = _market("最新价: 95.638 涨跌: -0.45 涨跌幅: -0.47%")
+    assert _statuses("原油跌0.45，跌幅0.47%[1]", src) == {"0.45": "verified", "0.47%": "verified"}
+    assert _statuses("道指下跌0.47%[1]", src)["0.47%"] == "verified"
+    assert _statuses("收跌0.47%[1]", src)["0.47%"] == "verified"
+
+
+def test_direction_is_still_checked():
+    src = _market("涨跌: -0.45 涨跌幅: -0.47%")
+    # 写反了方向不能核实
+    assert _statuses("原油涨0.45，涨幅0.47%[1]", src) == {"0.45": "unverified", "0.47%": "unverified"}
+    # “涨跌幅”不是方向词；来源是正数时照常核实
+    up = _market("涨跌: 207.69 涨跌幅: 0.83%")
+    assert _statuses("纳指涨跌幅0.83%[1]", up)["0.83%"] == "verified"
+    assert _statuses("纳指跌0.83%[1]", up)["0.83%"] == "unverified"
+
+
+def test_scale_declared_in_source_title_matches_bare_numbers():
+    src = _market("事件: 美国API原油库存变动(万桶) 公布: -526.7 预期: None 前值: -203.1",
+                  title="美国截至10月30日当周API原油库存变动(万桶)")
+    got = _statuses("API原油库存变动公布-526.7万桶，前值-203.1万桶[1]", src)
+    assert got == {"-526.7万": "verified", "-203.1万": "verified"}
+
+
+def test_scale_without_declaration_still_needs_real_magnitude():
+    src = _market("公布: 142.7", title="某指标")  # 没写“(万…)”，142.7 万 ≠ 142.7
+    assert _statuses("公布142.7万桶[1]", src)["142.7万"] == "unverified"
+
+
+def test_level_after_down_word_is_not_a_change():
+    # “降至 / 跌至 / 跌破”后面是降到的水平，来源里是正数
+    src = _market("SPDR黄金持仓: 1037.66 吨，前值 1040.51", title="SPDR黄金持仓")
+    assert _statuses("SPDR黄金持仓降至1037.66吨[1]", src)["1037.66"] == "verified"
+    assert _statuses("持仓跌至1037.66吨[1]", src)["1037.66"] == "verified"
+    idx = _market("收盘: 3990.5", title="上证指数")
+    assert _statuses("上证跌破3990.5点[1]", idx)["3990.5点"] == "verified"

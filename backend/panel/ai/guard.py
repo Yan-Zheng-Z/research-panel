@@ -309,10 +309,77 @@ def _matches(
     return abs(normalized - candidate_normalized) <= _tolerance(raw, value, unit)
 
 
+# 方向词（2026-11-04 实测漏匹配）：模型常写“跌 0.47%”，来源写“涨跌幅: -0.47%”。
+# “涨跌”“涨跌幅”是中性的字段名，不算方向词。
+_DOWN_WORDS = ("下跌", "下降", "下滑", "回落", "减少", "流出", "跌", "降")
+_NEUTRAL = ("涨跌",)
+_LEVEL_MARKS = ("至", "到", "破")
+# 来源在标题 / 字段名里声明数量级，例如“API原油库存变动(万桶) 公布: -526.7”
+_DECLARED_SCALE = re.compile(r"[（(]\s*(万亿|亿|万|千)|单位\s*[:：]\s*(万亿|亿|万|千)")
+
+
+def _down_before(text: str, start: int, window: int = 4) -> bool:
+    # 多取一个字，避免把“涨跌幅”截成“跌幅”
+    before = text[max(0, start - window - 1) : start]
+    # “降至 1037.66 吨”“跌破 4000 点”说的是水平，不是变动值
+    if before.rstrip().endswith(_LEVEL_MARKS):
+        return False
+    for neutral in _NEUTRAL:
+        before = before.replace(neutral, "")
+    return any(word in before for word in _DOWN_WORDS)
+
+
+def _source_text(source: Source) -> str:
+    parts = [source.title or "", source.time or ""]
+    if source.text:
+        parts.append(source.text)
+    if source.fields:
+        parts.append("\n".join(f"{key}: {value}" for key, value in source.fields.items()))
+    return "\n".join(parts)
+
+
+def _declared_scales(source_text: str) -> set[str]:
+    return {m.group(1) or m.group(2) for m in _DECLARED_SCALE.finditer(source_text)}
+
+
+def _number_found(
+    text: str,
+    start: int,
+    raw: str,
+    value: float,
+    unit: str,
+    source_text: str,
+    candidates: list[tuple[int, int, str, float, str]],
+    scales: set[str],
+) -> bool:
+    signed = raw.lstrip()[:1] in "+-"
+    down = not signed and unit != "date" and _down_before(text, start)
+    scale = next((s for s in sorted(scales, key=len, reverse=True) if unit.startswith(s)), None)
+    for candidate in candidates:
+        c_start, c_end, c_raw, c_value, c_unit = candidate
+        options = [candidate]
+        if scale and c_unit == "":
+            # 来源声明了“(万…)”，裸数字 142.7 就是 142.7 万
+            options.append((c_start, c_end, c_raw, c_value, scale))
+        for option in options:
+            o_value = option[3]
+            if down:
+                # “跌 0.47%”：来源是 -0.47%，或来源自己也用方向词写正数（“净流出 186 亿”）
+                if o_value < 0:
+                    option = option[:3] + (-o_value,) + option[4:]
+                elif not _down_before(source_text, c_start):
+                    continue
+            if _matches(raw, value, unit, option):
+                return True
+    return False
+
+
 def verify(text: str, sources: list[Source]) -> list[NumberCheck]:
     """Check every extracted number against the sources its sentence cites."""
     by_id = {source.id: source for source in sources}
-    numbers_by_source = {source.id: _source_numbers(source) for source in sources}
+    texts_by_source = {source.id: _source_text(source) for source in sources}
+    numbers_by_source = {sid: extract_numbers(t) for sid, t in texts_by_source.items()}
+    scales_by_source = {sid: _declared_scales(t) for sid, t in texts_by_source.items()}
     spans = _sentence_spans(text)
     checks = []
 
@@ -346,9 +413,17 @@ def verify(text: str, sources: list[Source]) -> list[NumberCheck]:
             continue
 
         found = any(
-            _matches(raw, value, unit, candidate)
+            _number_found(
+                text,
+                start,
+                raw,
+                value,
+                unit,
+                texts_by_source[source_id],
+                numbers_by_source[source_id],
+                scales_by_source[source_id],
+            )
             for source_id in cited
-            for candidate in numbers_by_source[source_id]
         )
         if found:
             checks.append(NumberCheck(start, end, raw, value, unit, cited, "verified", None))

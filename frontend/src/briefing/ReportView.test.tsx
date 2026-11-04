@@ -78,3 +78,19 @@ it('只读时不显示任何操作按钮', () => {
   render(<ReportView record={record('midday')} {...props} readOnly />)
   expect(screen.queryByRole('button', { name: '重新生成' })).toBeNull()
 })
+
+it('前一日净值不加上午 / 全天前缀', () => {
+  const base = record('close', {
+    holdings: [
+      {
+        instrument: { id: 3, kind: 'fund', code: '000001', name: '某基金', exchange: null },
+        group: '持仓',
+        quote: { pct: 0.5, kind: 'nav', as_of: '2026-11-03' },
+        news: [],
+        error: null,
+      },
+    ],
+  })
+  render(<ReportView record={base} {...props} />)
+  expect(screen.getByText('净值 11-03 +0.50%')).toBeInTheDocument()
+})

@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   settings: {} as Record<string, unknown>,
   reports: { midday: null, close: null } as { midday: ReportRecord | null; close: ReportRecord | null },
   morningListed: true,
+  hold: null as Promise<void> | null,
 }))
 
 vi.mock('../api/client', () => ({
@@ -61,6 +62,11 @@ vi.mock('../api/client', () => ({
     }
     if (path === '/api/settings') return state.settings
     if (path === '/api/library/archive') return state.archived
+    if (path === '/api/library/archive/2/restore' && init?.method === 'POST') {
+      state.calls.push(`POST ${path}`)
+      state.archived = []
+      return state.reports.midday
+    }
     if (path === '/api/library/archive/1/restore' && init?.method === 'POST') {
       state.calls.push(`POST ${path}`)
       state.archived = []
@@ -138,6 +144,7 @@ vi.mock('../api/client', () => ({
       }
     }
     if (path.endsWith('/generate') && init?.method === 'POST') {
+      if (state.hold) await state.hold
       state.generated = true
       return { started: true }
     }
@@ -462,6 +469,7 @@ beforeEach(() => {
   state.settings = {}
   state.reports = { midday: null, close: null }
   state.morningListed = true
+  state.hold = null
 })
 
 it('显示五个板块且顺序正确（改版：关键数字气泡在最上方）', async () => {
@@ -1054,4 +1062,56 @@ it('归档区列出三类并能查看午报', async () => {
   await user.click(within(rows[1]).getByRole('button', { name: /^查\s*看$/ }))
   expect(await screen.findByTestId('report-view')).toHaveAttribute('data-kind', 'midday')
   expect(screen.queryByRole('button', { name: '重新生成' })).toBeNull()
+})
+
+it('非交易日默认打开晨报，即使已过午报时间', async () => {
+  state.tradingDay = false
+  state.now = '2026-10-30T12:30:00+08:00'
+  renderPage()
+  expect(await screen.findByText('今日要点')).toBeInTheDocument()
+  expect(screen.getByText('历史晨报')).toBeInTheDocument()
+})
+
+it('切换标签页后，先前发出的生成请求不会让别的类型显示生成中', async () => {
+  const user = userEvent.setup()
+  state.generated = false
+  let release: () => void = () => {}
+  state.hold = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  renderPage()
+  await user.click(await screen.findByRole('button', { name: /立即生成/ }))
+  await user.click(screen.getByText('午报'))
+  expect(await screen.findByText('今天的午报尚未生成')).toBeInTheDocument()
+  release()
+  await waitFor(() => expect(state.calls.length).toBeGreaterThanOrEqual(0))
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  expect(screen.queryByText('正在生成…')).toBeNull()
+  expect(state.calls.filter((c) => c.includes('/api/reports/midday') && c.endsWith('/status'))).toHaveLength(0)
+})
+
+it('从归档区恢复午报后停在午报标签和那一天', async () => {
+  const user = userEvent.setup()
+  state.reports.midday = makeReport('midday')
+  state.archived = [{ id: 2, kind: 'midday', ref: DAY, title: `午报 ${DAY}`, archived_at: '2026-10-30T12:20:00' }]
+  renderPage()
+  await screen.findByText('今日要点')
+  await user.click(screen.getByRole('button', { name: '归档区' }))
+  await user.click(within(await screen.findByTestId('archive-row')).getByRole('button', { name: /^恢\s*复$/ }))
+  expect(await screen.findByTestId('report-view')).toHaveAttribute('data-kind', 'midday')
+  expect(screen.getByText('历史午报')).toBeInTheDocument()
+  expect(document.querySelector('.ant-segmented-item-selected')).toHaveTextContent('午报')
+})
+
+it('从归档区恢复晨报仍回到晨报标签', async () => {
+  const user = userEvent.setup()
+  state.now = '2026-10-30T12:30:00+08:00'
+  state.reports.midday = makeReport('midday')
+  state.archived = [{ id: 1, kind: 'briefing', ref: DAY, title: `晨报 ${DAY}`, archived_at: '2026-10-30T09:00:00' }]
+  renderPage()
+  await screen.findByTestId('report-view')
+  await user.click(screen.getByRole('button', { name: '归档区' }))
+  await user.click(within(await screen.findByTestId('archive-row')).getByRole('button', { name: /^恢\s*复$/ }))
+  expect(await screen.findByText('今日要点')).toBeInTheDocument()
+  expect(document.querySelector('.ant-segmented-item-selected')).toHaveTextContent('晨报')
 })

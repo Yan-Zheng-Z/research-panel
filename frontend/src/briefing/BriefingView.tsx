@@ -345,7 +345,8 @@ function NewsRow({ item, sources }: { item: HoldingNewsItem; sources: Source[] }
 function quoteText(quote: NonNullable<HoldingSection['quote']>, moveLabel?: string): string {
   const pct = (quote.pct > 0 ? '+' : '') + quote.pct.toFixed(2) + '%'
   const prefix = moveLabel ? `${moveLabel} ` : ''
-  if (quote.kind === 'nav') return `${prefix}净值 ${String(quote.as_of ?? '').slice(5, 10)} ${pct}`
+  // 净值是前一日的，不加“上午 / 全天”
+  if (quote.kind === 'nav') return `净值 ${String(quote.as_of ?? '').slice(5, 10)} ${pct}`
   if (quote.kind === 'estimate') return `${prefix}估算 ${pct}`
   return `${prefix}${pct}`
 }

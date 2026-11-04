@@ -12,6 +12,7 @@ export type ArchiveItem = { id: number; kind: string; ref: string; title: string
 
 /** 归档区里的三类报告：后端 kind → 界面名 */
 const KIND_LABEL: Record<string, string> = { briefing: '晨报', midday: '午报', close: '复盘' }
+const KNOWN_KINDS = new Set(Object.keys(KIND_LABEL))
 export type ArchiveKind = 'briefing' | 'midday' | 'close'
 
 const noop = () => {}
@@ -53,7 +54,7 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string, kind: Ar
     },
   })
   const error = restore.error ?? remove.error
-  const items = (Array.isArray(list.data) ? list.data : []).filter((item) => item.kind in KIND_LABEL)
+  const items = (Array.isArray(list.data) ? list.data : []).filter((item) => KNOWN_KINDS.has(item.kind))
 
   if (viewing != null) {
     return (

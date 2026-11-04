@@ -49,8 +49,6 @@ function StatusBar({
   generateError,
   actionError,
   onRegenerate,
-  onStrip,
-  onRestore,
   onOpenTemplate,
   onArchive,
   onDelete,
@@ -63,8 +61,6 @@ function StatusBar({
   generateError: string | null
   actionError: string | null
   onRegenerate: () => void
-  onStrip: () => void
-  onRestore: () => void
   onOpenTemplate?: () => void
   onArchive?: () => void
   onDelete?: () => void
@@ -104,7 +100,9 @@ function StatusBar({
       </span>
       {omitted > 0 && <span>另有 {omitted} 条资料因篇幅未送给模型</span>}
       <span>
-        共 {verification.total} 个数字，已核实 {verification.verified} 个，未核实 {verification.unverified} 个
+        {/* 晨报只保留已核实数字（用户 2026-11-04），未核实的生成时就删掉了 */}
+        共 {verification.total} 个数字，全部已核实
+        {(verification.removed ?? 0) > 0 && `，已删除 ${verification.removed} 个未核实数字`}
       </span>
       <span>{consistencyDone ? '已做自一致性检查' : '未做自一致性检查'}</span>
       {generating && <span style={{ color: 'var(--accent)' }}>正在生成…</span>}
@@ -141,12 +139,6 @@ function StatusBar({
             重新生成
           </Button>
         </Popconfirm>
-        <Button size="small" disabled={disabled} onClick={onStrip}>
-          删除所有未核实数字
-        </Button>
-        <Button size="small" disabled={disabled} onClick={onRestore}>
-          恢复原文
-        </Button>
         <Button size="small" onClick={onOpenTemplate}>
           模板设置
         </Button>
@@ -154,7 +146,7 @@ function StatusBar({
           <Popconfirm
             placement="bottomRight"
             title="归档到资料库？"
-            description="归档前会删除所有未核实数字（不可找回），晨报从列表移到归档区，可在归档区恢复。"
+            description="晨报从列表移到归档区，可在归档区恢复。归档区不会被 AI 自动检索，只有你手动加入 AI 工作区时才会被分析。"
             okText="归档"
             cancelText="取消"
             onConfirm={onArchive}
@@ -552,8 +544,6 @@ type Props = {
   generateError: string | null
   actionError: string | null
   onRegenerate: () => void
-  onStrip: () => void
-  onRestore: () => void
   onOpenTemplate?: () => void
   onArchive?: () => void
   onDelete?: () => void
@@ -568,8 +558,6 @@ export function BriefingView({
   generateError,
   actionError,
   onRegenerate,
-  onStrip,
-  onRestore,
   onOpenTemplate,
   onArchive,
   onDelete,
@@ -585,8 +573,6 @@ export function BriefingView({
         generateError={generateError}
         actionError={actionError}
         onRegenerate={onRegenerate}
-        onStrip={onStrip}
-        onRestore={onRestore}
         onOpenTemplate={onOpenTemplate}
         onArchive={onArchive}
         onDelete={onDelete}

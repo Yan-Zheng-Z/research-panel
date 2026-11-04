@@ -432,7 +432,7 @@ it('显示五个板块且顺序正确（改版：关键数字气泡在最上方�
   expect(sections).toEqual(['kpi', 'highlights', 'holdings', 'macro', 'market_news'])
   expect(screen.getByRole('heading', { name: '我的持仓' })).toBeInTheDocument()
   expect(screen.getByRole('heading', { name: '今日 / 今晚宏观数据' })).toBeInTheDocument()
-  expect(screen.getByText('已核实 2/3')).toBeInTheDocument()
+  expect(screen.getByText('已核实 2')).toBeInTheDocument()
 })
 
 it('引用编号跳到页面里对应的条目并高亮', async () => {
@@ -485,15 +485,14 @@ it('大模型关闭时 AI 板块显示原因，数据板块照常', async () => 
   expect(screen.getByText(/纳斯达克综合指数/)).toBeInTheDocument()
 })
 
-it('删除未核实数字后显示替换文本，恢复后显示原文', async () => {
-  const user = userEvent.setup()
+it('晨报只保留已核实数字：没有删除 / 恢复未核实数字的按钮，状态栏显示删掉了几个', async () => {
+  const record = makeRecord()
+  record.content.verification = { total: 2, verified: 2, unverified: 0, removed: 1 }
+  state.record = record
   renderPage()
-  expect(await screen.findByText('3.5%')).toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: '删除所有未核实数字' }))
-  expect(await screen.findByText(/〔未核实数字已删除〕/)).toBeInTheDocument()
-  expect(screen.queryByText('3.5%')).toBeNull()
-  await user.click(screen.getByRole('button', { name: '恢复原文' }))
-  await waitFor(() => expect(screen.getByText('3.5%')).toBeInTheDocument())
+  expect(await screen.findByText('共 2 个数字，全部已核实，已删除 1 个未核实数字')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '删除所有未核实数字' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '恢复原文' })).toBeNull()
 })
 
 it('生成中轮询状态，完成后刷新', async () => {
@@ -596,15 +595,6 @@ it('历史日期不能重新生成', async () => {
   await waitFor(() => expect(screen.getByRole('button', { name: '重新生成' })).toBeDisabled())
 })
 
-it('删除失败时显示原因', async () => {
-  state.failStrip = true
-  const user = userEvent.setup()
-  renderPage()
-  await screen.findByText('今日要点')
-  await user.click(screen.getByRole('button', { name: '删除所有未核实数字' }))
-  expect(await screen.findByText('工作空间已切换，晨报未保存')).toBeInTheDocument()
-})
-
 it('记录级错误和状态条数字都显示', async () => {
   const record = makeRecord()
   record.error = '取数全部失败：网络错误'
@@ -613,7 +603,7 @@ it('记录级错误和状态条数字都显示', async () => {
   expect(await screen.findByText('取数全部失败：网络错误')).toBeInTheDocument()
   expect(screen.getByText(/本份晨报 1500 tokens（缓存命中 1 次）/)).toBeInTheDocument()
   expect(screen.getByText('另有 3 条资料因篇幅未送给模型')).toBeInTheDocument()
-  expect(screen.getByText('共 3 个数字，已核实 2 个，未核实 1 个')).toBeInTheDocument()
+  expect(screen.getByText('共 3 个数字，全部已核实')).toBeInTheDocument()
   expect(screen.getByText('已做自一致性检查')).toBeInTheDocument()
   expect(screen.getByText(/新闻范围：10-29 15:00 – 10-30 08:30/)).toBeInTheDocument()
 })
@@ -706,7 +696,7 @@ it('归档：确认后移出晨报列表，归档区可查看、恢复', async (
   await screen.findByText('今日要点')
   // antd 会在两个汉字的按钮文字中间加空格（“归 档”）
   await user.click(screen.getByRole('button', { name: /^归\s*档$/ }))
-  expect(await screen.findByText(/归档前会删除所有未核实数字/)).toBeInTheDocument()
+  expect(await screen.findByText(/归档区不会被 AI 自动检索/)).toBeInTheDocument()
   await user.click(screen.getAllByRole('button', { name: /^归\s*档$/ }).at(-1)!)
   await waitFor(() => expect(state.calls).toContain(`POST /api/briefings/${DAY}/archive`))
   expect(await screen.findByText('这天的晨报已归档，可在“归档区”查看或恢复')).toBeInTheDocument()

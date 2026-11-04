@@ -230,7 +230,8 @@ export type BriefingContent = {
   macro: { items: MacroItem[]; error: string | null }
   overnight: { items: OvernightItem[]; error: string | null }
   market_news: { items: MarketNewsItem[]; error: string | null }
-  verification: { total: number; verified: number; unverified: number }
+  /** removed：生成 / 读取时删掉的未核实数字个数（用户 2026-11-04：晨报只保留已核实数字） */
+  verification: { total: number; verified: number; unverified: number; removed?: number }
   omitted: Record<string, number>
   usage: {
     prompt_tokens: number

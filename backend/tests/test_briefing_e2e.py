@@ -9,7 +9,8 @@ generation must:
   number citing a missing source id, including an 亿 -> 元 conversion and a date;
 * mark exactly one highlight inconsistent in the self-consistency review;
 * never put fixture text or model text into the logs;
-* survive ``strip-unverified`` without losing the originals.
+* save a briefing that keeps only verified numbers (user rule 2026-11-04): the
+  per-number reasons are checked on the model output before cleaning.
 
 Two fixture-selection notes:
 
@@ -313,6 +314,12 @@ def test_briefing_end_to_end_anti_hallucination(
     monkeypatch.setattr(secrets, "get_api_key", lambda workspace_id: "sk-test")
     model = ScriptedModel()
     monkeypatch.setattr(llm_client, "chat", model)
+    # 保存前会清理未核实数字；逐个数字的核对原因要在清理前的输出上检查
+    real_clean = service.clean.clean_record
+    before_clean = []
+    monkeypatch.setattr(
+        service.clean, "clean_record", lambda r: before_clean.append(r) or real_clean(r)
+    )
 
     assert service.generate_in_background(ctx, DAY, "manual") is True
     assert _wait_done(ctx, DAY)["state"] == "done"
@@ -330,7 +337,9 @@ def test_briefing_end_to_end_anti_hallucination(
     assert calendar.days is not None
     assert date(2026, 10, 30) in calendar.days
 
-    content = record["content"]
+    saved = record["content"]
+    (raw,) = before_clean
+    content = raw["content"]
 
     # --- scripted call sequence -------------------------------------------------
     scenes = [scene for scene, _ in model.calls]
@@ -427,29 +436,20 @@ def test_briefing_end_to_end_anti_hallucination(
     assert [item["consistent"] for item in items] == [True, False, True, True]
     assert items[1]["consistency_reason"] == FALSE_REASON
 
-    # --- strip-unverified hides the bad numbers, keeps the originals -----------
-    stripped = client.post(f"/api/briefings/{DAY}/strip-unverified")
-    assert stripped.status_code == 200
-    body = stripped.json()
-    stripped_items = body["content"]["highlights"]["items"]
-    assert stripped_items[0]["stripped_text"] == HIGHLIGHTS[0]
-    assert guard.DELETED_MARK in stripped_items[1]["stripped_text"]
-    assert "20.54 亿元" not in stripped_items[1]["stripped_text"]
-    assert guard.DELETED_MARK in stripped_items[2]["stripped_text"]
-    assert "50000" not in stripped_items[2]["stripped_text"]
-    assert guard.DELETED_MARK in stripped_items[3]["stripped_text"]
-    assert "700 亿元" not in stripped_items[3]["stripped_text"]
-
-    stripped_news = body["content"]["holdings"][0]["news"]
-    assert stripped_news[0]["stripped_text"] == IMPACTS[1]
-    assert guard.DELETED_MARK in stripped_news[1]["stripped_text"]
-    assert "9 亿元" not in stripped_news[1]["stripped_text"]
-
-    # The non-stripped fields still hold the model's original text.
-    assert [item["text"] for item in stripped_items] == HIGHLIGHTS
-    assert [item["impact"] for item in stripped_news] == [IMPACTS[1], IMPACTS[2]]
-    assert body["content"]["stripped"] is True
-    assert body["content"]["verification"] == content["verification"]
+    # --- the saved briefing keeps only verified numbers (2026-11-04) -----------
+    # removed: 要点与影响里 4 个，加复核理由里的 20.54 亿元
+    assert saved["verification"] == {"total": 4, "verified": 4, "unverified": 0, "removed": 5}
+    saved_items = saved["highlights"]["items"]
+    assert saved_items[0]["text"] == HIGHLIGHTS[0]
+    for item, bad in zip(saved_items[1:], ("20.54 亿元", "50000", "700 亿元")):
+        assert guard.DELETED_MARK in item["text"] and bad not in item["text"]
+    saved_news = saved["holdings"][0]["news"]
+    assert saved_news[0]["impact"] == IMPACTS[1]
+    assert guard.DELETED_MARK in saved_news[1]["impact"] and "9 亿元" not in saved_news[1]["impact"]
+    # 复核理由按要点引用的来源核对：20.44 亿元有出处保留，20.54 亿元删除
+    assert saved_items[1]["consistency_reason"] == "20.44 亿元被写成 " + guard.DELETED_MARK
+    assert all(c["status"] == "verified" for i in saved_items for c in i["checks"])
+    assert client.get(f"/api/briefings/{DAY}").json()["content"]["verification"]["unverified"] == 0
 
     # --- the whole run never logs fixture text or model output ----------------
     logged = caplog.text

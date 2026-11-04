@@ -64,8 +64,6 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string) => void 
             generateError={null}
             actionError={null}
             onRegenerate={noop}
-            onStrip={noop}
-            onRestore={noop}
             readOnly
           />
         ) : (
@@ -79,7 +77,7 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string) => void 
     <section data-testid="archive-area">
       <h3 style={{ margin: '0 0 4px' }}>归档区</h3>
       <div className="g-muted" style={{ fontSize: 12, marginBottom: 12 }}>
-        归档的晨报已去掉所有未核实数字，属于资料库的一部分；可以恢复到晨报列表，或彻底删除。
+        归档的晨报只含已核实数字，与 AI 检索隔离：只有你手动加入 AI 工作区时才会被分析。可以恢复到晨报列表，或彻底删除。
       </div>
       {error && (
         <Alert type="error" showIcon title={error instanceof Error ? error.message : String(error)} style={{ marginBottom: 8 }} />

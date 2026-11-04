@@ -5,7 +5,7 @@ import threading
 from datetime import datetime
 
 from panel import clock, secrets, settings_store
-from panel.briefing import collect, generate, repo
+from panel.briefing import clean, collect, generate, repo
 from panel.briefing.window import compute
 from panel.market.calendar import load_calendar
 
@@ -181,6 +181,8 @@ def _run(ctx, day: str, expected_ws: str, state: dict, now: datetime) -> None:
             "content": content,
             "error": error,
         }
+        # 晨报只保留已核实数字（用户 2026-11-04）：保存前就去掉未核实的
+        record = clean.clean_record(record)
         _finish(ctx, day, expected_ws, record)
     finally:
         with _runs_lock:

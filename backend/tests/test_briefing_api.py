@@ -101,14 +101,16 @@ def test_list_and_get_briefing(ctx, client):
     assert [d["day"] for d in days] == ["2026-10-30", "2026-10-29"]
     assert set(days[0]) == {"day", "status", "created_at", "verification"}
     assert days[0]["status"] == "done"
-    assert days[0]["verification"] == {"total": 5, "verified": 4, "unverified": 1}
-    assert days[1]["verification"] == {"total": 2, "verified": 0, "unverified": 2}
+    # 读取时统一清理（用户 2026-11-04：晨报只保留已核实数字）；这两份的数字都没有来源可核对
+    cleaned = {"total": 0, "verified": 0, "unverified": 0, "removed": 2}
+    assert days[0]["verification"] == cleaned
+    assert days[1]["verification"] == cleaned
 
     got = client.get("/api/briefings/2026-10-30")
     assert got.status_code == 200
     record = got.json()
     assert record["day"] == "2026-10-30"
-    assert record["content"]["verification"]["unverified"] == 1
+    assert record["content"]["verification"]["unverified"] == 0
     assert record["sources"] == [{"id": 1, "kind": "news", "title": "t"}]
     assert record["model"] == "deepseek-flash"
 
@@ -155,66 +157,22 @@ def test_generate_rejected_when_akshare_disabled(ctx, client, monkeypatch):
     assert started == []
 
 
-def test_strip_and_restore(ctx, client):
-    _seed(ctx, DAY)
-
-    stripped = client.post(f"/api/briefings/{DAY}/strip-unverified")
-    assert stripped.status_code == 200
-    record = stripped.json()
+def test_reading_a_briefing_never_shows_unverified_numbers(ctx, client):
+    _seed(ctx, DAY)  # 旧晨报：库里仍有未核实数字
+    record = client.get(f"/api/briefings/{DAY}").json()
     item = record["content"]["highlights"]["items"][0]
     news = record["content"]["holdings"][0]["news"][0]
-    assert item["text"] == HL_TEXT  # original is never overwritten
-    assert item["stripped_text"] == "营收 " + guard.DELETED_MARK + "，来源 [1]。"
-    assert news["impact"] == IMPACT
-    assert news["stripped_text"] == "毛利 " + guard.DELETED_MARK + "，来源 [2]。"
-    assert record["content"]["stripped"] is True
-    assert record["status"] == "done"
-    assert record["created_at"] == f"{DAY}T08:30:00"
-    assert record["prompt_tokens"] == 10 and record["completion_tokens"] == 5
-
-    fetched = client.get(f"/api/briefings/{DAY}").json()
-    assert fetched["content"]["stripped"] is True
-    assert fetched["content"]["highlights"]["items"][0]["stripped_text"]
-
-    restored = client.post(f"/api/briefings/{DAY}/restore")
-    assert restored.status_code == 200
-    record = restored.json()
-    item = record["content"]["highlights"]["items"][0]
-    news = record["content"]["holdings"][0]["news"][0]
-    assert item["text"] == HL_TEXT
-    assert "stripped_text" not in item
-    assert news["impact"] == IMPACT
-    assert "stripped_text" not in news
-    assert "stripped" not in record["content"]
+    assert item["text"] == "营收 " + guard.DELETED_MARK + "，来源 [1]。"
+    assert news["impact"] == "毛利 " + guard.DELETED_MARK + "，来源 [2]。"
+    assert item["checks"] == [] and news["checks"] == []
+    with ctx.lock:  # 库里的原记录不改，留作追溯
+        assert repo.get(ctx.conn, DAY)["content"]["highlights"]["items"][0]["text"] == HL_TEXT
 
 
-def test_strip_skips_write_after_workspace_switch(ctx, client, monkeypatch):
+def test_strip_and_restore_endpoints_removed(ctx, client):
     _seed(ctx, DAY)
-    other = workspaces.create_workspace(ctx.data_root, "B")
-    ctx.switch_workspace(other.id)
-    other_content = _content()
-    other_content["verification"] = {"total": 99, "verified": 99, "unverified": 0}
-    _seed(ctx, DAY, content=other_content)
-    ctx.switch_workspace("personal")
-
-    real_get = repo.get
-
-    def get_then_switch(conn, day):
-        record = real_get(conn, day)
-        ctx.switch_workspace(other.id)  # the user switches while the request is busy
-        return record
-
-    monkeypatch.setattr(briefing_api.repo, "get", get_then_switch)
-    switched = client.post(f"/api/briefings/{DAY}/strip-unverified")
-    assert switched.status_code == 409
-    assert switched.json()["message"] == "工作空间已切换，晨报未保存"
-
-    monkeypatch.setattr(briefing_api.repo, "get", real_get)
-    with ctx.lock:
-        saved = repo.get(ctx.conn, DAY)  # ctx is workspace B now
-    assert saved["content"]["verification"]["total"] == 99
-    assert "stripped" not in saved["content"]
-    assert "stripped_text" not in saved["content"]["highlights"]["items"][0]
+    assert client.post(f"/api/briefings/{DAY}/strip-unverified").status_code in (404, 405)
+    assert client.post(f"/api/briefings/{DAY}/restore").status_code in (404, 405)
 
 
 def test_template_get_put_reset(client):
@@ -255,23 +213,6 @@ def test_template_get_put_reset(client):
     assert client.get("/api/templates/briefing").json()["params"] == template["params"]
 
 
-def test_strip_and_restore_cover_holding_summary(ctx, client):
-    content = _content()
-    summary_text = "毛利 20 亿元，偏利好 [2]。"
-    content["holdings"][0]["summary"] = {
-        "text": summary_text,
-        "stance": "利好",
-        "checks": [_check(summary_text, "20 亿元")],
-    }
-    _seed(ctx, DAY, content=content)
-    stripped = client.post(f"/api/briefings/{DAY}/strip-unverified").json()
-    summary = stripped["content"]["holdings"][0]["summary"]
-    assert summary["text"] == summary_text
-    assert summary["stripped_text"] == "毛利 " + guard.DELETED_MARK + "，偏利好 [2]。"
-    restored = client.post(f"/api/briefings/{DAY}/restore").json()
-    assert "stripped_text" not in restored["content"]["holdings"][0]["summary"]
-
-
 # ---- 删除与归档（计划 2026-11-04-briefing-delete-archive.md） ----
 
 
@@ -302,7 +243,10 @@ def test_delete_briefing_is_permanent_with_versions(ctx, client):
 
 
 def test_archive_strips_every_unverified_number(ctx, client):
-    _seed(ctx, DAY, content=_archivable_content())
+    record = _record(DAY, content=_archivable_content())
+    record["sources"] = [{"id": 1, "kind": "news", "title": "t", "text": "收入 500000000 元"}]
+    with ctx.lock:
+        repo.save(ctx.conn, DAY, record)
     r = client.post(f"/api/briefings/{DAY}/archive")
     assert r.status_code == 200
     item = r.json()
@@ -321,7 +265,8 @@ def test_archive_strips_every_unverified_number(ctx, client):
     assert texts[0] == "营收 " + guard.DELETED_MARK + "，来源 [1]。"
     assert texts[1] == "收入 5 亿元 [1]"  # 已核实的数字保留
     assert all("100 亿" not in t and "20 亿" not in t for t in texts)
-    assert "consistency_reason" not in content["highlights"]["items"][0]
+    # 复核理由也逐个核对：99 亿元没有出处，被删
+    assert content["highlights"]["items"][0]["consistency_reason"] == "资料写的是 " + guard.DELETED_MARK
     all_checks = [c for i in content["highlights"]["items"] for c in i["checks"]]
     all_checks += content["holdings"][0]["news"][0]["checks"] + content["holdings"][0]["summary"]["checks"]
     assert all(c["status"] == "verified" for c in all_checks)

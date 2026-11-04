@@ -116,15 +116,6 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
     void qc.invalidateQueries({ queryKey: ['briefings'] })
   }, [generating, statusQuery.data, qc, day, recordRunning])
 
-  const mutateRecord = useMutation({
-    mutationFn: ({ action, target }: { action: 'strip-unverified' | 'restore'; target: string }) =>
-      api<BriefingRecord>(`/api/briefings/${target}/${action}`, { method: 'POST' }),
-    onSuccess: (updated, { target }) => {
-      qc.setQueryData(['briefing', target], updated)
-      void qc.invalidateQueries({ queryKey: ['briefings'] })
-    },
-  })
-
   // 归档（移到资料库归档区）与彻底删除
   const removeRecord = useMutation({
     mutationFn: ({ action, target }: { action: 'archive' | 'delete'; target: string }) =>
@@ -145,11 +136,10 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
     setAttempt(null)
     setStaleMessage(null)
     generate.reset()
-    mutateRecord.reset()
     removeRecord.reset()
   }
 
-  const busy = mutateRecord.isPending || removeRecord.isPending
+  const busy = removeRecord.isPending
   const days = [...(history.data?.days ?? [])].sort((a, b) => b.day.localeCompare(a.day))
   const loading = recordQuery.isPending && statusOf(recordQuery.error) !== 404
   const recordError =
@@ -228,7 +218,7 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
               >
                 <span style={{ flex: 1 }}>{item.day}</span>
                 <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                  已核实 {item.verification?.verified ?? 0}/{item.verification?.total ?? 0}
+                  已核实 {item.verification?.verified ?? 0}
                 </Tag>
               </button>
             </div>
@@ -254,10 +244,8 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
             busy={busy}
             canRegenerate={day === today}
             generateError={errorMessage(generate.error)}
-            actionError={errorMessage(mutateRecord.error ?? removeRecord.error)}
+            actionError={errorMessage(removeRecord.error)}
             onRegenerate={() => generate.mutate(day)}
-            onStrip={() => mutateRecord.mutate({ action: 'strip-unverified', target: day })}
-            onRestore={() => mutateRecord.mutate({ action: 'restore', target: day })}
             onOpenTemplate={openTemplate}
             onArchive={() => removeRecord.mutate({ action: 'archive', target: day })}
             onDelete={() => removeRecord.mutate({ action: 'delete', target: day })}

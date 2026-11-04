@@ -1,16 +1,17 @@
 """晨报归档：移入资料库归档区（表 ``library_archive``），恢复，彻底删除。
 
-硬性要求（用户 2026-11-04）：归档内容不能有未核实数字。归档前把所有 AI 文字里的
-未核实数字替换为删除标记，原文不保留在归档里；恢复回来的就是清理过的版本。
+硬性要求（用户 2026-11-04）：归档内容不能有未核实数字（晨报本身生成时就已清理，
+这里对旧晨报再清理一次，见 ``clean.py``）；恢复回来的就是清理过的版本。
+
+隔离（用户 2026-11-04）：归档区是 AI 产出，**不进 AI 检索**；只有用户在 AI 工作区
+手动把某条加入对话时，模型才会读到它（第 5 阶段实现）。
 调用方持有 ``ctx.lock``。
 """
 
-import copy
 import json
 
 from panel import clock
-from panel.ai import guard
-from panel.briefing import repo
+from panel.briefing import clean, repo
 
 KIND = "briefing"
 
@@ -20,63 +21,6 @@ class ArchiveError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
-
-
-def _checks(raw) -> list[guard.NumberCheck]:
-    out = []
-    for check in raw or []:
-        if not isinstance(check, dict):
-            continue
-        try:
-            out.append(
-                guard.NumberCheck(
-                    start=int(check["start"]),
-                    end=int(check["end"]),
-                    raw=str(check["raw"]),
-                    value=float(check["value"]),
-                    unit=str(check["unit"]),
-                    cited=list(check.get("cited") or []),
-                    status=check["status"],
-                    reason=check.get("reason"),
-                )
-            )
-        except (KeyError, TypeError, ValueError):
-            continue
-    return out
-
-
-def _clean(item: dict, key: str) -> list[dict]:
-    """Replace unverified numbers in ``item[key]``; keep only verified checks."""
-    text = item.get(key)
-    raw_checks = item.get("checks") or []
-    if isinstance(text, str):
-        if any(isinstance(c, dict) and c.get("status") != "verified" for c in raw_checks):
-            item[key] = guard.strip_unverified(text, _checks(raw_checks))
-    # 已核实数字的偏移在替换后可能变化；界面只用它们计数，不按偏移标注
-    kept = [c for c in raw_checks if isinstance(c, dict) and c.get("status") == "verified"]
-    item["checks"] = kept
-    item.pop("stripped_text", None)
-    return kept
-
-
-def sanitize(record: dict) -> dict:
-    """A copy of ``record`` with no unverified numbers anywhere in its AI text."""
-    out = copy.deepcopy(record)
-    content = out.get("content") or {}
-    kept: list[dict] = []
-    for item in (content.get("highlights") or {}).get("items") or []:
-        kept += _clean(item, "text")
-        # 复核理由是模型文字且没有逐个核对数字：不进归档
-        item.pop("consistency_reason", None)
-    for holding in content.get("holdings") or []:
-        for news in holding.get("news") or []:
-            kept += _clean(news, "impact")
-        if isinstance(holding.get("summary"), dict):
-            kept += _clean(holding["summary"], "text")
-    content["verification"] = {"total": len(kept), "verified": len(kept), "unverified": 0}
-    content.pop("stripped", None)
-    out["content"] = content
-    return out
 
 
 def _item(row, with_payload: bool = False) -> dict:
@@ -99,13 +43,13 @@ def archive(conn, day: str) -> dict:
         raise ArchiveError(404, "当天没有晨报")
     if record["status"] == "running":
         raise ArchiveError(409, "晨报正在生成，请稍后再归档")
-    clean = sanitize(record)
+    cleaned = clean.clean_record(record)
     conn.execute(
         "INSERT INTO library_archive (kind, ref, title, archived_at, payload_json)"
         " VALUES (?, ?, ?, ?, ?)"
         " ON CONFLICT(kind, ref) DO UPDATE SET title=excluded.title,"
         " archived_at=excluded.archived_at, payload_json=excluded.payload_json",
-        (KIND, day, f"晨报 {day}", clock.stamp(), json.dumps(clean, ensure_ascii=False, default=str)),
+        (KIND, day, f"晨报 {day}", clock.stamp(), json.dumps(cleaned, ensure_ascii=False, default=str)),
     )
     # 移出晨报列表；历史版本保留到彻底删除时一起删
     conn.execute("DELETE FROM briefings WHERE day=?", (day,))

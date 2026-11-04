@@ -1,0 +1,66 @@
+"""晨报只保留已核实数字（用户 2026-11-04）：生成、显示旧晨报、归档都经过同一个清理。"""
+
+from panel.ai import guard
+from panel.briefing.clean import clean_record
+
+SOURCES = [
+    {"id": 1, "kind": "news", "title": "业绩", "time": None, "text": "营业收入 120000000 元，净利润 5 亿元。",
+     "url": None, "fields": None, "keywords": []},
+    {"id": 2, "kind": "news", "title": "公告", "time": None, "text": "毛利 20 亿元。", "url": None,
+     "fields": None, "keywords": []},
+]
+
+
+def _record(content: dict) -> dict:
+    return {"day": "2026-11-04", "status": "done", "sources": SOURCES, "content": content}
+
+
+def _content() -> dict:
+    return {
+        "highlights": {
+            "items": [
+                {"text": "营收 1.2 亿元 [1]，利润 9.9 亿元 [1]。", "checks": [], "consistent": False,
+                 "consistency_reason": "资料写的是净利润 5 亿元 [1]，不是 9.9 亿元。"},
+            ],
+            "error": None,
+            "consistency_done": True,
+        },
+        "holdings": [
+            {
+                "instrument": {"kind": "stock", "code": "600519", "name": "贵州茅台"},
+                "news": [{"source": 2, "title": "公告", "impact": "毛利 20 亿元，涨 30% [2]", "checks": []}],
+                "summary": {"text": "毛利 20 亿元 [2]，增速 15%", "stance": "利好", "checks": []},
+            }
+        ],
+        "verification": {"total": 9, "verified": 4, "unverified": 5},
+        "stripped": True,
+    }
+
+
+def test_every_ai_text_keeps_only_verified_numbers():
+    out = clean_record(_record(_content()))
+    hl = out["content"]["highlights"]["items"][0]
+    assert hl["text"] == f"营收 1.2 亿元 [1]，利润 {guard.DELETED_MARK} [1]。"
+    # 复核理由也逐个核对：5 亿元在来源里，9.9 亿元不在
+    assert hl["consistency_reason"] == f"资料写的是净利润 5 亿元 [1]，不是 {guard.DELETED_MARK}。"
+    news = out["content"]["holdings"][0]["news"][0]
+    assert news["impact"] == f"毛利 20 亿元，涨 {guard.DELETED_MARK} [2]"
+    summary = out["content"]["holdings"][0]["summary"]
+    assert summary["text"] == f"毛利 20 亿元 [2]，增速 {guard.DELETED_MARK}"
+    # 剩下的数字全部已核实，偏移对得上清理后的文字
+    for item in (hl, news, summary):
+        text = item.get("text") or item.get("impact")
+        assert all(c["status"] == "verified" for c in item["checks"])
+        assert all(text[c["start"]:c["end"]] == c["raw"] for c in item["checks"])
+    v = out["content"]["verification"]
+    assert v == {"total": 3, "verified": 3, "unverified": 0, "removed": 4}
+    assert "stripped" not in out["content"]
+
+
+def test_clean_is_idempotent_and_does_not_touch_input():
+    record = _record(_content())
+    once = clean_record(record)
+    twice = clean_record(once)
+    assert twice["content"] == once["content"]
+    assert twice["content"]["verification"]["removed"] == 4  # 不会因为再清理一次而丢掉计数
+    assert record["content"]["highlights"]["items"][0]["text"].endswith("9.9 亿元 [1]。")

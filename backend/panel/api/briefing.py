@@ -1,11 +1,13 @@
-"""Briefing API: history, manual trigger/status, strip/restore and the template."""
+"""Briefing API: history, manual trigger/status, delete/archive, archive area and the template.
+
+晨报只保留已核实数字（用户 2026-11-04）：读取时统一经过 ``clean``，旧晨报也一样。
+"""
 
 from fastapi import APIRouter, Request
 
 from panel import clock, net, settings_store
-from panel.ai import guard
 from panel.briefing import archive as briefing_archive
-from panel.briefing import repo, service
+from panel.briefing import clean, repo, service
 from panel.errors import ApiError
 
 router = APIRouter()
@@ -16,82 +18,7 @@ def _record(ctx, day: str) -> dict:
         record = repo.get(ctx.conn, day)
     if record is None:
         raise ApiError(404, "当天没有晨报")
-    return record
-
-
-def _mutate(ctx, day: str, change) -> dict:
-    """Load, edit and save one record under a single lock with a workspace guard."""
-    ctx.ensure_connection()
-    with ctx.lock:
-        workspace_id = ctx.workspace_id
-        record = repo.get(ctx.conn, day)
-        if record is None:
-            raise ApiError(404, "当天没有晨报")
-        change(record["content"])
-        if ctx.workspace_id != workspace_id or ctx.conn is None:
-            # The workspace switched while we were editing: never write ws-A data
-            # into ws-B.
-            raise ApiError(409, "工作空间已切换，晨报未保存")
-        repo.save(ctx.conn, day, record, archive=False)
-        return record
-
-
-def _checks(raw) -> list[guard.NumberCheck]:
-    """Rebuild the stored check dicts as the dataclasses :func:`strip_unverified` reads."""
-    out = []
-    for check in raw or []:
-        if isinstance(check, guard.NumberCheck):
-            out.append(check)
-            continue
-        if not isinstance(check, dict):
-            continue
-        try:
-            out.append(
-                guard.NumberCheck(
-                    start=int(check["start"]),
-                    end=int(check["end"]),
-                    raw=str(check["raw"]),
-                    value=float(check["value"]),
-                    unit=str(check["unit"]),
-                    cited=list(check.get("cited") or []),
-                    status=check["status"],
-                    reason=check.get("reason"),
-                )
-            )
-        except (KeyError, TypeError, ValueError):
-            # A malformed stored check should simply not be stripped, not fail the API.
-            continue
-    return out
-
-
-def _strip_item(item: dict, key: str) -> None:
-    value = item.get(key)
-    if isinstance(value, str):
-        item["stripped_text"] = guard.strip_unverified(value, _checks(item.get("checks")))
-
-
-def _apply_strip(content: dict) -> None:
-    highlights = content.get("highlights") or {}
-    for item in highlights.get("items") or []:
-        _strip_item(item, "text")
-    for holding in content.get("holdings") or []:
-        for news in holding.get("news") or []:
-            _strip_item(news, "impact")
-        if isinstance(holding.get("summary"), dict):
-            _strip_item(holding["summary"], "text")
-    content["stripped"] = True
-
-
-def _apply_restore(content: dict) -> None:
-    highlights = content.get("highlights") or {}
-    for item in highlights.get("items") or []:
-        item.pop("stripped_text", None)
-    for holding in content.get("holdings") or []:
-        for news in holding.get("news") or []:
-            news.pop("stripped_text", None)
-        if isinstance(holding.get("summary"), dict):
-            holding["summary"].pop("stripped_text", None)
-    content.pop("stripped", None)
+    return clean.clean_record(record)
 
 
 @router.get("/api/briefings")
@@ -101,7 +28,7 @@ def list_briefings(request: Request):
         days = []
         for row in repo.list_days(ctx.conn):
             record = repo.get(ctx.conn, row["day"])
-            content = (record or {}).get("content") or {}
+            content = clean.clean_record(record)["content"] if record else {}
             verification = content.get("verification") if isinstance(content, dict) else None
             days.append(
                 {
@@ -135,16 +62,6 @@ def generate(day: str, request: Request):
 @router.get("/api/briefings/{day}/status")
 def generate_status(day: str, request: Request):
     return service.status(request.app.state.ctx, day)
-
-
-@router.post("/api/briefings/{day}/strip-unverified")
-def strip_unverified(day: str, request: Request):
-    return _mutate(request.app.state.ctx, day, _apply_strip)
-
-
-@router.post("/api/briefings/{day}/restore")
-def restore(day: str, request: Request):
-    return _mutate(request.app.state.ctx, day, _apply_restore)
 
 
 def _guarded(ctx, fn):

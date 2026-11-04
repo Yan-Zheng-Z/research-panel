@@ -734,3 +734,51 @@ it('归档区里可以彻底删除', async () => {
   await waitFor(() => expect(state.calls).toContain('DELETE /api/library/archive/1'))
   expect(await screen.findByText('归档区还没有晨报')).toBeInTheDocument()
 })
+
+it('新版晨报的块顺序', async () => {
+  const record = makeRecord()
+  record.content.signal = { label: '隔夜偏强', basis: '纳指涨 0.72%' }
+  record.content.headline = { text: '外盘走强，关注科技 [1]', checks: [] }
+  record.content.review = {
+    items: [{ text: '昨日预判指数收涨', verdict: '应验', reason: { text: '收盘上涨 [1]', checks: [] }, from: 'close' }],
+    error: null,
+  }
+  record.content.focus = {
+    items: [
+      {
+        source: 1,
+        kind: 'news',
+        title: '美联储维持利率不变',
+        time: '2026-10-30 07:10:00',
+        url: null,
+        direction: '利好',
+        sectors: ['半导体'],
+        analysis: { text: '利好成长股 [1]', checks: [] },
+      },
+    ],
+    error: null,
+  }
+  record.content.watch = { items: [{ text: '关注 CPI 公布后的美债收益率 [2]', checks: [] }], error: null }
+  state.record = record
+  renderPage()
+  await screen.findByText('今日要点')
+  const sections = Array.from(document.querySelectorAll('[data-section]')).map((el) => el.getAttribute('data-section'))
+  expect(sections).toEqual(['signal', 'kpi', 'review', 'highlights', 'focus', 'holdings', 'watch', 'more'])
+  // 宏观与要闻折叠在"更多"里，默认不显示
+  expect(screen.queryByRole('heading', { name: '今日 / 今晚宏观数据' })).toBeNull()
+  expect(screen.getByText('回看昨日复盘')).toBeInTheDocument()
+  expect(screen.getByText('值得关注')).toBeInTheDocument()
+  expect(screen.getByText('盘中待验证')).toBeInTheDocument()
+})
+
+it('渲染没有新字段的旧晨报', async () => {
+  renderPage()
+  await screen.findByText('今日要点')
+  const sections = Array.from(document.querySelectorAll('[data-section]')).map((el) => el.getAttribute('data-section'))
+  expect(sections).not.toContain('signal')
+  expect(sections).not.toContain('focus')
+  expect(sections).not.toContain('watch')
+  expect(sections).not.toContain('more')
+  expect(screen.queryByText('更多')).toBeNull()
+  expect(screen.getByRole('heading', { name: '今日 / 今晚宏观数据' })).toBeInTheDocument()
+})

@@ -13,6 +13,7 @@ import { SOURCE_KIND_LABEL } from '../api/types'
 import { mdHm, pnlColor } from '../format'
 import { SettleTag } from '../instruments/SettleTag'
 import { AiText } from './AiText'
+import { FocusList, MoreFold, ReviewList, SignalLine, WatchList } from './sections'
 
 function display(value: unknown): string {
   return value == null || value === '' ? '—' : String(value)
@@ -563,6 +564,9 @@ export function BriefingView({
   onDelete,
   readOnly,
 }: Props) {
+  const content = record.content
+  // 新版式字段（旧晨报没有）：有任何一个就把宏观和要闻折进"更多"
+  const redesigned = Boolean(content.signal || content.focus || content.watch || content.review)
   return (
     <div data-testid="briefing-view">
       <StatusBar
@@ -578,11 +582,24 @@ export function BriefingView({
         onDelete={onDelete}
         readOnly={readOnly}
       />
+      <SignalLine signal={content.signal} headline={content.headline} sources={record.sources} />
       <KpiBar record={record} />
+      <ReviewList review={content.review} sources={record.sources} />
       <Highlights record={record} />
+      <FocusList focus={content.focus} sources={record.sources} />
       <Holdings record={record} />
-      <Macro record={record} />
-      <MarketNews record={record} />
+      <WatchList watch={content.watch} sources={record.sources} title="盘中待验证" />
+      {redesigned ? (
+        <MoreFold>
+          <Macro record={record} />
+          <MarketNews record={record} />
+        </MoreFold>
+      ) : (
+        <>
+          <Macro record={record} />
+          <MarketNews record={record} />
+        </>
+      )}
     </div>
   )
 }

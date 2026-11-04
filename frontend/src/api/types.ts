@@ -220,7 +220,53 @@ export type MarketNewsItem = SectionItem & {
   fresh?: boolean
 }
 
+/** 模型生成的一段文字及其数字核实结果 */
+export type AiPiece = { text: string; checks: NumberCheck[] }
+
+export type Signal = { label: string | null; basis: string }
+
+export type FocusItem = {
+  source: number
+  kind?: string
+  title: string
+  time: string | null
+  url: string | null
+  direction: '利好' | '利空' | '中性' | null
+  sectors: string[]
+  analysis: AiPiece | null
+}
+
+export type WatchPoint = AiPiece
+
+export type ReviewItem = {
+  text: string
+  verdict: '应验' | '未应验' | '无法判断'
+  reason: AiPiece | null
+  from?: string
+}
+
+export type Angle = {
+  key: string
+  title: string
+  line: string
+  sources: number[]
+  analysis: AiPiece | null
+  error: string | null
+}
+
 export type BriefingContent = {
+  /** 日报新版式新增字段（全部可选：旧晨报里没有） */
+  signal?: Signal
+  headline?: AiPiece | null
+  focus?: { items: FocusItem[]; error: string | null }
+  watch?: { items: WatchPoint[]; error: string | null }
+  review?: { items: ReviewItem[]; error: string | null }
+  /** 午报 / 收盘复盘专有 */
+  bubbles?: SectionItem[]
+  angles?: Angle[]
+  tomorrow?: { macro: MacroItem[]; error: string | null }
+  more?: { industries?: unknown; concepts?: unknown; flows?: unknown }
+  nav_updated?: unknown
   highlights: {
     items: HighlightItem[]
     error: string | null
@@ -271,6 +317,8 @@ export type BriefingRecord = {
   content: BriefingContent
   error: string | null
 }
+
+export type ReportRecord = BriefingRecord & { kind: 'morning' | 'midday' | 'close' }
 
 export type BriefingDay = {
   day: string

@@ -11,9 +11,10 @@
 import json
 
 from panel import clock
-from panel.briefing import clean, repo
+from panel.briefing import clean, repo, reports_repo
 
 KIND = "briefing"
+KINDS = {"briefing": "晨报", "midday": "午报", "close": "复盘"}
 
 
 class ArchiveError(Exception):
@@ -60,6 +61,33 @@ def archive(conn, day: str) -> dict:
     return _item(row)
 
 
+def archive_report(conn, day: str, kind: str) -> dict:
+    """Move one day's midday / close report into the archive area (cleaned)."""
+    if kind not in reports_repo.KINDS:
+        raise ArchiveError(404, "没有这类报告")
+    name = KINDS[kind]
+    record = reports_repo.get(conn, day, kind)
+    if record is None:
+        raise ArchiveError(404, f"当天没有{name}")
+    if record["status"] == "running":
+        raise ArchiveError(409, f"{name}正在生成，请稍后再归档")
+    cleaned = clean.clean_record(record)
+    conn.execute(
+        "INSERT INTO library_archive (kind, ref, title, archived_at, payload_json)"
+        " VALUES (?, ?, ?, ?, ?)"
+        " ON CONFLICT(kind, ref) DO UPDATE SET title=excluded.title,"
+        " archived_at=excluded.archived_at, payload_json=excluded.payload_json",
+        (kind, day, f"{name} {day}", clock.stamp(), json.dumps(cleaned, ensure_ascii=False, default=str)),
+    )
+    # 历史版本保留到彻底删除时一起删
+    conn.execute("DELETE FROM market_reports WHERE day=? AND kind=?", (day, kind))
+    conn.commit()
+    row = conn.execute(
+        "SELECT * FROM library_archive WHERE kind=? AND ref=?", (kind, day)
+    ).fetchone()
+    return _item(row)
+
+
 def list_items(conn, kind: str | None = None) -> list[dict]:
     if kind:
         rows = conn.execute(
@@ -86,9 +114,18 @@ def is_archived(conn, kind: str, ref: str) -> bool:
 
 def restore(conn, item_id: int) -> dict:
     item = get_item(conn, item_id)
-    if item["kind"] != KIND:
-        raise ArchiveError(422, "暂不支持恢复这类归档")
+    kind = item["kind"]
     day = item["ref"]
+    if kind in reports_repo.KINDS:
+        name = KINDS[kind]
+        if reports_repo.get(conn, day, kind) is not None:
+            raise ArchiveError(409, f"当天已有{name}，请先删除或归档它")
+        reports_repo.save(conn, day, kind, item["payload"], archive=False)
+        conn.execute("DELETE FROM library_archive WHERE id=?", (item_id,))
+        conn.commit()
+        return reports_repo.get(conn, day, kind)
+    if kind != KIND:
+        raise ArchiveError(422, "暂不支持恢复这类归档")
     if repo.get(conn, day) is not None:
         raise ArchiveError(409, "当天已有晨报，请先删除或归档它")
     repo.save(conn, day, item["payload"], archive=False)
@@ -103,4 +140,9 @@ def remove(conn, item_id: int) -> None:
     conn.execute("DELETE FROM library_archive WHERE id=?", (item_id,))
     if item["kind"] == KIND and repo.get(conn, item["ref"]) is None:
         conn.execute("DELETE FROM briefing_versions WHERE day=?", (item["ref"],))
+    elif item["kind"] in reports_repo.KINDS and reports_repo.get(conn, item["ref"], item["kind"]) is None:
+        conn.execute(
+            "DELETE FROM market_report_versions WHERE day=? AND kind=?",
+            (item["ref"], item["kind"]),
+        )
     conn.commit()

@@ -9,8 +9,12 @@ def _join_briefing_threads(timeout: float = 10.0) -> None:
     """Wait for background briefing runs (they hold ctx.conn and call the network)."""
     from panel.briefing import service as briefing_service
 
+    from panel.briefing import report_service
+
     with briefing_service._runs_lock:
         threads = [s.get("thread") for s in briefing_service._runs.values()]
+    with report_service._runs_lock:
+        threads += [s.get("thread") for s in report_service._runs.values()]
     for t in threads:
         if t is not None and t.is_alive():
             t.join(timeout)
@@ -179,3 +183,28 @@ def _clear_deleted_briefings():
     from panel.briefing import service as briefing_service
 
     briefing_service.clear_deleted()
+
+
+@pytest.fixture(autouse=True)
+def _clear_deleted_reports():
+    yield
+    from panel.briefing import report_service
+
+    report_service.clear_deleted()
+
+
+@pytest.fixture(autouse=True)
+def _no_market_network(request, monkeypatch):
+    """午报/复盘取数函数默认禁止联网；需要数据的测试再 monkeypatch 一次（后者生效）。
+
+    test_market_sources 在 akshare 层打补丁并直接调用这些函数，所以跳过它。"""
+    if request.module.__name__.endswith("test_market_sources"):
+        return
+    from panel.data import market_sources
+
+    def blocked(*args, **kwargs):
+        raise RuntimeError("测试中禁止联网")
+
+    for name in dir(market_sources):
+        if name.startswith("fetch_") and callable(getattr(market_sources, name)):
+            monkeypatch.setattr(market_sources, name, blocked)

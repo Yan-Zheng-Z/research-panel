@@ -260,6 +260,11 @@ def _post_close_runner(ctx, monkeypatch, snapshot):
     monkeypatch.setattr(
         runner_mod.briefing_service, "generate_in_background", lambda *a, **k: False
     )
+    # 16:00 on a trading day also hits the close-report branch: never start a real one.
+    monkeypatch.setattr(
+        runner_mod.report_service, "generate_in_background", lambda *a, **k: False
+    )
+    monkeypatch.setattr(runner_mod.report_service, "update_nav", lambda *a, **k: False)
     r = JobRunner(ctx, now=Clock("2026-10-30T16:00:00"))
     r._calendar_day = DAY
     r._post_close_done = None

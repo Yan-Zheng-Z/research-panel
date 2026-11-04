@@ -574,3 +574,52 @@ def test_custom_report_time_respected(ctx, reports, runner_at):
     r.now.t = at("2026-10-30T11:45:00")
     r.tick()
     assert reports["gen"] == [("2026-10-30", "midday", "auto")]
+
+
+def test_broken_report_time_falls_back_to_default(ctx, reports, runner_at):
+    with ctx.lock:
+        # validation rejects this through the API; a hand-edited database may still hold it
+        with ctx.conn:
+            ctx.conn.execute(
+                "INSERT INTO settings(key, value_json) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
+                ("report.midday.time", '"abc"'),
+            )
+    r = runner_at("2026-10-30T12:09:00")
+    r.tick()
+    assert reports["gen"] == []
+    r.now.t = at("2026-10-30T12:10:00")
+    r.tick()
+    assert reports["gen"] == [("2026-10-30", "midday", "auto")]
+
+
+def test_crashed_running_row_retried_live_run_not(ctx, runner_at, monkeypatch):
+    from panel.briefing import report_service, reports_repo
+
+    log = []
+    monkeypatch.setattr(
+        report_service, "generate_in_background",
+        lambda c, day, kind, reason: log.append(kind) or False,
+    )
+    with ctx.lock:
+        reports_repo.save(ctx.conn, "2026-10-30", "midday", _report_record("midday", "running"))
+    r = runner_at("2026-10-30T12:20:00")
+    r.tick()  # no live run behind the running row: a crashed attempt, regenerate
+    assert log == ["midday"]
+    r.now.t = at("2026-10-30T12:25:00")
+    r.tick()
+    assert log == ["midday"]  # cooldown
+    # a live run is never interrupted, even after the cooldown
+    live = {"on": True}
+    real_status = report_service.status
+    monkeypatch.setattr(
+        report_service, "status",
+        lambda c, day, kind: {"state": "running"} if live["on"] else real_status(c, day, kind),
+    )
+    r.now.t = at("2026-10-30T12:40:00")
+    r.tick()
+    assert log == ["midday"]
+    live["on"] = False  # the run is gone: crashed again, retried after the cooldown
+    r.now.t = at("2026-10-30T12:41:00")
+    r.tick()
+    assert log == ["midday", "midday"]

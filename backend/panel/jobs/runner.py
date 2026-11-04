@@ -149,7 +149,8 @@ class JobRunner:
         first_look = self._briefing_seen_ws != ws
         self._briefing_seen_ws = ws
         if (
-            first_look or local.time() >= self._briefing_at(settings)
+            first_look
+            or local.time() >= self._hhmm(settings, "briefing.time", BRIEFING_AT)
         ) and self._briefing_due(ws, today, now):
             self._last_briefing_try = (ws, today, now)
             run(
@@ -248,14 +249,6 @@ class JobRunner:
                 log.exception("nav refresh %s failed", inst.get("code"))
         if report_service.update_nav(self.ctx, today.isoformat()):
             self._nav_done = (ws, today)
-
-    @staticmethod
-    def _briefing_at(settings: dict) -> time:
-        try:
-            hour, minute = str(settings.get("briefing.time", "08:30")).split(":")
-            return time(int(hour), int(minute))
-        except (TypeError, ValueError):
-            return BRIEFING_AT
 
     def _briefing_due(self, ws: str, today: date, now: datetime) -> bool:
         """Whether to start today's briefing now, honouring the Q11 retry cooldown."""

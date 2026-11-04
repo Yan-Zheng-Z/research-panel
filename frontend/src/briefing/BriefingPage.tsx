@@ -1,15 +1,41 @@
 import { useEffect, useState } from 'react'
-import { Button, Empty, Skeleton, Tag } from 'antd'
+import { Button, Empty, Segmented, Skeleton, Tag } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
-import type { BriefingDay, BriefingRecord, MarketStatus, WorkspaceList } from '../api/types'
+import type { BriefingDay, BriefingRecord, MarketStatus, ReportRecord, WorkspaceList } from '../api/types'
 import { ArchiveArea, type ArchiveItem } from './ArchiveArea'
 import { BriefingView } from './BriefingView'
+import { ReportView } from './ReportView'
 import { TemplateDrawer } from './TemplateDrawer'
 
 type BriefingList = { days: BriefingDay[] }
 type GenerateStatus = { state: 'idle' | 'running' | 'done' | 'error'; message: string | null }
 type Attempt = { day: string; workspace: string }
+type Kind = 'morning' | 'midday' | 'close'
+
+const KIND_LABEL: Record<Kind, string> = { morning: '晨报', midday: '午报', close: '复盘' }
+const KINDS: Kind[] = ['morning', 'midday', 'close']
+/** 归档区里的 kind 名与这里不同：晨报叫 briefing */
+const ARCHIVE_KIND: Record<Kind, string> = { morning: 'briefing', midday: 'midday', close: 'close' }
+const DEFAULT_MIDDAY = '12:10'
+const DEFAULT_CLOSE = '15:30'
+
+/** 每种报告的接口路径与缓存键；晨报沿用原来的 /api/briefings，其余走 /api/reports */
+function endpoints(kind: Kind) {
+  const morning = kind === 'morning'
+  return {
+    listPath: morning ? '/api/briefings' : `/api/reports?kind=${kind}`,
+    recordPath: (day: string) => (morning ? `/api/briefings/${day}` : `/api/reports/${kind}/${day}`),
+    listKey: morning ? ['briefings'] : ['reports', kind],
+    recordKey: (day: string) => (morning ? ['briefing', day] : ['report', kind, day]),
+    statusKey: (workspace: string, day: string) =>
+      morning ? ['briefing-status', workspace, day] : ['report-status', kind, workspace, day],
+  }
+}
+
+function timeOr(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^\d{1,2}:\d{2}$/.test(value) ? value.padStart(5, '0') : fallback
+}
 
 function statusOf(error: unknown): number | undefined {
   return (error as { status?: number } | null)?.status
@@ -41,33 +67,60 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
   const [templateOpen, setTemplateOpen] = useState(false)
   // 左侧“归档区”入口：在晨报和归档区之间切换主区域
   const [mode, setMode] = useState<'briefings' | 'archive'>('briefings')
+  // 晨报 / 午报 / 复盘：用户点选后固定；没点过时用首次加载算出的默认值
+  const [userKind, setUserKind] = useState<Kind | null>(null)
+  const [autoKind, setAutoKind] = useState<Kind | null>(null)
+  const kind: Kind = userKind ?? autoKind ?? 'morning'
+  const ep = endpoints(kind)
+  const kindLabel = KIND_LABEL[kind]
 
   const market = useQuery({
     queryKey: ['market-status'],
     queryFn: () => api<MarketStatus>('/api/market/status'),
     retry: false,
   })
-  const history = useQuery({
-    queryKey: ['briefings'],
-    queryFn: () => api<BriefingList>('/api/briefings'),
+  const settings = useQuery({
+    queryKey: ['settings'],
+    queryFn: () => api<Record<string, unknown>>('/api/settings'),
     retry: false,
   })
+  // 三种报告的历史都要读：默认类型要知道“今天哪些已有”
+  const lists = {
+    morning: useQuery({ queryKey: endpoints('morning').listKey, queryFn: () => api<BriefingList>(endpoints('morning').listPath), retry: false }),
+    midday: useQuery({ queryKey: endpoints('midday').listKey, queryFn: () => api<BriefingList>(endpoints('midday').listPath), retry: false }),
+    close: useQuery({ queryKey: endpoints('close').listKey, queryFn: () => api<BriefingList>(endpoints('close').listPath), retry: false }),
+  }
+  const history = lists[kind]
 
-  // 与归档区共用缓存：用来提示“这天的晨报已归档”
+  // 与归档区共用缓存：用来提示“这天的报告已归档”
   const archived = useQuery({
-    queryKey: ['library-archive', 'briefing'],
-    queryFn: () => api<ArchiveItem[]>('/api/library/archive?kind=briefing'),
+    queryKey: ['library-archive', 'all'],
+    queryFn: () => api<ArchiveItem[]>('/api/library/archive'),
     retry: false,
   })
 
-  const today = market.data?.now?.slice(0, 10) ?? history.data?.days?.[0]?.day ?? beijingToday()
+  const today = market.data?.now?.slice(0, 10) ?? lists.morning.data?.days?.[0]?.day ?? beijingToday()
+
+  const defaultsReady =
+    !market.isPending && !settings.isPending && KINDS.every((k) => !lists[k].isPending)
+  useEffect(() => {
+    if (autoKind !== null || !defaultsReady) return
+    const hhmm = market.data?.now?.slice(11, 16) ?? ''
+    const middayAt = timeOr(settings.data?.['report.midday.time'], DEFAULT_MIDDAY)
+    const closeAt = timeOr(settings.data?.['report.close.time'], DEFAULT_CLOSE)
+    const current: Kind = !hhmm || hhmm < middayAt ? 'morning' : hhmm < closeAt ? 'midday' : 'close'
+    const hasToday = (k: Kind) => (lists[k].data?.days ?? []).some((d) => d.day === today)
+    // 当前时段没有报告：退回今天已有的最新一份（复盘 > 午报 > 晨报）
+    const fallback = (['close', 'midday', 'morning'] as Kind[]).find(hasToday)
+    setAutoKind(hasToday(current) ? current : (fallback ?? current))
+  }, [autoKind, defaultsReady, market.data, settings.data, lists, today])
   const day = picked ?? today
   // 非交易日也生成晨报（用户决定 2026-11-01），只在页面上注明
   const tradingDay = market.data?.trading_day ?? true
 
   const recordQuery = useQuery({
-    queryKey: ['briefing', day],
-    queryFn: () => api<BriefingRecord>(`/api/briefings/${day}`),
+    queryKey: ep.recordKey(day),
+    queryFn: () => api<BriefingRecord>(ep.recordPath(day)),
     retry: false,
     refetchInterval: (query) => {
       if (day !== today) return false
@@ -85,13 +138,13 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
   // 刷新页面时记录可能仍是 running 占位行；若后端已给出终止状态，staleMessage 会停止轮询
   const generating = attemptMatches || (recordRunning && staleMessage === null)
 
-  const statusKey = ['briefing-status', workspace, day]
+  const statusKey = ep.statusKey(workspace, day)
 
   const generate = useMutation({
     mutationFn: (target: string) =>
-      api<{ started: boolean }>(`/api/briefings/${target}/generate`, { method: 'POST' }),
+      api<{ started: boolean }>(`${ep.recordPath(target)}/generate`, { method: 'POST' }),
     onSuccess: (_data, target) => {
-      qc.removeQueries({ queryKey: ['briefing-status', workspace, target] })
+      qc.removeQueries({ queryKey: ep.statusKey(workspace, target) })
       setStaleMessage(null)
       setAttempt({ day: target, workspace })
     },
@@ -99,7 +152,7 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
 
   const statusQuery = useQuery({
     queryKey: statusKey,
-    queryFn: () => api<GenerateStatus>(`/api/briefings/${day}/status`),
+    queryFn: () => api<GenerateStatus>(`${ep.recordPath(day)}/status`),
     enabled: generating,
     refetchInterval: generating ? pollIntervalMs : false,
     retry: false,
@@ -112,20 +165,21 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
     // 任何非 running 状态都是终止状态（done / error / idle）
     setAttempt(null)
     if (recordRunning) setStaleMessage(status.message ?? '上次生成被中断')
-    void qc.invalidateQueries({ queryKey: ['briefing', day] })
-    void qc.invalidateQueries({ queryKey: ['briefings'] })
+    void qc.invalidateQueries({ queryKey: ep.recordKey(day) })
+    void qc.invalidateQueries({ queryKey: ep.listKey })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [generating, statusQuery.data, qc, day, recordRunning])
 
   // 归档（移到资料库归档区）与彻底删除
   const removeRecord = useMutation({
     mutationFn: ({ action, target }: { action: 'archive' | 'delete'; target: string }) =>
       action === 'archive'
-        ? api(`/api/briefings/${target}/archive`, { method: 'POST' })
-        : api(`/api/briefings/${target}`, { method: 'DELETE' }),
+        ? api(`${ep.recordPath(target)}/archive`, { method: 'POST' })
+        : api(ep.recordPath(target), { method: 'DELETE' }),
     onSuccess: (_data, { target }) => {
-      qc.removeQueries({ queryKey: ['briefing', target] })
-      void qc.invalidateQueries({ queryKey: ['briefing', target] })
-      void qc.invalidateQueries({ queryKey: ['briefings'] })
+      qc.removeQueries({ queryKey: ep.recordKey(target) })
+      void qc.invalidateQueries({ queryKey: ep.recordKey(target) })
+      void qc.invalidateQueries({ queryKey: ep.listKey })
       void qc.invalidateQueries({ queryKey: ['library-archive'] })
     },
   })
@@ -133,6 +187,16 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
   const selectDay = (next: string) => {
     setMode('briefings')
     setPicked(next)
+    setAttempt(null)
+    setStaleMessage(null)
+    generate.reset()
+    removeRecord.reset()
+  }
+
+  const selectKind = (next: Kind) => {
+    setMode('briefings')
+    setUserKind(next)
+    setPicked(null)
     setAttempt(null)
     setStaleMessage(null)
     generate.reset()
@@ -151,18 +215,27 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
     void qc.invalidateQueries({ queryKey: ['briefing-template'] })
     void qc.invalidateQueries({ queryKey: ['briefing', day] })
   }
+  const canRegenerate = day === today && (kind === 'morning' || tradingDay)
 
+  // 午报 / 复盘只在交易日生成；晨报非交易日也生成
+  const closedToday = kind !== 'morning' && day === today && !tradingDay
   const emptyText = generating
     ? '正在生成…'
     : staleMessage
       ? staleMessage
-      : (Array.isArray(archived.data) ? archived.data : []).some((item) => item.ref === day)
-        ? '这天的晨报已归档，可在“归档区”查看或恢复'
-        : day === today
-        ? tradingDay
-          ? '今天的晨报尚未生成'
-          : '今天不是交易日，晨报尚未生成（新闻从上一交易日收盘起算）'
-        : '当天没有晨报'
+      : (Array.isArray(archived.data) ? archived.data : []).some(
+            (item) => item.kind === ARCHIVE_KIND[kind] && item.ref === day,
+          )
+        ? `这天的${kindLabel}已归档，可在“归档区”查看或恢复`
+        : closedToday
+          ? '今天休市'
+          : day === today
+            ? kind !== 'morning'
+              ? `今天的${kindLabel}尚未生成`
+              : tradingDay
+                ? '今天的晨报尚未生成'
+                : '今天不是交易日，晨报尚未生成（新闻从上一交易日收盘起算）'
+            : `当天没有${kindLabel}`
 
   return (
     <div style={{ display: 'flex', height: '100%', minHeight: 0 }}>
@@ -187,7 +260,7 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
           归档区
         </Button>
         <div className="g-muted" style={{ fontSize: 12, padding: '0 6px 8px' }}>
-          历史晨报
+          历史{kindLabel}
         </div>
         {days.length === 0 && (
           <div className="g-muted" style={{ fontSize: 13, padding: '0 6px' }}>
@@ -226,11 +299,24 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
         })}
       </aside>
       <div style={{ flex: 1, minWidth: 0, height: '100%', overflow: 'auto', padding: 16, boxSizing: 'border-box' }}>
+        <div style={{ display: 'flex', marginBottom: 12 }}>
+          <Segmented<Kind>
+            aria-label="报告类型"
+            value={kind}
+            options={KINDS.map((k) => ({ value: k, label: KIND_LABEL[k] }))}
+            onChange={selectKind}
+          />
+        </div>
         {mode === 'archive' ? (
-          <ArchiveArea onRestored={(restored) => selectDay(restored)} />
+          <ArchiveArea
+            onRestored={(restored, archivedKind) => {
+              setUserKind(archivedKind === 'briefing' ? 'morning' : archivedKind)
+              selectDay(restored)
+            }}
+          />
         ) : (
         <>
-        {!(record && !recordRunning) && (
+        {kind === 'morning' && !(record && !recordRunning) && (
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
             <Button size="small" onClick={openTemplate}>
               模板设置
@@ -238,18 +324,33 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
           </div>
         )}
         {record && !recordRunning ? (
-          <BriefingView
-            record={record}
-            generating={generating}
-            busy={busy}
-            canRegenerate={day === today}
-            generateError={errorMessage(generate.error)}
-            actionError={errorMessage(removeRecord.error)}
-            onRegenerate={() => generate.mutate(day)}
-            onOpenTemplate={openTemplate}
-            onArchive={() => removeRecord.mutate({ action: 'archive', target: day })}
-            onDelete={() => removeRecord.mutate({ action: 'delete', target: day })}
-          />
+          kind === 'morning' ? (
+            <BriefingView
+              record={record}
+              generating={generating}
+              busy={busy}
+              canRegenerate={day === today}
+              generateError={errorMessage(generate.error)}
+              actionError={errorMessage(removeRecord.error)}
+              onRegenerate={() => generate.mutate(day)}
+              onOpenTemplate={openTemplate}
+              onArchive={() => removeRecord.mutate({ action: 'archive', target: day })}
+              onDelete={() => removeRecord.mutate({ action: 'delete', target: day })}
+            />
+          ) : (
+            <ReportView
+              record={record as ReportRecord}
+              kind={kind}
+              generating={generating}
+              busy={busy}
+              canRegenerate={canRegenerate}
+              generateError={errorMessage(generate.error)}
+              actionError={errorMessage(removeRecord.error)}
+              onRegenerate={() => generate.mutate(day)}
+              onArchive={() => removeRecord.mutate({ action: 'archive', target: day })}
+              onDelete={() => removeRecord.mutate({ action: 'delete', target: day })}
+            />
+          )
         ) : recordError ? (
           <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}>
             <Empty description={recordError}>
@@ -261,7 +362,7 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
         ) : (
           <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}>
             <Empty description={emptyText}>
-              {day === today && !generating && (
+              {day === today && !closedToday && !generating && (
                 <Button type="primary" loading={generate.isPending} onClick={() => generate.mutate(day)}>
                   立即生成
                 </Button>
@@ -302,6 +403,8 @@ export function BriefingPage({
     retry: false,
   })
   const workspace = workspaces.data?.current ?? ''
+  // 工作空间还没读到时先不挂载：否则读到后 key 变化会让整页重挂载，丢掉刚点开的状态
+  if (workspaces.isPending) return null
   return (
     <BriefingBody
       key={workspace}

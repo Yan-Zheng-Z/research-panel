@@ -15,12 +15,12 @@ import { SettleTag } from '../instruments/SettleTag'
 import { AiText } from './AiText'
 import { FocusList, MoreFold, ReviewList, SignalLine, WatchList } from './sections'
 
-function display(value: unknown): string {
+export function display(value: unknown): string {
   return value == null || value === '' ? '—' : String(value)
 }
 
 /** 完整时间戳里取出 HH:MM；解析失败显示 "—" */
-function hm(value: unknown): string {
+export function hm(value: unknown): string {
   const match = /(\d{1,2}):(\d{2})/.exec(value == null ? '' : String(value))
   return match ? `${match[1].padStart(2, '0')}:${match[2]}` : '—'
 }
@@ -37,12 +37,12 @@ function stars(value: unknown): string {
   return '★'.repeat(Math.min(3, Math.round(count)))
 }
 
-function SectionError({ error }: { error: string | null }) {
+export function SectionError({ error }: { error: string | null }) {
   if (!error) return null
   return <div style={{ color: '#cf1322', marginBottom: 8 }}>{error}</div>
 }
 
-function StatusBar({
+export function StatusBar({
   record,
   generating,
   busy,
@@ -54,6 +54,7 @@ function StatusBar({
   onArchive,
   onDelete,
   readOnly,
+  label = '晨报',
 }: {
   record: BriefingRecord
   generating: boolean
@@ -67,6 +68,8 @@ function StatusBar({
   onDelete?: () => void
   /** 归档区里只读查看：不显示任何操作按钮 */
   readOnly?: boolean
+  /** 报告种类的中文名：晨报 / 午报 / 复盘 */
+  label?: string
 }) {
   const content = record.content
   const tokens = (record.prompt_tokens ?? 0) + (record.completion_tokens ?? 0)
@@ -97,7 +100,7 @@ function StatusBar({
       </span>
       <span>模型：{display(record.model)}</span>
       <span>
-        本份晨报 {tokens} tokens（缓存命中 {cached} 次）
+        本份{label} {tokens} tokens（缓存命中 {cached} 次）
       </span>
       {omitted > 0 && <span>另有 {omitted} 条资料因篇幅未送给模型</span>}
       <span>
@@ -125,7 +128,7 @@ function StatusBar({
       {!readOnly && (
       <span style={{ display: 'flex', gap: 8, marginLeft: 'auto', flexWrap: 'wrap' }}>
         <Popconfirm
-          title="重新生成晨报？"
+          title={`重新生成${label}？`}
           description="将重新抓取资料并调用模型。"
           okText="重新生成"
           cancelText="取消"
@@ -135,19 +138,21 @@ function StatusBar({
           <Button
             size="small"
             disabled={disabled || !canRegenerate}
-            title={canRegenerate ? undefined : '只能重新生成今天的晨报'}
+            title={canRegenerate ? undefined : `只能重新生成今天的${label}`}
           >
             重新生成
           </Button>
         </Popconfirm>
-        <Button size="small" onClick={onOpenTemplate}>
-          模板设置
-        </Button>
+        {onOpenTemplate && (
+          <Button size="small" onClick={onOpenTemplate}>
+            模板设置
+          </Button>
+        )}
         {onArchive && (
           <Popconfirm
             placement="bottomRight"
             title="归档到资料库？"
-            description="晨报从列表移到归档区，可在归档区恢复。归档区不会被 AI 自动检索，只有你手动加入 AI 工作区时才会被分析。"
+            description={`${label}从列表移到归档区，可在归档区恢复。归档区不会被 AI 自动检索，只有你手动加入 AI 工作区时才会被分析。`}
             okText="归档"
             cancelText="取消"
             onConfirm={onArchive}
@@ -161,7 +166,7 @@ function StatusBar({
         {onDelete && (
           <Popconfirm
             placement="bottomRight"
-            title="彻底删除这份晨报？"
+            title={`彻底删除这份${label}？`}
             description="连同历史版本一起删除，不能恢复。"
             okText="彻底删除"
             okButtonProps={{ danger: true }}
@@ -228,7 +233,7 @@ function ToggleOriginal({ open, onToggle }: { open: boolean; onToggle: () => voi
 
 // ---------------------------------------------------------------- ① 关键数字气泡
 
-function bubbleValue(item: OvernightItem): { text: string; color?: string } {
+export function bubbleValue(item: OvernightItem): { text: string; color?: string } {
   const fields = item.fields ?? {}
   const pct = fields['涨跌幅']
   if (pct != null && pct !== '') {
@@ -276,7 +281,7 @@ function KpiBar({ record }: { record: BriefingRecord }) {
 
 // ---------------------------------------------------------------- ② 今日要点
 
-function Highlights({ record }: { record: BriefingRecord }) {
+export function Highlights({ record }: { record: BriefingRecord }) {
   const section = record.content.highlights
   return (
     <section style={{ marginBottom: 20 }}>
@@ -337,14 +342,24 @@ function NewsRow({ item, sources }: { item: HoldingNewsItem; sources: Source[] }
   )
 }
 
-function quoteText(quote: NonNullable<HoldingSection['quote']>): string {
+function quoteText(quote: NonNullable<HoldingSection['quote']>, moveLabel?: string): string {
   const pct = (quote.pct > 0 ? '+' : '') + quote.pct.toFixed(2) + '%'
-  if (quote.kind === 'nav') return `净值 ${String(quote.as_of ?? '').slice(5, 10)} ${pct}`
-  if (quote.kind === 'estimate') return `估算 ${pct}`
-  return pct
+  const prefix = moveLabel ? `${moveLabel} ` : ''
+  if (quote.kind === 'nav') return `${prefix}净值 ${String(quote.as_of ?? '').slice(5, 10)} ${pct}`
+  if (quote.kind === 'estimate') return `${prefix}估算 ${pct}`
+  return `${prefix}${pct}`
 }
 
-function HoldingCard({ block, sources }: { block: HoldingSection; sources: Source[] }) {
+export function HoldingCard({
+  block,
+  sources,
+  moveLabel,
+}: {
+  block: HoldingSection
+  sources: Source[]
+  /** 午报 / 复盘：涨跌幅前面标“上午” / “全天” */
+  moveLabel?: string
+}) {
   const stance = block.summary?.stance ? STANCE_STYLE[block.summary.stance] : undefined
   return (
     <div
@@ -362,7 +377,7 @@ function HoldingCard({ block, sources }: { block: HoldingSection; sources: Sourc
           {block.instrument.code}
         </span>
         <SettleTag settle={block.settle} />
-        {block.quote && <span style={{ fontSize: 13, color: pnlColor(block.quote.pct) }}>{quoteText(block.quote)}</span>}
+        {block.quote && <span style={{ fontSize: 13, color: pnlColor(block.quote.pct) }}>{quoteText(block.quote, moveLabel)}</span>}
         {stance && (
           <Tag color={stance.color} style={{ marginLeft: 'auto' }}>
             {stance.label}
@@ -428,7 +443,7 @@ function macroImportant(item: SectionItem): boolean {
   return !Number.isFinite(n) || n >= 2
 }
 
-function macroEvent(item: SectionItem): string {
+export function macroEvent(item: SectionItem): string {
   const f = item.fields ?? {}
   const event = display(f['事件'] ?? item.title)
   const region = f['地区'] == null || f['地区'] === '' ? '' : String(f['地区'])

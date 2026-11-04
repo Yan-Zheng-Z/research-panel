@@ -17,6 +17,10 @@ const DEFAULTS: Record<string, unknown> = {
   'llm.reasoning_effort.workspace': 'none',
   'refresh.intraday_seconds': 30,
   'briefing.time': '08:30',
+  'report.midday.time': '12:10',
+  'report.close.time': '15:30',
+  'report.midday.enabled': true,
+  'report.close.enabled': true,
   'network.akshare_enabled': true,
   'network.llm_enabled': true,
   'network.proxy_mode': 'system',
@@ -264,9 +268,13 @@ export function SettingsPage() {
             {item('手动代理地址', 'network.proxy_url', <Input aria-label="手动代理地址" disabled={get('network.proxy_mode') !== 'manual'} value={get('network.proxy_url')} onChange={(e) => set('network.proxy_url', e.target.value)} placeholder="http://127.0.0.1:7890" />)}
           </Card>
 
-          <Card title="刷新与晨报" size="small">
+          <Card title="刷新与日报" size="small">
             {item('盘中刷新间隔', 'refresh.intraday_seconds', <InputNumber aria-label="盘中刷新间隔" value={get('refresh.intraday_seconds')} onChange={(v) => set('refresh.intraday_seconds', v)} addonAfter="秒" />, '最小 15 秒')}
             {item('晨报时间', 'briefing.time', <Input aria-label="晨报时间" value={get('briefing.time')} onChange={(e) => set('briefing.time', e.target.value)} placeholder="08:30" style={{ width: 120 }} />)}
+            {item('午报时间', 'report.midday.time', <Input aria-label="午报时间" value={get('report.midday.time')} onChange={(e) => set('report.midday.time', e.target.value)} placeholder="12:10" style={{ width: 120 }} />)}
+            {item('复盘时间', 'report.close.time', <Input aria-label="复盘时间" value={get('report.close.time')} onChange={(e) => set('report.close.time', e.target.value)} placeholder="15:30" style={{ width: 120 }} />)}
+            {toggle('午报', 'report.midday.enabled')}
+            {toggle('复盘', 'report.close.enabled')}
           </Card>
 
           <Card title="提醒" size="small">

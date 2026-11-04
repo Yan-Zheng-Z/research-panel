@@ -4,7 +4,7 @@ import { act } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { BriefingPage } from './BriefingPage'
-import type { BriefingRecord, NumberCheck } from '../api/types'
+import type { BriefingRecord, NumberCheck, ReportRecord } from '../api/types'
 
 const DAY = '2026-10-30'
 const DAY2 = '2026-10-29'
@@ -23,6 +23,10 @@ const state = vi.hoisted(() => ({
   background: false,
   archived: [] as { id: number; kind: string; ref: string; title: string; archived_at: string }[],
   calls: [] as string[],
+  now: '2026-10-30T09:00:00+08:00',
+  settings: {} as Record<string, unknown>,
+  reports: { midday: null, close: null } as { midday: ReportRecord | null; close: ReportRecord | null },
+  morningListed: true,
 }))
 
 vi.mock('../api/client', () => ({
@@ -55,7 +59,8 @@ vi.mock('../api/client', () => ({
       state.archived = [{ id: 1, kind: 'briefing', ref: DAY, title: `晨报 ${DAY}`, archived_at: '2026-10-30T09:00:00' }]
       return state.archived[0]
     }
-    if (path === '/api/library/archive?kind=briefing') return state.archived
+    if (path === '/api/settings') return state.settings
+    if (path === '/api/library/archive') return state.archived
     if (path === '/api/library/archive/1/restore' && init?.method === 'POST') {
       state.calls.push(`POST ${path}`)
       state.archived = []
@@ -67,6 +72,10 @@ vi.mock('../api/client', () => ({
       state.archived = []
       return { ok: true }
     }
+    if (path === '/api/library/archive/2') {
+      const rec = state.reports.midday ?? (null as unknown as ReportRecord)
+      return { ...state.archived[1], payload: rec }
+    }
     if (path === '/api/library/archive/1') {
       return { ...state.archived[0], payload: { ...state.record!, content: { ...state.record!.content, highlights: { items: [{ text: '归档后的要点', checks: [], consistent: null, consistency_reason: null }], error: null, consistency_done: true } } } }
     }
@@ -74,12 +83,38 @@ vi.mock('../api/client', () => ({
       return {
         trading_day: state.tradingDay,
         session: 'closed',
-        now: '2026-10-30T09:00:00+08:00',
+        now: state.now,
         next_open: null,
         calendar: 'cn',
       }
     }
+    // ---- 午报 / 复盘 ----
+    const reportList = /^\/api\/reports\?kind=(midday|close)$/.exec(path)
+    if (reportList) {
+      const kind = reportList[1] as 'midday' | 'close'
+      state.calls.push(`GET ${path}`)
+      const rec = state.reports[kind]
+      return {
+        days: rec
+          ? [{ day: DAY, status: 'done', created_at: rec.created_at, verification: { total: 1, verified: 1, unverified: 0 } }]
+          : [],
+      }
+    }
+    const reportRoute = /^\/api\/reports\/(midday|close)\/([\d-]+)(\/\w+)?$/.exec(path)
+    if (reportRoute) {
+      const kind = reportRoute[1] as 'midday' | 'close'
+      state.calls.push(`${init?.method ?? 'GET'} ${path}`)
+      const suffix = reportRoute[3]
+      if (suffix === '/generate') return { started: true }
+      if (suffix === '/status') return { state: 'done', started_at: null, message: null }
+      if (suffix === '/archive') return { id: 2, kind, ref: DAY, title: `x ${DAY}`, archived_at: '2026-10-30T09:00:00' }
+      if (init?.method === 'DELETE') return { ok: true }
+      const rec = state.reports[kind]
+      if (!rec) throw Object.assign(new Error('当天没有报告'), { status: 404 })
+      return rec
+    }
     if (path === '/api/briefings') {
+      if (!state.morningListed) return { days: [] }
       if (state.workspace !== 'w1' || !state.generated) return { days: [] }
       return {
         days: [
@@ -423,6 +458,10 @@ beforeEach(() => {
   state.background = false
   state.archived = []
   state.calls = []
+  state.now = '2026-10-30T09:00:00+08:00'
+  state.settings = {}
+  state.reports = { midday: null, close: null }
+  state.morningListed = true
 })
 
 it('显示五个板块且顺序正确（改版：关键数字气泡在最上方）', async () => {
@@ -732,7 +771,7 @@ it('归档区里可以彻底删除', async () => {
   await user.click(within(await screen.findByTestId('archive-row')).getByRole('button', { name: '彻底删除' }))
   await user.click((await screen.findAllByRole('button', { name: '彻底删除' })).at(-1)!)
   await waitFor(() => expect(state.calls).toContain('DELETE /api/library/archive/1'))
-  expect(await screen.findByText('归档区还没有晨报')).toBeInTheDocument()
+  expect(await screen.findByText('归档区还没有报告')).toBeInTheDocument()
 })
 
 it('新版晨报的块顺序', async () => {
@@ -781,4 +820,238 @@ it('渲染没有新字段的旧晨报', async () => {
   expect(sections).not.toContain('more')
   expect(screen.queryByText('更多')).toBeNull()
   expect(screen.getByRole('heading', { name: '今日 / 今晚宏观数据' })).toBeInTheDocument()
+})
+
+
+// ------------------------------------------------------------------ 午报 / 复盘
+
+function makeReport(kind: 'midday' | 'close'): ReportRecord {
+  const base = makeRecord()
+  return {
+    ...base,
+    kind,
+    template: { ...base.template, id: kind, kind, name: kind === 'close' ? '复盘' : '午报' },
+    content: {
+      signal: { label: '偏暖', basis: '上证 +0.5%' },
+      headline: { text: '指数温和上行 [1]', checks: [] },
+      bubbles: [
+        {
+          source: 3,
+          title: '上证指数',
+          time: '2026-10-30',
+          url: null,
+          fields: { 涨跌幅: '0.52%', 收盘: '3300' },
+        },
+      ],
+      highlights: {
+        items: [{ text: '成交额温和放大 [1]', checks: [], consistent: true, consistency_reason: null }],
+        error: null,
+        consistency_done: true,
+      },
+      angles: [
+        { key: 'index', title: '指数与量能', line: '上证指数 3300 点', sources: [3], analysis: { text: '量能温和 [1]', checks: [] }, error: null },
+        { key: 'breadth', title: '涨跌家数', line: '上涨 3000 家', sources: [3], analysis: null, error: null },
+        { key: 'sectors', title: '板块', line: '半导体领涨', sources: [3], analysis: null, error: null },
+        { key: 'funds', title: '资金', line: '主力净流入', sources: [3], analysis: null, error: null },
+        { key: 'style', title: '风格', line: '大盘占优', sources: [3], analysis: null, error: null },
+        { key: 'news', title: '消息面', line: '值得关注消息 1 条', sources: [1], analysis: null, error: null },
+      ],
+      focus: { items: [], error: null },
+      holdings: [
+        {
+          instrument: { id: 1, kind: 'stock', code: '600519', name: '贵州茅台', exchange: 'SH' },
+          group: '持仓',
+          quote: { pct: 1.2, kind: 'quote', as_of: '2026-10-30 11:30:00' },
+          news: [],
+          error: null,
+        },
+        {
+          instrument: { id: 3, kind: 'fund', code: '000001', name: '某混合基金', exchange: null },
+          group: '持仓',
+          quote: { pct: 0.5, kind: 'estimate', as_of: '2026-10-30 15:00:00' },
+          news: [],
+          error: null,
+        },
+      ],
+      review: { items: [{ text: '早盘预判量能放大', verdict: '应验', reason: null, from: 'morning' }], error: null },
+      watch: { items: [{ text: '关注下午量能 [1]', checks: [] }], error: null },
+      more: {
+        industries: [{ side: '涨幅前', name: '半导体', pct: 2.5 }],
+        concepts: [{ name: '机器人', pct: 3.1 }],
+        flows: [{ side: '净流入', name: '电子', net_yi: 12.3 }],
+      },
+      ...(kind === 'close'
+        ? {
+            tomorrow: {
+              macro: [
+                {
+                  source: 2,
+                  title: '中国 10 月 PMI',
+                  time: '2026-10-31 09:30:00',
+                  url: null,
+                  fields: { 时间: '2026-10-31 09:30:00', 地区: '中国', 事件: '中国 10 月 PMI', 前值: '49.8', 预期: '50.0', 重要性: 3 },
+                },
+              ],
+              error: null,
+            },
+            nav_updated: false,
+          }
+        : {}),
+      macro: { items: [], error: null },
+      overnight: { items: [], error: null },
+      market_news: { items: [], error: null },
+      verification: { total: 1, verified: 1, unverified: 0 },
+      omitted: { classify: 0, highlights: 0, review: 0 },
+      usage: { prompt_tokens: 100, completion_tokens: 50, calls: 2, cached_calls: 0 },
+    },
+  }
+}
+
+it('切换到午报读取午报接口', async () => {
+  const user = userEvent.setup()
+  state.reports.midday = makeReport('midday')
+  renderPage()
+  await screen.findByText('今日要点')
+  await user.click(screen.getByText('午报'))
+  expect(await screen.findByTestId('report-view')).toBeInTheDocument()
+  expect(state.calls).toContain(`GET /api/reports/midday/${DAY}`)
+  expect(screen.getByText('历史午报')).toBeInTheDocument()
+  expect(screen.getByText('午后待验证')).toBeInTheDocument()
+  expect(screen.getByText('以上为基于公开数据的分析，不构成投资建议')).toBeInTheDocument()
+  // 午报没有模板设置，也不再出现晨报的内容
+  expect(screen.queryByRole('button', { name: '模板设置' })).toBeNull()
+  expect(screen.queryByRole('heading', { name: '今日 / 今晚宏观数据' })).toBeNull()
+  // 持仓涨跌标“上午”
+  expect(screen.getAllByText(/上午 \+1\.20%/).length).toBeGreaterThan(0)
+})
+
+it('复盘页按六个角度显示', async () => {
+  const user = userEvent.setup()
+  state.reports.close = makeReport('close')
+  renderPage()
+  await screen.findByText('今日要点')
+  await user.click(screen.getByText('复盘'))
+  await screen.findByTestId('report-view')
+  expect(screen.getAllByTestId('angle-card')).toHaveLength(6)
+  expect(state.calls).toContain(`GET /api/reports/close/${DAY}`)
+  const sections = Array.from(document.querySelectorAll('[data-section]')).map((el) => el.getAttribute('data-section'))
+  expect(sections).toEqual(['signal', 'kpi', 'review', 'highlights', 'angles', 'holdings', 'watch', 'tomorrow', 'more'])
+  expect(screen.getByText('回看')).toBeInTheDocument()
+  expect(screen.getByText('明日关注')).toBeInTheDocument()
+  expect(screen.getByText(/中国 10 月 PMI/)).toBeInTheDocument()
+  expect(screen.getAllByText(/全天 \+1\.20%/).length).toBeGreaterThan(0)
+  // 净值未更新：场外基金旁注基于估算
+  expect(screen.getByTestId('estimate-note')).toHaveTextContent('分析基于估算')
+  expect(screen.queryByText('净值已更新')).toBeNull()
+  // 更多里是行业、概念、资金流
+  await user.click(screen.getByText('更多'))
+  expect(await screen.findByText('半导体')).toBeInTheDocument()
+  expect(screen.getByText('机器人')).toBeInTheDocument()
+  expect(screen.getByText('电子')).toBeInTheDocument()
+})
+
+it('复盘净值已更新标记', async () => {
+  const user = userEvent.setup()
+  const report = makeReport('close')
+  report.content.nav_updated = true
+  state.reports.close = report
+  renderPage()
+  await screen.findByText('今日要点')
+  await user.click(screen.getByText('复盘'))
+  await screen.findByTestId('report-view')
+  expect(screen.getByText('净值已更新')).toBeInTheDocument()
+  expect(screen.queryByTestId('estimate-note')).toBeNull()
+})
+
+it('非交易日午报显示今天休市', async () => {
+  const user = userEvent.setup()
+  state.tradingDay = false
+  renderPage()
+  await screen.findByText('今日要点')
+  await user.click(screen.getByText('午报'))
+  expect(await screen.findByText('今天休市')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /立即生成/ })).toBeNull()
+})
+
+it('午报没有记录时可以立即生成，走午报接口', async () => {
+  const user = userEvent.setup()
+  renderPage()
+  await screen.findByText('今日要点')
+  await user.click(screen.getByText('午报'))
+  expect(await screen.findByText('今天的午报尚未生成')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: /立即生成/ }))
+  await waitFor(() => expect(state.calls).toContain(`POST /api/reports/midday/${DAY}/generate`))
+  await waitFor(() => expect(state.calls).toContain(`GET /api/reports/midday/${DAY}/status`))
+})
+
+it('午报归档、删除走午报接口', async () => {
+  const user = userEvent.setup()
+  state.reports.midday = makeReport('midday')
+  renderPage()
+  await screen.findByText('今日要点')
+  await user.click(screen.getByText('午报'))
+  await screen.findByTestId('report-view')
+  await user.click(screen.getByRole('button', { name: /^删\s*除$/ }))
+  await user.click(await screen.findByRole('button', { name: '彻底删除' }))
+  await waitFor(() => expect(state.calls).toContain(`DELETE /api/reports/midday/${DAY}`))
+})
+
+it('12:30 默认打开午报', async () => {
+  state.now = '2026-10-30T12:30:00+08:00'
+  state.reports.midday = makeReport('midday')
+  renderPage()
+  expect(await screen.findByTestId('report-view')).toHaveAttribute('data-kind', 'midday')
+  expect(screen.getByText('历史午报')).toBeInTheDocument()
+})
+
+it('默认时间读设置里的午报和复盘时间', async () => {
+  state.now = '2026-10-30T12:30:00+08:00'
+  state.settings = { 'report.midday.time': '13:00', 'report.close.time': '15:30' }
+  renderPage()
+  // 12:30 < 13:00：仍是晨报时段
+  expect(await screen.findByText('今日要点')).toBeInTheDocument()
+  expect(screen.getByText('历史晨报')).toBeInTheDocument()
+})
+
+it('当前时段没有报告时打开当天最新一份', async () => {
+  // 15:40 本该是复盘，但复盘还没有，今天只有午报
+  state.now = '2026-10-30T15:40:00+08:00'
+  state.reports.midday = makeReport('midday')
+  renderPage()
+  expect(await screen.findByTestId('report-view')).toHaveAttribute('data-kind', 'midday')
+  expect(screen.getByText('历史午报')).toBeInTheDocument()
+})
+
+it('用户手动切换后不再被默认值覆盖', async () => {
+  const user = userEvent.setup()
+  state.now = '2026-10-30T12:30:00+08:00'
+  state.reports.midday = makeReport('midday')
+  renderPage()
+  await screen.findByTestId('report-view')
+  await user.click(screen.getByText('晨报'))
+  expect(await screen.findByText('今日要点')).toBeInTheDocument()
+  expect(screen.getByText('历史晨报')).toBeInTheDocument()
+})
+
+it('归档区列出三类并能查看午报', async () => {
+  const user = userEvent.setup()
+  const midday = makeReport('midday')
+  midday.content.highlights.items[0].text = '归档的午报要点'
+  state.archived = [
+    { id: 1, kind: 'briefing', ref: DAY, title: `晨报 ${DAY}`, archived_at: '2026-10-30T09:00:00' },
+    { id: 2, kind: 'midday', ref: DAY, title: `午报 ${DAY}`, archived_at: '2026-10-30T12:20:00' },
+    { id: 3, kind: 'close', ref: DAY, title: `复盘 ${DAY}`, archived_at: '2026-10-30T15:40:00' },
+  ]
+  state.reports.midday = midday
+  renderPage()
+  await screen.findByText('今日要点')
+  await user.click(screen.getByRole('button', { name: '归档区' }))
+  const rows = await screen.findAllByTestId('archive-row')
+  expect(rows).toHaveLength(3)
+  expect(rows[0]).toHaveTextContent(`晨报 ${DAY}`)
+  expect(rows[1]).toHaveTextContent(`午报 ${DAY}`)
+  expect(rows[2]).toHaveTextContent(`复盘 ${DAY}`)
+  await user.click(within(rows[1]).getByRole('button', { name: /^查\s*看$/ }))
+  expect(await screen.findByTestId('report-view')).toHaveAttribute('data-kind', 'midday')
+  expect(screen.queryByRole('button', { name: '重新生成' })).toBeNull()
 })

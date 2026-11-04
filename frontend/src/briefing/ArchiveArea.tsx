@@ -2,41 +2,47 @@ import { useState } from 'react'
 import { Alert, Button, Empty, Popconfirm, Skeleton } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
-import type { BriefingRecord } from '../api/types'
+import type { BriefingRecord, ReportRecord } from '../api/types'
 import { mdHm } from '../format'
 import { BriefingView } from './BriefingView'
+import { ReportView } from './ReportView'
 
 /** 资料库归档区里的一条（后端 briefing/archive.py） */
 export type ArchiveItem = { id: number; kind: string; ref: string; title: string; archived_at: string }
 
+/** 归档区里的三类报告：后端 kind → 界面名 */
+const KIND_LABEL: Record<string, string> = { briefing: '晨报', midday: '午报', close: '复盘' }
+export type ArchiveKind = 'briefing' | 'midday' | 'close'
+
 const noop = () => {}
 
-/** 归档区：列出归档的晨报，可只读查看、恢复到晨报列表、彻底删除 */
-export function ArchiveArea({ onRestored }: { onRestored: (day: string) => void }) {
+/** 归档区：列出归档的晨报 / 午报 / 复盘，可只读查看、恢复到各自的列表、彻底删除 */
+export function ArchiveArea({ onRestored }: { onRestored: (day: string, kind: ArchiveKind) => void }) {
   const qc = useQueryClient()
   const [viewing, setViewing] = useState<number | null>(null)
   const list = useQuery({
-    queryKey: ['library-archive', 'briefing'],
-    queryFn: () => api<ArchiveItem[]>('/api/library/archive?kind=briefing'),
+    queryKey: ['library-archive', 'all'],
+    queryFn: () => api<ArchiveItem[]>('/api/library/archive'),
     retry: false,
   })
   const detail = useQuery({
     queryKey: ['library-archive-item', viewing],
-    queryFn: () => api<ArchiveItem & { payload: BriefingRecord }>(`/api/library/archive/${viewing}`),
+    queryFn: () => api<ArchiveItem & { payload: BriefingRecord | ReportRecord }>(`/api/library/archive/${viewing}`),
     enabled: viewing != null,
     retry: false,
   })
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['library-archive'] })
     void qc.invalidateQueries({ queryKey: ['briefings'] })
+    void qc.invalidateQueries({ queryKey: ['reports'] })
   }
   const restore = useMutation({
     mutationFn: (item: ArchiveItem) => api(`/api/library/archive/${item.id}/restore`, { method: 'POST' }),
     onSuccess: (_data, item) => {
       refresh()
-      void qc.invalidateQueries({ queryKey: ['briefing', item.ref] })
+      void qc.invalidateQueries({ queryKey: item.kind === 'briefing' ? ['briefing', item.ref] : ['report', item.kind, item.ref] })
       setViewing(null)
-      onRestored(item.ref)
+      onRestored(item.ref, item.kind as ArchiveKind)
     },
   })
   const remove = useMutation({
@@ -47,7 +53,7 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string) => void 
     },
   })
   const error = restore.error ?? remove.error
-  const items = Array.isArray(list.data) ? list.data : []
+  const items = (Array.isArray(list.data) ? list.data : []).filter((item) => item.kind in KIND_LABEL)
 
   if (viewing != null) {
     return (
@@ -56,16 +62,30 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string) => void 
           返回归档区
         </Button>
         {detail.data ? (
-          <BriefingView
-            record={detail.data.payload}
-            generating={false}
-            busy={false}
-            canRegenerate={false}
-            generateError={null}
-            actionError={null}
-            onRegenerate={noop}
-            readOnly
-          />
+          detail.data.kind === 'briefing' ? (
+            <BriefingView
+              record={detail.data.payload as BriefingRecord}
+              generating={false}
+              busy={false}
+              canRegenerate={false}
+              generateError={null}
+              actionError={null}
+              onRegenerate={noop}
+              readOnly
+            />
+          ) : (
+            <ReportView
+              record={detail.data.payload as ReportRecord}
+              kind={detail.data.kind === 'close' ? 'close' : 'midday'}
+              generating={false}
+              busy={false}
+              canRegenerate={false}
+              generateError={null}
+              actionError={null}
+              onRegenerate={noop}
+              readOnly
+            />
+          )
         ) : (
           <Skeleton active paragraph={{ rows: 6 }} />
         )}
@@ -77,7 +97,7 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string) => void 
     <section data-testid="archive-area">
       <h3 style={{ margin: '0 0 4px' }}>归档区</h3>
       <div className="g-muted" style={{ fontSize: 12, marginBottom: 12 }}>
-        归档的晨报只含已核实数字，与 AI 检索隔离：只有你手动加入 AI 工作区时才会被分析。可以恢复到晨报列表，或彻底删除。
+        归档的晨报、午报和复盘只含已核实数字，与 AI 检索隔离：只有你手动加入 AI 工作区时才会被分析。可以恢复到各自的列表，或彻底删除。
       </div>
       {error && (
         <Alert type="error" showIcon title={error instanceof Error ? error.message : String(error)} style={{ marginBottom: 8 }} />
@@ -85,7 +105,7 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string) => void 
       {list.isPending ? (
         <Skeleton active paragraph={{ rows: 3 }} />
       ) : items.length === 0 ? (
-        <Empty description="归档区还没有晨报" />
+        <Empty description="归档区还没有报告" />
       ) : (
         items.map((item) => (
           <div

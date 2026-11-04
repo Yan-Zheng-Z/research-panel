@@ -149,3 +149,25 @@ test('晨报与 AI 工作区的思考强度分别可调，默认关闭', async (
   await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
   await waitFor(() => expect(mocks.calls).toContain('PATCH /api/settings {"llm.reasoning_effort.briefing":"high"}'))
 })
+
+test('设置页保存午报时间', async () => {
+  renderPage()
+  expect(await screen.findByText('刷新与日报')).toBeVisible()
+  const input = await screen.findByLabelText('午报时间')
+  expect(input).toHaveValue('12:10')
+  expect(screen.getByLabelText('复盘时间')).toHaveValue('15:30')
+  await userEvent.clear(input)
+  await userEvent.type(input, '12:30')
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
+  await waitFor(() => expect(mocks.calls).toContain('PATCH /api/settings {"report.midday.time":"12:30"}'))
+})
+
+test('午报和复盘开关默认开启，关闭后保存', async () => {
+  renderPage()
+  const midday = await screen.findByRole('switch', { name: '午报' })
+  expect(midday).toBeChecked()
+  expect(screen.getByRole('switch', { name: '复盘' })).toBeChecked()
+  await userEvent.click(midday)
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
+  await waitFor(() => expect(mocks.calls).toContain('PATCH /api/settings {"report.midday.enabled":false}'))
+})

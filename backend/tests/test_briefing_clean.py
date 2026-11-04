@@ -64,3 +64,39 @@ def test_clean_is_idempotent_and_does_not_touch_input():
     assert twice["content"] == once["content"]
     assert twice["content"]["verification"]["removed"] == 4  # 不会因为再清理一次而丢掉计数
     assert record["content"]["highlights"]["items"][0]["text"].endswith("9.9 亿元 [1]。")
+
+
+def test_clean_strips_focus_and_headline_numbers():
+    content = {
+        "headline": {"text": "营收 1.2 亿元 [1]，利润 9.9 亿元 [1]", "checks": []},
+        "focus": {"items": [{"source": 2, "analysis": {"text": "分析：毛利 20 亿元，涨 30% [2]", "checks": []}},
+                            {"source": 1, "analysis": None}], "error": None},
+        "watch": {"items": [{"text": "关注增速 15% [2]", "checks": []}], "error": None},
+        "review": {"items": [{"text": "旧事项", "from": "close", "verdict": "应验",
+                              "reason": {"text": "净利润 5 亿元 [1]，不是 9.9 亿元 [1]", "checks": []}}], "error": None},
+        "angles": [{"key": "a", "analysis": {"text": "分析：毛利 20 亿元 [2]，增速 15%", "checks": []}}],
+        "verification": {"total": 0, "verified": 0, "unverified": 0},
+    }
+    out = clean_record(_record(content))["content"]
+    assert out["headline"]["text"] == f"营收 1.2 亿元 [1]，利润 {guard.DELETED_MARK} [1]"
+    assert out["focus"]["items"][0]["analysis"]["text"] == f"分析：毛利 20 亿元，涨 {guard.DELETED_MARK} [2]"
+    assert out["focus"]["items"][1]["analysis"] is None
+    assert out["watch"]["items"][0]["text"] == f"关注增速 {guard.DELETED_MARK} [2]"
+    assert out["review"]["items"][0]["reason"]["text"] == f"净利润 5 亿元 [1]，不是 {guard.DELETED_MARK} [1]"
+    assert out["angles"][0]["analysis"]["text"] == f"分析：毛利 20 亿元 [2]，增速 {guard.DELETED_MARK}"
+    # 未核实：9.9、30%、15%、9.9、15% 共 5 个
+    assert out["verification"]["removed"] == 5
+    assert out["verification"]["unverified"] == 0
+    assert out["headline"]["checks"] and all(c["status"] == "verified" for c in out["headline"]["checks"])
+    assert clean_record(_record(out))["content"] == out  # 幂等
+
+
+def test_clean_old_record_without_new_keys():
+    old = {
+        "highlights": {"items": [{"text": "营收 1.2 亿元 [1]", "checks": []}], "error": None},
+        "holdings": [],
+        "verification": {"total": 0, "verified": 0, "unverified": 0},
+    }
+    out = clean_record(_record(old))["content"]
+    assert set(out) == {"highlights", "holdings", "verification"}
+    assert out["verification"]["removed"] == 0

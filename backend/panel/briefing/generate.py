@@ -7,10 +7,11 @@ raise: the affected section records a Chinese reason while the data sections rem
 """
 
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from panel.ai import consistency, guard
 from panel.ai.guard import Source
+from panel.briefing import market
 from panel.llm import service as llm_service
 from panel.llm.client import LlmError, estimate_messages, estimate_tokens
 
@@ -372,6 +373,22 @@ def _verify_cited(text: str, by_id: dict[int, Source]) -> list:
     return guard.verify(text, subset)
 
 
+def _summary_context(params: dict, selected: list[Source], classified: dict) -> list[str]:
+    """Template wishes and the classify impacts as lines for the shared summary prompt."""
+    lines = []
+    if params.get("tone"):
+        lines.append(f"口吻：{params['tone']}")
+    if params.get("focus"):
+        lines.append(f"关注重点：{params['focus']}")
+    if params.get("extra"):
+        lines.append(f"补充要求：{params['extra']}")
+    for source in selected:
+        impact = (classified.get(source.id) or {}).get("impact")
+        if impact:
+            lines.append(f"已判为重要的新闻 资料 {source.id} 的影响判断：{impact}")
+    return lines
+
+
 def _highlight_section(
     ctx,
     collected,
@@ -383,52 +400,40 @@ def _highlight_section(
     usage,
     omitted,
     expected_ws: str | None = None,
+    *,
+    want_watch: bool = False,
+    review_items: list[str] | None = None,
 ) -> dict:
-    section = {"items": [], "error": None, "consistency_done": False}
-    if not collected.sources:
-        section["error"] = "没有可用于生成要点的资料"
-        return section
+    """Run the shared summary call, then the consistency review of the highlights.
+
+    Returns the :func:`~panel.briefing.ai_parts.summary_section` result
+    (``headline``, ``highlights``, ``watch``, ``review``).
+    """
+    from panel.briefing import ai_parts
+
+    review_items = review_items or []
     candidates, priority = _digest_candidates(collected, classified)
     selected = _select_digest(params, candidates, priority, classified, omitted)
-    if not selected:
-        section["error"] = "没有可用于生成要点的资料"
-        return section
-    try:
-        _ensure_workspace(ctx, expected_ws)
-        texts = _json_call(
-            ctx,
-            "briefing.highlights",
-            _highlights_messages(params, selected, classified),
-            model=model,
-            max_tokens=HIGHLIGHTS_MAX_TOKENS,
-            budget=HIGHLIGHTS_BUDGET,
-            validate=_highlight_items,
-            usage=usage,
-        )
-    except LlmError as exc:
-        section["error"] = exc.message
-        return section
-    except _OutputError as exc:
-        section["error"] = str(exc)
-        return section
-
-    count = params.get("highlight_count") or 4
-    by_id = {source.id: source for source in collected.sources}
-    for text in texts[:count]:
-        checks = _verify_cited(text, by_id)
-        section["items"].append(
-            {
-                "text": text,
-                "checks": [asdict(check) for check in checks],
-                "consistent": None,
-                "consistency_reason": None,
-            }
-        )
+    result = ai_parts.summary_section(
+        ctx,
+        selected,
+        model=model,
+        usage=usage,
+        count=params.get("highlight_count") or 4,
+        want_watch=want_watch,
+        review_items=review_items,
+        extra_context=_summary_context(params, selected, classified),
+        scene="briefing.highlights",
+        expected_ws=expected_ws,
+    )
+    section = result["highlights"]
+    if section["error"] is not None or not section["items"]:
+        return result
 
     if "briefing_highlights" not in (settings.get("consistency.scenes") or []):
-        return section
+        return result
     if not any(consistency.cited_ids(item["text"]) for item in section["items"]):
-        return section
+        return result
     _ensure_workspace(ctx, expected_ws)
     try:
         results, reviewed = consistency.review_highlights(
@@ -443,7 +448,7 @@ def _highlight_section(
         )
     except LlmError as exc:
         section["error"] = exc.message
-        return section
+        return result
     if reviewed:
         section["consistency_done"] = True
     by_index = {item["index"]: item for item in results}
@@ -452,7 +457,63 @@ def _highlight_section(
         if verdict is not None:
             item["consistent"] = verdict["consistent"]
             item["consistency_reason"] = verdict["reason"]
-    return section
+    return result
+
+
+def _focus_candidates(collected, classified: dict) -> list[tuple[Source, tuple]]:
+    """Macro (>= 2 stars) first, then important holding notices, then the day's news."""
+    out: list[tuple[Source, tuple]] = []
+    for source in collected.macro:
+        try:
+            stars = int((source.fields or {}).get("重要性"))
+        except (TypeError, ValueError):
+            continue
+        if stars >= 2:
+            out.append((source, (0 if stars >= 3 else 1, _time_key(source.time))))
+    for block in collected.holdings:
+        if block.group != "持仓":
+            continue
+        for source in block.news:
+            meta = classified.get(source.id) or {}
+            if source.kind == "announcement" and meta.get("importance") == "重要":
+                out.append((source, (2, _time_key(source.time))))
+    meta_list = list(collected.market_meta or [])
+    for index, source in enumerate(collected.market_news):
+        group = (meta_list[index] if index < len(meta_list) else {}).get("group")
+        rank = 3 if group == "与持仓相关" else 4 if group == "宏观政策" else 5
+        out.append((source, (rank, _time_key(source.time))))
+    return out
+
+
+def _previous_close_watch(ctx, today) -> list[str]:
+    """Watch-item texts of the previous trading day's close report (empty when none)."""
+    from panel.briefing import reports_repo
+    from panel.market.calendar import load_calendar
+
+    with ctx.lock:
+        if ctx.conn is None:
+            return []
+        calendar = load_calendar(ctx.conn)
+        previous = calendar.last_trading_day(today - timedelta(days=1))
+        record = reports_repo.get(ctx.conn, previous.isoformat(), "close")
+    if record is None or record.get("status") == "running":
+        return []
+    watch = (record.get("content") or {}).get("watch") or {}
+    texts = []
+    for item in watch.get("items") or []:
+        text = item.get("text") if isinstance(item, dict) else None
+        if isinstance(text, str) and text.strip():
+            texts.append(text.strip())
+    return texts
+
+
+def _is_trading_day(ctx, today) -> bool:
+    from panel.market.calendar import load_calendar
+
+    with ctx.lock:
+        if ctx.conn is None:
+            return today.weekday() < 5
+        return load_calendar(ctx.conn).is_trading_day(today)
 
 
 def _section_items(sources: list[Source]) -> list[dict]:
@@ -543,17 +604,31 @@ def run(
     summaries: dict[int, dict] = {}
     _ensure_workspace(ctx, expected_ws)
 
+    today = collected.window_end.date()
+    want_watch = _is_trading_day(ctx, today)
+    review_items = _previous_close_watch(ctx, today)
+
+    headline = None
+    focus = {"items": [], "error": None}
+    watch = {"items": [], "error": None}
+    review = {"items": [], "error": None}
+    highlights = {"items": [], "error": None, "consistency_done": False}
+
+    def unavailable(message: str) -> None:
+        highlights["error"] = message
+        focus["error"] = message
+        if want_watch:
+            watch["error"] = message
+        if review_items:
+            review["error"] = message
+
     reason = _unavailable(settings, api_key)
     if reason is not None:
         classified = {}
         for block in collected.holdings:
             if block.news and block.error is None:
                 block.error = reason
-        highlights = {
-            "items": [],
-            "error": reason,
-            "consistency_done": False,
-        }
+        unavailable(reason)
     else:
         classified, fatal = _classify(
             ctx, collected, model, usage, omitted, expected_ws=expected_ws, summaries=summaries
@@ -562,9 +637,11 @@ def run(
             for block in collected.holdings:
                 if block.news and block.error is None:
                     block.error = fatal
-            highlights = {"items": [], "error": fatal, "consistency_done": False}
+            unavailable(fatal)
         else:
-            highlights = _highlight_section(
+            from panel.briefing import ai_parts
+
+            result = _highlight_section(
                 ctx,
                 collected,
                 params,
@@ -575,16 +652,48 @@ def run(
                 usage,
                 omitted,
                 expected_ws=expected_ws,
+                want_watch=want_watch,
+                review_items=review_items,
             )
+            highlights = result["highlights"]
+            headline = result["headline"]
+            watch = result["watch"]
+            review = {
+                "items": [{**item, "from": "close"} for item in result["review"]["items"]],
+                "error": result["review"]["error"],
+            }
+            picked = ai_parts.pick_focus(_focus_candidates(collected, classified))
+            if picked:
+                sectors, sector_error = market.sector_whitelist(settings)  # network: no lock
+                focus = ai_parts.focus_section(
+                    ctx, picked, sectors, model=model, usage=usage, expected_ws=expected_ws
+                )
+                if sector_error and focus["error"] is None:
+                    focus["error"] = sector_error
 
     by_id = {source.id: source for source in collected.sources}
     holdings, impact_checks = _holdings_content(collected, classified, by_id, summaries)
     all_checks = list(impact_checks)
-    for item in highlights["items"]:
-        all_checks.extend(_verify_cited(item["text"], by_id))
+    texts = [item["text"] for item in highlights["items"]]
+    texts += [item["text"] for item in watch["items"]]
+    if headline:
+        texts.append(headline["text"])
+    for item in focus["items"]:
+        if item.get("analysis"):
+            texts.append(item["analysis"]["text"])
+    for item in review["items"]:
+        if item.get("reason"):
+            texts.append(item["reason"]["text"])
+    for text in texts:
+        all_checks.extend(_verify_cited(text, by_id))
 
     return {
+        "signal": market.overnight_signal_of(collected),
+        "headline": headline,
         "highlights": highlights,
+        "focus": focus,
+        "watch": watch,
+        "review": review,
         "holdings": holdings,
         "macro": {
             "items": _section_items(collected.macro),

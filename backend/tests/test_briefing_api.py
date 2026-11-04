@@ -181,7 +181,7 @@ def test_template_get_put_reset(client):
     template = got.json()
     assert template["id"] == "briefing"
     assert template["builtin"] == 1
-    assert template["params"]["highlight_count"] == 4
+    assert template["params"]["highlight_count"] == 3
 
     put = client.put(
         "/api/templates/briefing",
@@ -209,7 +209,7 @@ def test_template_get_put_reset(client):
     assert reset.status_code == 200
     template = reset.json()
     assert template["builtin"] == 1
-    assert template["params"]["highlight_count"] == 4
+    assert template["params"]["highlight_count"] == 3
     assert client.get("/api/templates/briefing").json()["params"] == template["params"]
 
 

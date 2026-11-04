@@ -11,6 +11,8 @@ from panel import secrets, settings_store
 from panel.ai import consistency, guard
 from panel.briefing import collect as briefing_collect
 from panel.briefing import generate as briefing_generate
+from panel.briefing import market as briefing_market
+from panel.briefing import reports_repo
 from panel.briefing.collect import Collected, HoldingBlock
 from panel.briefing.generate import run
 from panel.data.source import DataUnavailable
@@ -100,7 +102,9 @@ class FakeChat:
         bad_json=False,
         truncated=False,
         summary=None,
+        summary_obj=None,
     ):
+        self.summary_obj = summary_obj  # 汇总调用的完整 JSON 对象（headline/watch/review）
         self.highlights = highlights or ["今日要点一[1]"]
         self.classify_impact = classify_impact
         self.review = review or []
@@ -115,6 +119,8 @@ class FakeChat:
         user = messages[-1]["content"]
         if "【待复核要点】" in user:
             scene = "briefing.review"
+        elif "行业名单" in user:
+            scene = "briefing.focus"
         elif "重要程度" in user:
             scene = "briefing.classify"
         elif "今日要点" in user:
@@ -153,11 +159,29 @@ class FakeChat:
                 text, stance = self.summary
                 return _result(json.dumps({"summary": text, "stance": stance, "items": items}, ensure_ascii=False))
             return _result(json.dumps(items, ensure_ascii=False))
+        if scene == "briefing.focus":
+            ids = [int(v) for v in re.findall(r"【资料 (\d+)】", user)]
+            return _result(
+                json.dumps(
+                    [
+                        {"source": i, "direction": "中性", "sectors": ["半导体"], "analysis": f"分析：关注[{i}]"}
+                        for i in ids
+                    ],
+                    ensure_ascii=False,
+                )
+            )
         if scene == "briefing.highlights":
+            if self.summary_obj is not None:
+                return _result(json.dumps(self.summary_obj, ensure_ascii=False))
             return _result(
                 json.dumps([{"text": text} for text in self.highlights], ensure_ascii=False)
             )
         return _result(json.dumps(self.review, ensure_ascii=False))
+
+
+@pytest.fixture(autouse=True)
+def _sector_names(monkeypatch):
+    monkeypatch.setattr(briefing_market, "sector_whitelist", lambda settings: (["半导体", "银行"], None))
 
 
 @pytest.fixture
@@ -944,3 +968,159 @@ def test_legacy_classify_array_has_no_summary(llm_ctx, monkeypatch):
                   _settings(llm_ctx, **{"consistency.scenes": []}), "sk-test-000000000000")
     assert content["holdings"][0]["summary"] is None
     assert content["holdings"][0]["news"][0]["importance"] == "重要"
+
+
+# ------------------------------------------------------------------- morning redesign
+
+
+def _morning_collected(market_news=(), meta=None, holdings=None):
+    overnight = [_source(1, title="美股收涨", text="道指 上涨", kind="market")]
+    macro = [_source(2, kind="macro", title="CPI", text="CPI: 1", fields={"重要性": "3"})]
+    collected = _collected(
+        overnight + macro + list(market_news),
+        holdings=holdings,
+        macro=macro,
+        overnight=overnight,
+        market_news=list(market_news),
+    )
+    collected.market_meta = meta or [{"group": "其他要闻"} for _ in market_news]
+    return collected
+
+
+def test_morning_content_has_new_sections(llm_ctx, monkeypatch):
+    obj = {
+        "headline": "美股收涨[1]",
+        "highlights": ["要点一[1]", "要点二[1]", "要点三[1]", "要点四[1]"],
+        "watch": ["关注后续[2]"],
+        "review": [],
+    }
+    monkeypatch.setattr(llm_client, "chat", FakeChat(summary_obj=obj))
+    content = run(
+        llm_ctx, _morning_collected(), _template(highlight_count=3), _settings(llm_ctx), "sk-test-000000000000"
+    )
+    for key in ("signal", "headline", "focus", "watch", "review"):
+        assert key in content
+    assert len(content["highlights"]["items"]) == 3
+    assert content["headline"]["text"] == "美股收涨[1]"
+    assert content["watch"]["items"][0]["text"] == "关注后续[2]"
+    assert content["focus"]["items"][0]["analysis"]["text"].startswith("分析：")
+    assert content["signal"] == {"label": None, "basis": None}
+
+
+def test_morning_focus_candidates_priority(llm_ctx, monkeypatch):
+    monkeypatch.setattr(llm_client, "chat", FakeChat())
+    news = [
+        _source(10 + i, kind="flash", title=f"要闻{i}", time=f"2026-10-30 07:{i:02d}")
+        for i in range(10)
+    ]
+    content = run(
+        llm_ctx, _morning_collected(market_news=news), _template(), _settings(llm_ctx), "sk-test-000000000000"
+    )
+    items = content["focus"]["items"]
+    assert len(items) == 8
+    assert items[0]["source"] == 2  # 三星宏观排在要闻前面
+    assert [i["source"] for i in items[1:]] == [19, 18, 17, 16, 15, 14, 13]  # 同级按时间新的在前
+
+
+def test_focus_candidates_order_by_kind():
+    macro3 = _source(1, kind="macro", fields={"重要性": "3"})
+    macro2 = _source(2, kind="macro", fields={"重要性": "2"})
+    macro1 = _source(3, kind="macro", fields={"重要性": "1"})
+    notice = _source(4, kind="announcement")
+    ordinary = _source(5, kind="news")
+    hold = _source(6, kind="flash")
+    policy = _source(7, kind="flash")
+    other = _source(8, kind="flash")
+    block = HoldingBlock({"id": 1, "kind": "stock", "code": "600519", "name": "贵州茅台"}, "持仓", [notice, ordinary])
+    collected = _collected(
+        [], holdings=[block], macro=[macro1, macro2, macro3], market_news=[other, policy, hold]
+    )
+    collected.market_meta = [{"group": "其他要闻"}, {"group": "宏观政策"}, {"group": "与持仓相关"}]
+    classified = {4: {"importance": "重要"}, 5: {"importance": "重要"}}
+    pairs = briefing_generate._focus_candidates(collected, classified)
+    assert [s.id for s, _ in sorted(pairs, key=lambda p: p[1])] == [1, 2, 4, 6, 7, 8]
+
+
+def test_morning_watch_empty_on_non_trading_day(llm_ctx, monkeypatch):
+    fake = FakeChat(summary_obj={"headline": "标题[1]", "highlights": ["要点[1]"], "watch": ["不该出现[1]"]})
+    monkeypatch.setattr(llm_client, "chat", fake)
+    collected = _morning_collected()
+    collected.window_end = datetime(2026, 10, 31, 8, 30)  # 周六
+    content = run(llm_ctx, collected, _template(), _settings(llm_ctx), "sk-test-000000000000")
+    assert content["watch"] == {"items": [], "error": None}
+    prompt = [m for scene, m in fake.calls if scene == "briefing.highlights"][0][-1]["content"]
+    assert "后续值得关注" not in prompt
+
+
+def _save_close(ctx, day, watch):
+    with ctx.lock:
+        reports_repo.save(
+            ctx.conn,
+            day,
+            "close",
+            {
+                "status": "done",
+                "created_at": f"{day} 16:00:00",
+                "window_start": f"{day}T09:00:00",
+                "window_end": f"{day}T16:00:00",
+                "model": "deepseek-flash",
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "template": {},
+                "sources": [],
+                "content": {"watch": {"items": [{"text": t, "checks": []} for t in watch], "error": None}},
+                "error": None,
+            },
+        )
+
+
+def test_morning_reviews_previous_close_watch(llm_ctx, monkeypatch):
+    llm_ctx.ensure_connection()
+    _save_close(llm_ctx, "2026-10-29", ["看北向资金回流", "看消费板块修复"])
+    obj = {
+        "headline": "标题[1]",
+        "highlights": ["要点[1]"],
+        "watch": [],
+        "review": [
+            {"index": 1, "verdict": "应验", "reason": "北向净流入[1]"},
+            {"index": 2, "verdict": "无法判断", "reason": "资料不足[1]"},
+        ],
+    }
+    monkeypatch.setattr(llm_client, "chat", FakeChat(summary_obj=obj))
+    content = run(llm_ctx, _morning_collected(), _template(), _settings(llm_ctx), "sk-test-000000000000")
+    items = content["review"]["items"]
+    assert len(items) == 2
+    assert all(item["from"] == "close" for item in items)
+    assert items[0]["text"] == "看北向资金回流" and items[0]["verdict"] == "应验"
+    assert items[0]["reason"]["text"] == "北向净流入[1]"
+
+
+def test_morning_review_empty_without_previous_close(llm_ctx, monkeypatch):
+    monkeypatch.setattr(llm_client, "chat", FakeChat())
+    content = run(llm_ctx, _morning_collected(), _template(), _settings(llm_ctx), "sk-test-000000000000")
+    assert content["review"] == {"items": [], "error": None}
+
+
+def test_morning_new_sections_carry_reason_when_model_off(llm_ctx, monkeypatch):
+    monkeypatch.setattr(llm_client, "chat", FakeChat())
+    content = run(
+        llm_ctx,
+        _morning_collected(),
+        _template(),
+        _settings(llm_ctx, **{"network.llm_enabled": False}),
+        "sk-test-000000000000",
+    )
+    reason = "外部大模型已在设置中关闭"
+    assert content["focus"]["error"] == reason
+    assert content["watch"]["error"] == reason
+    assert content["headline"] is None
+    assert "signal" in content
+
+
+def test_verification_counts_new_ai_texts(llm_ctx, monkeypatch):
+    obj = {"headline": "标题 1 元[1]", "highlights": ["要点[1]"], "watch": ["关注[1]"], "review": []}
+    monkeypatch.setattr(llm_client, "chat", FakeChat(summary_obj=obj))
+    collected = _morning_collected()
+    collected.sources[0] = _source(1, title="美股收涨", text="道指 上涨 1 元", kind="market")
+    content = run(llm_ctx, collected, _template(), _settings(llm_ctx), "sk-test-000000000000")
+    assert content["verification"]["total"] == 1

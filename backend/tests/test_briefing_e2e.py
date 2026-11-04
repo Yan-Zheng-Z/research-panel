@@ -37,6 +37,7 @@ import pytest
 from panel import net
 from panel import secrets, settings_store
 from panel.ai import guard
+from panel.briefing import market as briefing_market
 from panel.briefing import repo, service
 from panel.data import briefing_sources, store
 from panel.instruments import repo as instruments_repo
@@ -101,6 +102,8 @@ class ScriptedModel:
             scene = "briefing.review"
         elif "请对以下每条新闻" in user:
             scene = "briefing.classify"
+        elif "行业名单" in user:
+            scene = "briefing.focus"
         elif "今日要点" in user:
             scene = "briefing.highlights"
         else:  # pragma: no cover - defensive
@@ -123,6 +126,14 @@ class ScriptedModel:
                     "impact": IMPACTS[source_id],
                 }
                 for source_id in ids
+            ]
+            return _result(json.dumps(answer, ensure_ascii=False))
+        if scene == "briefing.focus":
+            # 关注列表的分析不含数字，所以清理后的 removed 计数不变
+            ids = [int(value) for value in re.findall(r"【资料 (\d+)】", user)]
+            answer = [
+                {"source": i, "direction": "中性", "sectors": [], "analysis": f"分析：值得跟踪[{i}]"}
+                for i in ids
             ]
             return _result(json.dumps(answer, ensure_ascii=False))
         if scene == "briefing.highlights":
@@ -312,6 +323,10 @@ def test_briefing_end_to_end_anti_hallucination(
     monkeypatch.setattr(logging.getLogger("httpx"), "level", logging.WARNING)
 
     monkeypatch.setattr(secrets, "get_api_key", lambda workspace_id: "sk-test")
+    monkeypatch.setattr(briefing_market, "sector_whitelist", lambda settings: (["半导体"], None))
+    # 内置模板的要点条数改为 3；这条验收脚本给 4 条要点，所以存一份用户模板 highlight_count=4
+    with ctx.lock:
+        repo.save_template(ctx.conn, {"highlight_count": 4})
     model = ScriptedModel()
     monkeypatch.setattr(llm_client, "chat", model)
     # 保存前会清理未核实数字；逐个数字的核对原因要在清理前的输出上检查
@@ -348,6 +363,7 @@ def test_briefing_end_to_end_anti_hallucination(
         "briefing.classify",
         "briefing.highlights",
         "briefing.review",
+        "briefing.focus",  # 晨报改版：要点之后多一次“值得关注”调用
     ]
     assert model.classify_calls == 2
     classify_ids = [
@@ -357,7 +373,7 @@ def test_briefing_end_to_end_anti_hallucination(
     ]
     assert classify_ids == [[1, 2], [1, 2]]
     assert model.api_keys == {"sk-test"}
-    assert content["usage"]["calls"] == 4
+    assert content["usage"]["calls"] == 5  # 加上 briefing.focus
     assert content["usage"]["cached_calls"] == 0
     assert model.review_highlights == HIGHLIGHTS
 

@@ -87,7 +87,12 @@ def _placeholder(start: datetime, end: datetime, template: dict, settings: dict,
 
 def _empty_content(message: str) -> dict:
     return {
+        "signal": {"label": None, "basis": None},
+        "headline": None,
         "highlights": {"items": [], "error": message, "consistency_done": False},
+        "focus": {"items": [], "error": message},
+        "watch": {"items": [], "error": message},
+        "review": {"items": [], "error": message},
         "holdings": [],
         "macro": {"items": [], "error": message},
         "overnight": {"items": [], "error": message},

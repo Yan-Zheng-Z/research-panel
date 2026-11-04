@@ -168,7 +168,7 @@ def test_template_validation(ctx):
         default = repo.get_template(ctx.conn, "briefing")
         assert default["id"] == "briefing"
         assert default["params"] == {
-            "highlight_count": 4,
+            "highlight_count": 3,
             "tone": "简洁、客观，面向证券研究员",
             "focus": "持仓标的的风险与机会",
             "extra": "",

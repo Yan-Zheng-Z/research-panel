@@ -7,7 +7,7 @@ from panel import clock
 BRIEFING_ID = "briefing"
 BRIEFING_NAME = "晨报"
 BUILTIN_PARAMS: dict = {
-    "highlight_count": 4,
+    "highlight_count": 3,
     "tone": "简洁、客观，面向证券研究员",
     "focus": "持仓标的的风险与机会",
     "extra": "",

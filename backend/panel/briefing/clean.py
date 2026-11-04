@@ -89,6 +89,20 @@ def clean_content(content: dict, sources) -> dict:
             fix(news, "impact")
         if isinstance(holding.get("summary"), dict):
             fix(holding["summary"], "text")
+    def fix_text_dict(parent, key: str) -> None:
+        if isinstance(parent, dict) and isinstance(parent.get(key), dict):
+            fix(parent[key], "text")
+
+    fix_text_dict(out, "headline")
+    for item in (out.get("focus") or {}).get("items") or []:
+        fix_text_dict(item, "analysis")
+    for item in (out.get("watch") or {}).get("items") or []:
+        if isinstance(item, dict):
+            fix(item, "text")
+    for item in (out.get("review") or {}).get("items") or []:
+        fix_text_dict(item, "reason")
+    for angle in out.get("angles") or []:
+        fix_text_dict(angle, "analysis")
     out["verification"] = {"total": kept, "verified": kept, "unverified": 0, "removed": removed}
     out.pop("stripped", None)
     return out

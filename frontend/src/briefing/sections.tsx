@@ -151,7 +151,7 @@ export function ReviewList({
             <Tag color={VERDICT_COLOR[item.verdict] ?? 'default'} style={{ margin: 0 }}>
               {item.verdict}
             </Tag>
-            <span style={{ flex: 1, minWidth: 0 }}>{item.text}</span>
+            <span className="g-muted" style={{ flex: 1, minWidth: 0 }}>{item.text.replace(/\[\d+\]/g, '').trim()}</span>
           </div>
           {item.reason && (
             <div className="g-muted" style={{ marginTop: 2, fontSize: 13, lineHeight: 1.6 }}>

@@ -118,3 +118,10 @@ it('SignalLine 显示标签、依据和一句话', () => {
   expect(screen.getByText('纳指涨 0.7%')).toBeInTheDocument()
   expect(screen.getByText(/外盘走强/)).toBeInTheDocument()
 })
+
+it('ReviewList 去掉引用标记（来自旧报告的来源编号）', () => {
+  const items: ReviewItem[] = [{ text: '半导体涨幅居前[2][5]', verdict: '应验', reason: null, from: 'morning' }]
+  render(<ReviewList review={{ items, error: null }} sources={sources} />)
+  expect(screen.getByText('半导体涨幅居前')).toBeInTheDocument()
+  expect(screen.queryByText(/\[2\]/)).toBeNull()
+})

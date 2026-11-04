@@ -54,6 +54,11 @@ def runner_at(ctx, calls, monkeypatch):
         "generate_in_background",
         lambda ctx, day, reason: False,
     )
+    # Same for the midday / close reports and the evening NAV update (Task 10).
+    monkeypatch.setattr(
+        runner_mod.report_service, "generate_in_background", lambda ctx, day, kind, reason: False
+    )
+    monkeypatch.setattr(runner_mod.report_service, "update_nav", lambda ctx, day: False)
 
     def make(s, last_post=None):
         if last_post:
@@ -191,6 +196,10 @@ def test_start_stop(ctx, calls, monkeypatch):
     monkeypatch.setattr(runner_mod, "TICK_SECONDS", 0.01)
     r = JobRunner(ctx, now=Clock("2026-10-31T10:00:00"))
     ctx.ensure_connection()
+    # Only the thread lifecycle is under test: with network off, tick() returns early
+    # and never starts a real briefing / report generation.
+    with ctx.lock:
+        settings_store.set_many(ctx.conn, {"network.akshare_enabled": False})
     r.start()
     r.stop()
     assert not r._thread.is_alive()
@@ -368,3 +377,200 @@ def test_deleted_today_not_regenerated_this_session(ctx, runner_at, monkeypatch)
         assert calls == []
     finally:
         briefing_service.clear_deleted()
+
+
+# ---- Task 10: midday / close reports and the evening fund-NAV update ----
+
+
+def _report_record(kind: str, status: str = "done", nav_updated: bool = False) -> dict:
+    return {
+        "status": status,
+        "created_at": "2026-10-30T12:10:00",
+        "window_start": "2026-10-30T09:30:00",
+        "window_end": "2026-10-30T12:10:00",
+        "model": "deepseek-flash",
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "template": {"id": kind, "params": {}},
+        "sources": [],
+        "content": {"nav_updated": nav_updated},
+        "error": None,
+    }
+
+
+@pytest.fixture
+def reports(ctx, runner_at, monkeypatch):
+    """Stub every report call: nothing real is generated; calls are recorded."""
+    from panel.briefing import report_service, reports_repo
+
+    log = {"gen": [], "nav": []}
+
+    def fake_gen(c, day, kind, reason):
+        log["gen"].append((day, kind, reason))
+        with c.lock:
+            reports_repo.save(c.conn, day, kind, _report_record(kind))
+        return True
+
+    def fake_nav(c, day):
+        log["nav"].append(day)
+        return False
+
+    monkeypatch.setattr(report_service, "generate_in_background", fake_gen)
+    monkeypatch.setattr(report_service, "update_nav", fake_nav)
+    report_service.clear_deleted()
+    yield log
+    report_service.clear_deleted()
+
+
+def test_midday_generated_at_1210_on_trading_day(reports, runner_at):
+    r = runner_at("2026-10-30T12:09:00")
+    r.tick()
+    assert reports["gen"] == []
+    r.now.t = at("2026-10-30T12:10:00")
+    r.tick()
+    assert reports["gen"] == [("2026-10-30", "midday", "auto")]
+    r.now.t = at("2026-10-30T12:30:00")
+    r.tick()
+    assert len(reports["gen"]) == 1  # done: not again
+
+
+def test_midday_not_caught_up_after_1500(reports, runner_at):
+    r = runner_at("2026-10-30T15:01:00")
+    r.tick()
+    assert [g for g in reports["gen"] if g[1] == "midday"] == []
+
+
+def test_close_generated_after_1530(reports, runner_at):
+    r = runner_at("2026-10-30T15:29:00")
+    r.tick()
+    assert [g for g in reports["gen"] if g[1] == "close"] == []
+    r.now.t = at("2026-10-30T15:30:00")
+    r.tick()
+    assert ("2026-10-30", "close", "auto") in reports["gen"]
+    r.now.t = at("2026-10-30T16:00:00")
+    r.tick()
+    assert len([g for g in reports["gen"] if g[1] == "close"]) == 1
+
+
+def test_close_not_caught_up_next_day(reports, runner_at):
+    r = runner_at("2026-11-02T09:00:00")  # Monday; Friday's close was never made
+    r.tick()
+    assert reports["gen"] == []
+
+
+def test_reports_skip_non_trading_day(reports, runner_at):
+    r = runner_at("2026-10-31T12:20:00")  # Saturday
+    r.tick()
+    r.now.t = at("2026-10-31T16:00:00")
+    r.tick()
+    assert reports["gen"] == []
+
+
+def test_report_disabled_switch(ctx, reports, runner_at):
+    with ctx.lock:
+        settings_store.set_many(
+            ctx.conn, {"report.midday.enabled": False, "report.close.enabled": False}
+        )
+    r = runner_at("2026-10-30T12:20:00")
+    r.tick()
+    r.now.t = at("2026-10-30T16:00:00")
+    r.tick()
+    assert reports["gen"] == []
+
+
+def test_report_deleted_not_regenerated(ctx, reports, runner_at):
+    from panel.briefing import report_service
+
+    report_service.mark_deleted(ctx.workspace_id, "2026-10-30", "midday")
+    r = runner_at("2026-10-30T12:20:00")
+    r.tick()
+    assert reports["gen"] == []
+
+
+def test_report_archived_not_regenerated(ctx, reports, runner_at):
+    from panel.briefing import archive as briefing_archive
+    from panel.briefing import reports_repo
+
+    with ctx.lock:
+        reports_repo.save(ctx.conn, "2026-10-30", "midday", _report_record("midday"))
+        briefing_archive.archive_report(ctx.conn, "2026-10-30", "midday")
+        reports_repo.delete(ctx.conn, "2026-10-30", "midday")
+    r = runner_at("2026-10-30T12:20:00")
+    r.tick()
+    assert reports["gen"] == []
+
+
+def test_report_retry_cooldown_after_error(ctx, reports, runner_at, monkeypatch):
+    from panel.briefing import report_service
+
+    log = []
+    monkeypatch.setattr(
+        report_service, "generate_in_background",
+        lambda c, day, kind, reason: log.append(kind) or False,
+    )
+    r = runner_at("2026-10-30T12:20:00")
+    r.tick()
+    r.now.t += timedelta(minutes=5)
+    r.tick()
+    assert log == ["midday"]
+    r.now.t += timedelta(minutes=6)
+    r.tick()
+    assert log == ["midday", "midday"]
+
+
+def test_nav_update_after_2130_once_per_30min(ctx, reports, runner_at, calls, monkeypatch):
+    from panel.briefing import reports_repo
+
+    monkeypatch.setattr(
+        quotes_service, "tracked",
+        lambda conn, kinds: [{"kind": "fund", "code": "110022"}] if kinds == ("fund",) else [],
+    )
+    with ctx.lock:
+        reports_repo.save(ctx.conn, "2026-10-30", "close", _report_record("close"))
+    r = runner_at("2026-10-30T21:29:00")
+    r.tick()
+    assert reports["nav"] == []
+    r.now.t = at("2026-10-30T21:30:00")
+    r.tick()
+    assert reports["nav"] == ["2026-10-30"]
+    assert "blk:fund:110022:nav" in calls
+    r.now.t = at("2026-10-30T21:50:00")
+    r.tick()
+    assert reports["nav"] == ["2026-10-30"]  # within 30 minutes
+    r.now.t = at("2026-10-30T22:01:00")
+    r.tick()
+    assert reports["nav"] == ["2026-10-30", "2026-10-30"]
+
+
+def test_nav_update_stops_once_updated(ctx, reports, runner_at, monkeypatch):
+    from panel.briefing import report_service, reports_repo
+
+    monkeypatch.setattr(
+        quotes_service, "tracked",
+        lambda conn, kinds: [{"kind": "fund", "code": "110022"}] if kinds == ("fund",) else [],
+    )
+    monkeypatch.setattr(report_service, "update_nav", lambda c, day: reports["nav"].append(day) or True)
+    with ctx.lock:
+        reports_repo.save(ctx.conn, "2026-10-30", "close", _report_record("close"))
+    r = runner_at("2026-10-30T21:30:00")
+    r.tick()
+    r.now.t = at("2026-10-30T22:30:00")
+    r.tick()
+    assert reports["nav"] == ["2026-10-30"]
+
+
+def test_nav_update_needs_funds_and_finished_close(ctx, reports, runner_at):
+    r = runner_at("2026-10-30T21:40:00")  # no funds, no close report
+    r.tick()
+    assert reports["nav"] == []
+
+
+def test_custom_report_time_respected(ctx, reports, runner_at):
+    with ctx.lock:
+        settings_store.set_many(ctx.conn, {"report.midday.time": "11:45"})
+    r = runner_at("2026-10-30T11:44:00")
+    r.tick()
+    assert reports["gen"] == []
+    r.now.t = at("2026-10-30T11:45:00")
+    r.tick()
+    assert reports["gen"] == [("2026-10-30", "midday", "auto")]

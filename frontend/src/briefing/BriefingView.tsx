@@ -52,6 +52,9 @@ function StatusBar({
   onStrip,
   onRestore,
   onOpenTemplate,
+  onArchive,
+  onDelete,
+  readOnly,
 }: {
   record: BriefingRecord
   generating: boolean
@@ -63,6 +66,10 @@ function StatusBar({
   onStrip: () => void
   onRestore: () => void
   onOpenTemplate?: () => void
+  onArchive?: () => void
+  onDelete?: () => void
+  /** 归档区里只读查看：不显示任何操作按钮 */
+  readOnly?: boolean
 }) {
   const content = record.content
   const tokens = (record.prompt_tokens ?? 0) + (record.completion_tokens ?? 0)
@@ -116,7 +123,8 @@ function StatusBar({
           {actionError}
         </div>
       )}
-      <span style={{ display: 'flex', gap: 8, marginLeft: 'auto' }}>
+      {!readOnly && (
+      <span style={{ display: 'flex', gap: 8, marginLeft: 'auto', flexWrap: 'wrap' }}>
         <Popconfirm
           title="重新生成晨报？"
           description="将重新抓取资料并调用模型。"
@@ -142,7 +150,39 @@ function StatusBar({
         <Button size="small" onClick={onOpenTemplate}>
           模板设置
         </Button>
+        {onArchive && (
+          <Popconfirm
+            placement="bottomRight"
+            title="归档到资料库？"
+            description="归档前会删除所有未核实数字（不可找回），晨报从列表移到归档区，可在归档区恢复。"
+            okText="归档"
+            cancelText="取消"
+            onConfirm={onArchive}
+            disabled={disabled}
+          >
+            <Button size="small" disabled={disabled}>
+              归档
+            </Button>
+          </Popconfirm>
+        )}
+        {onDelete && (
+          <Popconfirm
+            placement="bottomRight"
+            title="彻底删除这份晨报？"
+            description="连同历史版本一起删除，不能恢复。"
+            okText="彻底删除"
+            okButtonProps={{ danger: true }}
+            cancelText="取消"
+            onConfirm={onDelete}
+            disabled={disabled}
+          >
+            <Button size="small" danger disabled={disabled}>
+              删除
+            </Button>
+          </Popconfirm>
+        )}
       </span>
+      )}
     </div>
   )
 }
@@ -515,6 +555,9 @@ type Props = {
   onStrip: () => void
   onRestore: () => void
   onOpenTemplate?: () => void
+  onArchive?: () => void
+  onDelete?: () => void
+  readOnly?: boolean
 }
 
 export function BriefingView({
@@ -528,6 +571,9 @@ export function BriefingView({
   onStrip,
   onRestore,
   onOpenTemplate,
+  onArchive,
+  onDelete,
+  readOnly,
 }: Props) {
   return (
     <div data-testid="briefing-view">
@@ -542,6 +588,9 @@ export function BriefingView({
         onStrip={onStrip}
         onRestore={onRestore}
         onOpenTemplate={onOpenTemplate}
+        onArchive={onArchive}
+        onDelete={onDelete}
+        readOnly={readOnly}
       />
       <KpiBar record={record} />
       <Highlights record={record} />

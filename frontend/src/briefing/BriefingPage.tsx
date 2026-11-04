@@ -3,6 +3,7 @@ import { Button, Empty, Skeleton, Tag } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { BriefingDay, BriefingRecord, MarketStatus, WorkspaceList } from '../api/types'
+import { ArchiveArea, type ArchiveItem } from './ArchiveArea'
 import { BriefingView } from './BriefingView'
 import { TemplateDrawer } from './TemplateDrawer'
 
@@ -38,6 +39,8 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
   const [attempt, setAttempt] = useState<Attempt | null>(null)
   const [staleMessage, setStaleMessage] = useState<string | null>(null)
   const [templateOpen, setTemplateOpen] = useState(false)
+  // 左侧“归档区”入口：在晨报和归档区之间切换主区域
+  const [mode, setMode] = useState<'briefings' | 'archive'>('briefings')
 
   const market = useQuery({
     queryKey: ['market-status'],
@@ -47,6 +50,13 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
   const history = useQuery({
     queryKey: ['briefings'],
     queryFn: () => api<BriefingList>('/api/briefings'),
+    retry: false,
+  })
+
+  // 与归档区共用缓存：用来提示“这天的晨报已归档”
+  const archived = useQuery({
+    queryKey: ['library-archive', 'briefing'],
+    queryFn: () => api<ArchiveItem[]>('/api/library/archive?kind=briefing'),
     retry: false,
   })
 
@@ -115,15 +125,31 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
     },
   })
 
+  // 归档（移到资料库归档区）与彻底删除
+  const removeRecord = useMutation({
+    mutationFn: ({ action, target }: { action: 'archive' | 'delete'; target: string }) =>
+      action === 'archive'
+        ? api(`/api/briefings/${target}/archive`, { method: 'POST' })
+        : api(`/api/briefings/${target}`, { method: 'DELETE' }),
+    onSuccess: (_data, { target }) => {
+      qc.removeQueries({ queryKey: ['briefing', target] })
+      void qc.invalidateQueries({ queryKey: ['briefing', target] })
+      void qc.invalidateQueries({ queryKey: ['briefings'] })
+      void qc.invalidateQueries({ queryKey: ['library-archive'] })
+    },
+  })
+
   const selectDay = (next: string) => {
+    setMode('briefings')
     setPicked(next)
     setAttempt(null)
     setStaleMessage(null)
     generate.reset()
     mutateRecord.reset()
+    removeRecord.reset()
   }
 
-  const busy = mutateRecord.isPending
+  const busy = mutateRecord.isPending || removeRecord.isPending
   const days = [...(history.data?.days ?? [])].sort((a, b) => b.day.localeCompare(a.day))
   const loading = recordQuery.isPending && statusOf(recordQuery.error) !== 404
   const recordError =
@@ -140,7 +166,9 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
     ? '正在生成…'
     : staleMessage
       ? staleMessage
-      : day === today
+      : (Array.isArray(archived.data) ? archived.data : []).some((item) => item.ref === day)
+        ? '这天的晨报已归档，可在“归档区”查看或恢复'
+        : day === today
         ? tradingDay
           ? '今天的晨报尚未生成'
           : '今天不是交易日，晨报尚未生成（新闻从上一交易日收盘起算）'
@@ -158,6 +186,16 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
           boxSizing: 'border-box',
         }}
       >
+        <Button
+          size="small"
+          block
+          type={mode === 'archive' ? 'primary' : 'default'}
+          aria-pressed={mode === 'archive'}
+          style={{ marginBottom: 10 }}
+          onClick={() => setMode('archive')}
+        >
+          归档区
+        </Button>
         <div className="g-muted" style={{ fontSize: 12, padding: '0 6px 8px' }}>
           历史晨报
         </div>
@@ -167,7 +205,7 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
           </div>
         )}
         {days.map((item) => {
-          const active = item.day === day
+          const active = mode === 'briefings' && item.day === day
           return (
             <div key={item.day} style={{ marginBottom: 4 }}>
               <button
@@ -198,6 +236,10 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
         })}
       </aside>
       <div style={{ flex: 1, minWidth: 0, height: '100%', overflow: 'auto', padding: 16, boxSizing: 'border-box' }}>
+        {mode === 'archive' ? (
+          <ArchiveArea onRestored={(restored) => selectDay(restored)} />
+        ) : (
+        <>
         {!(record && !recordRunning) && (
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
             <Button size="small" onClick={openTemplate}>
@@ -212,11 +254,13 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
             busy={busy}
             canRegenerate={day === today}
             generateError={errorMessage(generate.error)}
-            actionError={errorMessage(mutateRecord.error)}
+            actionError={errorMessage(mutateRecord.error ?? removeRecord.error)}
             onRegenerate={() => generate.mutate(day)}
             onStrip={() => mutateRecord.mutate({ action: 'strip-unverified', target: day })}
             onRestore={() => mutateRecord.mutate({ action: 'restore', target: day })}
             onOpenTemplate={openTemplate}
+            onArchive={() => removeRecord.mutate({ action: 'archive', target: day })}
+            onDelete={() => removeRecord.mutate({ action: 'delete', target: day })}
           />
         ) : recordError ? (
           <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}>
@@ -239,6 +283,8 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
               )}
             </Empty>
           </div>
+        )}
+        </>
         )}
       </div>
       <TemplateDrawer

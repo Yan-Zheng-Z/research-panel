@@ -21,6 +21,8 @@ const state = vi.hoisted(() => ({
   recordFetchError: null as string | null,
   recordCalls: 0,
   background: false,
+  archived: [] as { id: number; kind: string; ref: string; title: string; archived_at: string }[],
+  calls: [] as string[],
 }))
 
 vi.mock('../api/client', () => ({
@@ -40,6 +42,33 @@ vi.mock('../api/client', () => ({
         ],
         current: state.workspace,
       }
+    }
+    // ---- 删除与归档 ----
+    if (path === `/api/briefings/${DAY}` && init?.method === 'DELETE') {
+      state.calls.push(`DELETE ${path}`)
+      state.generated = false
+      return { ok: true }
+    }
+    if (path === `/api/briefings/${DAY}/archive` && init?.method === 'POST') {
+      state.calls.push(`POST ${path}`)
+      state.generated = false
+      state.archived = [{ id: 1, kind: 'briefing', ref: DAY, title: `晨报 ${DAY}`, archived_at: '2026-10-30T09:00:00' }]
+      return state.archived[0]
+    }
+    if (path === '/api/library/archive?kind=briefing') return state.archived
+    if (path === '/api/library/archive/1/restore' && init?.method === 'POST') {
+      state.calls.push(`POST ${path}`)
+      state.archived = []
+      state.generated = true
+      return state.record
+    }
+    if (path === '/api/library/archive/1' && init?.method === 'DELETE') {
+      state.calls.push(`DELETE ${path}`)
+      state.archived = []
+      return { ok: true }
+    }
+    if (path === '/api/library/archive/1') {
+      return { ...state.archived[0], payload: { ...state.record!, content: { ...state.record!.content, highlights: { items: [{ text: '归档后的要点', checks: [], consistent: null, consistency_reason: null }], error: null, consistency_done: true } } } }
     }
     if (path === '/api/market/status') {
       return {
@@ -392,6 +421,8 @@ beforeEach(() => {
   state.recordFetchError = null
   state.recordCalls = 0
   state.background = false
+  state.archived = []
+  state.calls = []
 })
 
 it('显示五个板块且顺序正确（改版：关键数字气泡在最上方）', async () => {
@@ -666,4 +697,50 @@ it('宏观数据默认只显示两星及以上，其余可展开；地区不重�
   expect(screen.getByTestId('macro-row')).not.toHaveTextContent('美国 · 美国')
   await user.click(screen.getByRole('button', { name: '另有 1 项低重要性数据（展开）' }))
   expect(screen.getAllByTestId('macro-row')).toHaveLength(2)
+})
+
+
+it('归档：确认后移出晨报列表，归档区可查看、恢复', async () => {
+  const user = userEvent.setup()
+  renderPage()
+  await screen.findByText('今日要点')
+  // antd 会在两个汉字的按钮文字中间加空格（“归 档”）
+  await user.click(screen.getByRole('button', { name: /^归\s*档$/ }))
+  expect(await screen.findByText(/归档前会删除所有未核实数字/)).toBeInTheDocument()
+  await user.click(screen.getAllByRole('button', { name: /^归\s*档$/ }).at(-1)!)
+  await waitFor(() => expect(state.calls).toContain(`POST /api/briefings/${DAY}/archive`))
+  expect(await screen.findByText('这天的晨报已归档，可在“归档区”查看或恢复')).toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: '归档区' }))
+  const row = await screen.findByTestId('archive-row')
+  expect(row).toHaveTextContent(`晨报 ${DAY}`)
+  await user.click(within(row).getByRole('button', { name: /^查\s*看$/ }))
+  expect(await screen.findByText('归档后的要点')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: '重新生成' })).toBeNull()  // 只读
+  await user.click(screen.getByRole('button', { name: '返回归档区' }))
+  await user.click(within(await screen.findByTestId('archive-row')).getByRole('button', { name: /^恢\s*复$/ }))
+  await waitFor(() => expect(state.calls).toContain('POST /api/library/archive/1/restore'))
+  expect(await screen.findByText('今日要点')).toBeInTheDocument()  // 回到晨报
+})
+
+it('删除：二次确认后彻底删除', async () => {
+  const user = userEvent.setup()
+  renderPage()
+  await screen.findByText('今日要点')
+  await user.click(screen.getByRole('button', { name: /^删\s*除$/ }))
+  expect(await screen.findByText('连同历史版本一起删除，不能恢复。')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: '彻底删除' }))
+  await waitFor(() => expect(state.calls).toContain(`DELETE /api/briefings/${DAY}`))
+})
+
+it('归档区里可以彻底删除', async () => {
+  const user = userEvent.setup()
+  state.archived = [{ id: 1, kind: 'briefing', ref: DAY, title: `晨报 ${DAY}`, archived_at: '2026-10-30T09:00:00' }]
+  renderPage()
+  await screen.findByText('今日要点') // 等工作空间就绪（页面按工作空间重新挂载）
+  await user.click(screen.getByRole('button', { name: '归档区' }))
+  await user.click(within(await screen.findByTestId('archive-row')).getByRole('button', { name: '彻底删除' }))
+  await user.click((await screen.findAllByRole('button', { name: '彻底删除' })).at(-1)!)
+  await waitFor(() => expect(state.calls).toContain('DELETE /api/library/archive/1'))
+  expect(await screen.findByText('归档区还没有晨报')).toBeInTheDocument()
 })

@@ -14,7 +14,8 @@ import pandas as pd
 
 from panel import net
 from panel.ai.guard import Source
-from panel.briefing import rank, window
+from panel.briefing import rank
+from panel.briefing import window as _window_mod
 from panel.data import akshare_fund, akshare_stock, briefing_sources, store
 from panel.data.source import DataUnavailable, fetch_frame
 from panel.instruments.repo import list_watch
@@ -443,10 +444,25 @@ def _flash_sources(
     ], None, meta
 
 
-def gather(ctx, now: datetime) -> Collected:
-    """Snapshot inputs, fetch every source once and return the globally numbered set."""
+DEFAULT_INCLUDE = frozenset({"macro", "overnight", "flash"})
+
+
+def gather(
+    ctx,
+    now: datetime,
+    *,
+    window: tuple[datetime, datetime] | None = None,
+    include: frozenset[str] = DEFAULT_INCLUDE,
+    macro_day: date | None = None,
+) -> Collected:
+    """Snapshot inputs, fetch every source once and return the globally numbered set.
+
+    ``window`` overrides the news window, ``include`` picks which of macro / overnight /
+    flash blocks are fetched, ``macro_day`` overrides the macro calendar day (default
+    ``now.date()``). With no optional arguments the behaviour is the morning briefing's.
+    """
     candidates, keywords, settings, calendar, extras = _snapshot(ctx)
-    start, end = window.compute(calendar, now)
+    start, end = window if window is not None else _window_mod.compute(calendar, now)
 
     holdings: list[HoldingBlock] = []
     errors: dict[str, str] = {}
@@ -462,9 +478,15 @@ def gather(ctx, now: datetime) -> Collected:
             errors[f"{inst['kind']}:{inst['code']}"] = block.error
         holdings.append(block)
 
-    macro, macro_error = _macro_sources(settings, now.date())
-    overnight, overnight_error = _overnight_sources(settings)
-    market_news, flash_error, market_meta = _flash_sources(settings, keywords, start, end)
+    macro, macro_error = [], None
+    overnight, overnight_error = [], None
+    market_news, flash_error, market_meta = [], None, []
+    if "macro" in include:
+        macro, macro_error = _macro_sources(settings, macro_day or now.date())
+    if "overnight" in include:
+        overnight, overnight_error = _overnight_sources(settings)
+    if "flash" in include:
+        market_news, flash_error, market_meta = _flash_sources(settings, keywords, start, end)
 
     next_id = 1
     for block in holdings:

@@ -1,0 +1,87 @@
+"""事实占位符：结构化数据里的数字由程序填写，不让大模型抄写（用户 2026-11-04）。
+
+带 ``fields`` 的来源（程序取的行情、板块、资金、宏观等）在送给模型的【资料】里，每个数字后面
+标一个占位符 ``〔F<来源编号>-<序号>〕``（序号按字段顺序、字段内数字顺序从 1 起）。模型引用时只写
+占位符，保存前 :func:`fill` 把它换成来源里的原始写法加来源编号，之后照常核对（必然核实）。
+新闻、公告正文里的数字不走占位符（Q52）。
+"""
+
+import re
+
+from panel.ai import guard
+
+PLACEHOLDER = re.compile(r"〔F(\d+)-(\d+)〕")
+
+# 紧跟这些词时去掉同方向的多余符号：“涨〔F〕”→“涨10.55%”，“跌〔F〕”→“跌1.68%”（Q54）
+_UP_WORDS = ("涨", "上涨", "升", "上升", "增", "增长", "流入", "净流入")
+_DOWN_WORDS = ("跌", "下跌", "降", "下降", "减", "减少", "流出", "净流出", "下滑", "回落")
+
+
+def _field_numbers(source: guard.Source):
+    """Yield ``(key, value_text, [(start, end, raw)])`` for each field, numbering in order."""
+    for key, value in (source.fields or {}).items():
+        if value is None:
+            continue
+        text = str(value)
+        yield key, text, [(start, end, raw) for start, end, raw, _v, _u in guard.extract_numbers(text)]
+
+
+def facts_of(source: guard.Source) -> list[tuple[str, str]]:
+    """``[(placeholder, raw number text)]`` for a structured source; [] for sources without fields."""
+    out = []
+    k = 0
+    for _key, _text, numbers in _field_numbers(source):
+        for _start, _end, raw in numbers:
+            k += 1
+            out.append((f"〔F{source.id}-{k}〕", raw))
+    return out
+
+
+def annotate_fields(source: guard.Source) -> dict[str, str]:
+    """The source's fields with each number followed by its placeholder (for the prompt)."""
+    out = {}
+    k = 0
+    for key, text, numbers in _field_numbers(source):
+        pieces, last = [], 0
+        for _start, end, _raw in numbers:
+            k += 1
+            pieces.append(text[last:end])
+            pieces.append(f"〔F{source.id}-{k}〕")
+            last = end
+        pieces.append(text[last:])
+        out[key] = "".join(pieces)
+    return out
+
+
+def _unsign(raw: str, before: str) -> str:
+    if raw.startswith("+") and before.endswith(_UP_WORDS):
+        return raw[1:]
+    if raw.startswith("-") and before.endswith(_DOWN_WORDS):
+        return raw[1:]
+    return raw
+
+
+def fill(text: str, sources: list[guard.Source]) -> tuple[str, int]:
+    """Replace every placeholder with ``raw[sid]``; drop unknown ones. Returns ``(text, removed)``."""
+    if not text or "〔F" not in text:
+        return text, 0
+    table = {}
+    for source in sources or []:
+        for placeholder, raw in facts_of(source):
+            table[placeholder] = (raw, source.id)
+
+    out, last, removed = [], 0, 0
+    for match in PLACEHOLDER.finditer(text):
+        out.append(text[last : match.start()])
+        last = match.end()
+        found = table.get(match.group(0))
+        if found is None:
+            removed += 1
+            continue
+        raw, sid = found
+        before = "".join(out)
+        citation = f"[{sid}]"
+        already = text.startswith(citation, last)
+        out.append(_unsign(raw, before) + ("" if already else citation))
+    out.append(text[last:])
+    return "".join(out), removed

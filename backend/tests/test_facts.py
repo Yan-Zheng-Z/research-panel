@@ -1,0 +1,67 @@
+from panel.ai import facts
+from panel.ai.guard import Source
+
+
+def _src(sid=103, fields=None):
+    return Source(
+        id=sid,
+        kind="market",
+        title="行业板块涨跌幅排名",
+        time="2026-11-04",
+        text="",
+        fields=fields
+        if fields is not None
+        else {"领涨1": "半导体 +10.55%", "领涨2": "贵金属 +10.08%", "领跌1": "白酒 -1.68%"},
+    )
+
+
+def test_facts_of_numbers_in_field_order():
+    assert facts.facts_of(_src()) == [
+        ("〔F103-1〕", "+10.55%"),
+        ("〔F103-2〕", "+10.08%"),
+        ("〔F103-3〕", "-1.68%"),
+    ]
+
+
+def test_facts_of_ignores_sources_without_fields():
+    news = Source(id=5, kind="flash", title="快讯", time=None, text="营收增长 20%")
+    assert facts.facts_of(news) == []
+
+
+def test_annotate_fields_inserts_placeholders():
+    assert facts.annotate_fields(_src()) == {
+        "领涨1": "半导体 +10.55%〔F103-1〕",
+        "领涨2": "贵金属 +10.08%〔F103-2〕",
+        "领跌1": "白酒 -1.68%〔F103-3〕",
+    }
+
+
+def test_fill_replaces_with_value_and_citation():
+    text, removed = facts.fill("半导体〔F103-1〕领涨", [_src()])
+    assert (text, removed) == ("半导体+10.55%[103]领涨", 0)
+
+
+def test_fill_unknown_placeholder_removed():
+    text, removed = facts.fill("半导体领涨〔F999-1〕，主线延续", [_src()])
+    assert (text, removed) == ("半导体领涨，主线延续", 1)
+
+
+def test_fill_no_duplicate_citation():
+    text, _ = facts.fill("半导体〔F103-1〕[103]领涨", [_src()])
+    assert text == "半导体+10.55%[103]领涨"
+
+
+def test_fill_drops_sign_after_direction_word():
+    up, _ = facts.fill("半导体涨〔F103-1〕", [_src()])
+    down, _ = facts.fill("白酒跌〔F103-3〕", [_src()])
+    assert up == "半导体涨10.55%[103]"
+    assert down == "白酒跌1.68%[103]"
+
+
+def test_fill_keeps_negative_sign_without_direction_word():
+    text, _ = facts.fill("白酒〔F103-3〕", [_src()])
+    assert text == "白酒-1.68%[103]"
+
+
+def test_fill_without_placeholders_is_identity():
+    assert facts.fill("没有占位符 1.5%[103]", [_src()]) == ("没有占位符 1.5%[103]", 0)

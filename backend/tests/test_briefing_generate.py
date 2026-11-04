@@ -1180,3 +1180,17 @@ def test_morning_highlights_with_placeholder_answers(llm_ctx, monkeypatch):
     assert saved["headline"]["text"] == "道指涨0.85%[1]"
     assert saved["highlights"]["items"][0]["text"] == "道指+0.85%[1]收涨"
     assert [c["status"] for c in saved["highlights"]["items"][0]["checks"]] == ["verified"]
+
+
+def test_consistency_review_sees_placeholder_sources(llm_ctx, monkeypatch):
+    overnight = [_source(1, title="美股三大指数", text="", kind="market", fields={"道琼斯": "+0.85%"})]
+    collected = _collected(overnight, overnight=overnight)
+    obj = {"headline": "h", "highlights": ["道指〔F1-1〕收涨", "b", "c"], "watch": [], "review": []}
+    fake = FakeChat(summary_obj=obj, review=[{"index": 1, "consistent": True, "reason": "一致"}])
+    monkeypatch.setattr(llm_client, "chat", fake)
+    settings = _settings(llm_ctx)
+    settings["consistency.scenes"] = ["briefing_highlights"]
+    content = run(llm_ctx, collected, _template(highlight_count=3), settings, "sk-test-000000000000")
+    assert "briefing.review" in fake.scenes
+    assert content["highlights"]["consistency_done"] is True
+    assert content["highlights"]["items"][0]["text"] == "道指+0.85%[1]收涨"

@@ -10,7 +10,7 @@ import re
 from dataclasses import asdict
 from datetime import datetime, timedelta
 
-from panel.ai import consistency, guard
+from panel.ai import consistency, facts, guard
 from panel.ai.guard import Source
 from panel.briefing import market
 from panel.llm import service as llm_service
@@ -430,6 +430,9 @@ def _highlight_section(
     section = result["highlights"]
     if section["error"] is not None or not section["items"]:
         return result
+    # 先把〔F编号〕填成“数值[来源]”：复核看到的是最终文字，也能按编号拿到对应来源（Q56）
+    for item in section["items"]:
+        item["text"] = facts.fill(item["text"], collected.sources)[0]
 
     if "briefing_highlights" not in (settings.get("consistency.scenes") or []):
         return result

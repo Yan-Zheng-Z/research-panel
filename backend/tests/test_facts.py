@@ -65,3 +65,20 @@ def test_fill_keeps_negative_sign_without_direction_word():
 
 def test_fill_without_placeholders_is_identity():
     assert facts.fill("没有占位符 1.5%[103]", [_src()]) == ("没有占位符 1.5%[103]", 0)
+
+
+def test_non_value_fields_get_no_placeholders():
+    macro = Source(id=7, kind="macro", title="CPI", time=None, text="", fields={
+        "时间": "2026-11-04 20:30", "地区": "美国", "事件": "10月CPI年率", "公布": "3.1%",
+        "预期": "3.0%", "前值": "2.9%", "重要性": 3})
+    assert facts.facts_of(macro) == [("〔F7-1〕", "3.1%"), ("〔F7-2〕", "3.0%"), ("〔F7-3〕", "2.9%")]
+    shown = facts.annotate_fields(macro)
+    assert shown["时间"] == "2026-11-04 20:30"
+    assert shown["事件"] == "10月CPI年率"
+    assert shown["公布"] == "3.1%〔F7-1〕"
+
+
+def test_fill_keeps_sign_after_neutral_words():
+    for word in ("涨跌", "止跌", "止涨"):
+        text, _ = facts.fill(f"白酒{word}〔F103-3〕", [_src()])
+        assert text == f"白酒{word}-1.68%[103]"

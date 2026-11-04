@@ -17,13 +17,26 @@ _UP_WORDS = ("涨", "上涨", "升", "上升", "增", "增长", "流入", "净�
 _DOWN_WORDS = ("跌", "下跌", "降", "下降", "减", "减少", "流出", "净流出", "下滑", "回落")
 
 
+# 这些字段是描述，不是数值：不加占位符（时间会被拆成两段、事件名里的“10月”不是数据，Q55）
+_NON_VALUE_KEYS = frozenset({"时间", "日期", "地区", "事件", "重要性", "统计日期"})
+_NEUTRAL_ENDINGS = ("涨跌", "止跌", "止涨")
+
+
 def _field_numbers(source: guard.Source):
-    """Yield ``(key, value_text, [(start, end, raw)])`` for each field, numbering in order."""
+    """Yield ``(key, value_text, [(start, end, raw)])`` for each value field, numbering in order."""
     for key, value in (source.fields or {}).items():
         if value is None:
             continue
         text = str(value)
-        yield key, text, [(start, end, raw) for start, end, raw, _v, _u in guard.extract_numbers(text)]
+        if key in _NON_VALUE_KEYS:
+            yield key, text, []
+            continue
+        numbers = [
+            (start, end, raw)
+            for start, end, raw, _v, unit in guard.extract_numbers(text)
+            if unit != "date"
+        ]
+        yield key, text, numbers
 
 
 def facts_of(source: guard.Source) -> list[tuple[str, str]]:
@@ -54,6 +67,8 @@ def annotate_fields(source: guard.Source) -> dict[str, str]:
 
 
 def _unsign(raw: str, before: str) -> str:
+    if before.endswith(_NEUTRAL_ENDINGS):
+        return raw
     if raw.startswith("+") and before.endswith(_UP_WORDS):
         return raw[1:]
     if raw.startswith("-") and before.endswith(_DOWN_WORDS):

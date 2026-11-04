@@ -13,6 +13,7 @@ from datetime import date, datetime, time, timedelta
 from panel import net, settings_store
 from panel.archive import datasets, snapshots
 from panel.archive import service as archive_service
+from panel.briefing import archive as briefing_archive
 from panel.briefing import repo as briefing_repo
 from panel.briefing import service as briefing_service
 from panel.data import source as data_source
@@ -166,9 +167,13 @@ class JobRunner:
             self._last_briefing_try = attempt = None
         if attempt is not None and now - attempt[2] < BRIEFING_RETRY:
             return False
+        if briefing_service.is_deleted(ws, today.isoformat()):
+            return False  # 用户删掉了今天的晨报：本次运行不再自动生成
         with self.ctx.lock:
             if self.ctx.workspace_id != ws or self.ctx.conn is None:
                 return False
+            if briefing_archive.is_archived(self.ctx.conn, briefing_archive.KIND, today.isoformat()):
+                return False  # 今天的晨报已归档
             row = briefing_repo.get(self.ctx.conn, today.isoformat())
         if row is None:
             return True

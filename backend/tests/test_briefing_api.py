@@ -270,3 +270,94 @@ def test_strip_and_restore_cover_holding_summary(ctx, client):
     assert summary["stripped_text"] == "毛利 " + guard.DELETED_MARK + "，偏利好 [2]。"
     restored = client.post(f"/api/briefings/{DAY}/restore").json()
     assert "stripped_text" not in restored["content"]["holdings"][0]["summary"]
+
+
+# ---- 删除与归档（计划 2026-11-04-briefing-delete-archive.md） ----
+
+
+def _archivable_content() -> dict:
+    content = _content()
+    hl = content["highlights"]["items"][0]
+    hl["consistent"] = False
+    hl["consistency_reason"] = "资料写的是 99 亿元"
+    verified_text = "收入 5 亿元 [1]"
+    content["highlights"]["items"].append(
+        {"text": verified_text, "checks": [_check(verified_text, "5 亿元", "verified")], "sources": [1]}
+    )
+    summary_text = "毛利 20 亿元，偏利好 [2]。"
+    content["holdings"][0]["summary"] = {
+        "text": summary_text, "stance": "利好", "checks": [_check(summary_text, "20 亿元")],
+    }
+    return content
+
+
+def test_delete_briefing_is_permanent_with_versions(ctx, client):
+    _seed(ctx, DAY)
+    _seed(ctx, DAY)  # 第二次保存会把第一份放进历史版本
+    assert client.delete(f"/api/briefings/{DAY}").json() == {"ok": True}
+    assert client.get(f"/api/briefings/{DAY}").status_code == 404
+    with ctx.lock:
+        assert ctx.conn.execute("SELECT COUNT(*) FROM briefing_versions WHERE day=?", (DAY,)).fetchone()[0] == 0
+    assert client.delete(f"/api/briefings/{DAY}").status_code == 404
+
+
+def test_archive_strips_every_unverified_number(ctx, client):
+    _seed(ctx, DAY, content=_archivable_content())
+    r = client.post(f"/api/briefings/{DAY}/archive")
+    assert r.status_code == 200
+    item = r.json()
+    assert item["kind"] == "briefing" and item["ref"] == DAY and item["title"] == f"晨报 {DAY}"
+    # 移出晨报列表
+    assert client.get(f"/api/briefings/{DAY}").status_code == 404
+    assert [d["day"] for d in client.get("/api/briefings").json()["days"]] == []
+
+    listed = client.get("/api/library/archive", params={"kind": "briefing"}).json()
+    assert [(i["id"], i["ref"]) for i in listed] == [(item["id"], DAY)]
+    payload = client.get(f"/api/library/archive/{item['id']}").json()["payload"]
+    content = payload["content"]
+    texts = [i["text"] for i in content["highlights"]["items"]]
+    texts.append(content["holdings"][0]["news"][0]["impact"])
+    texts.append(content["holdings"][0]["summary"]["text"])
+    assert texts[0] == "营收 " + guard.DELETED_MARK + "，来源 [1]。"
+    assert texts[1] == "收入 5 亿元 [1]"  # 已核实的数字保留
+    assert all("100 亿" not in t and "20 亿" not in t for t in texts)
+    assert "consistency_reason" not in content["highlights"]["items"][0]
+    all_checks = [c for i in content["highlights"]["items"] for c in i["checks"]]
+    all_checks += content["holdings"][0]["news"][0]["checks"] + content["holdings"][0]["summary"]["checks"]
+    assert all(c["status"] == "verified" for c in all_checks)
+    assert content["verification"]["unverified"] == 0
+    assert "stripped" not in content
+
+
+def test_restore_archived_briefing_and_conflict(ctx, client):
+    _seed(ctx, DAY, content=_archivable_content())
+    aid = client.post(f"/api/briefings/{DAY}/archive").json()["id"]
+    _seed(ctx, DAY)  # 当天又有了一份
+    conflict = client.post(f"/api/library/archive/{aid}/restore")
+    assert conflict.status_code == 409 and conflict.json()["message"] == "当天已有晨报，请先删除或归档它"
+    client.delete(f"/api/briefings/{DAY}")
+    restored = client.post(f"/api/library/archive/{aid}/restore")
+    assert restored.status_code == 200
+    record = client.get(f"/api/briefings/{DAY}").json()
+    assert guard.DELETED_MARK in record["content"]["highlights"]["items"][0]["text"]  # 恢复的是清理后的版本
+    assert client.get("/api/library/archive", params={"kind": "briefing"}).json() == []
+
+
+def test_delete_archived_briefing_is_permanent(ctx, client):
+    _seed(ctx, DAY)
+    _seed(ctx, DAY)
+    aid = client.post(f"/api/briefings/{DAY}/archive").json()["id"]
+    assert client.delete(f"/api/library/archive/{aid}").json() == {"ok": True}
+    assert client.get(f"/api/library/archive/{aid}").status_code == 404
+    with ctx.lock:
+        assert ctx.conn.execute("SELECT COUNT(*) FROM briefing_versions WHERE day=?", (DAY,)).fetchone()[0] == 0
+
+
+def test_delete_or_archive_refused_while_generating(ctx, client):
+    _seed(ctx, DAY, status="running")
+    service._runs[(ctx.workspace_id, DAY)] = {"started_at": f"{DAY}T08:30:00"}
+    try:
+        assert client.delete(f"/api/briefings/{DAY}").status_code == 409
+        assert client.post(f"/api/briefings/{DAY}/archive").status_code == 409
+    finally:
+        service._runs.pop((ctx.workspace_id, DAY), None)

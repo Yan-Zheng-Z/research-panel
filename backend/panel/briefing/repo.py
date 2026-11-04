@@ -70,6 +70,15 @@ def list_days(conn, limit: int = 60) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+def delete(conn, day: str, *, versions: bool = True) -> bool:
+    """Delete one day's briefing (and, by default, its history versions). Permanent."""
+    cur = conn.execute("DELETE FROM briefings WHERE day=?", (day,))
+    if versions:
+        conn.execute("DELETE FROM briefing_versions WHERE day=?", (day,))
+    conn.commit()
+    return cur.rowcount > 0
+
+
 def save(conn, day: str, record: dict, *, archive: bool = True) -> dict:
     """Insert/overwrite one day; an existing finished record is first archived verbatim.
 

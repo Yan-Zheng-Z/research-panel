@@ -337,3 +337,34 @@ def test_default_runner_clock_is_beijing(cn_clock):
     cn_clock.now = datetime(2026, 11, 2, 21, 30)
     n = runner_mod.beijing_now()
     assert n.utcoffset() == timedelta(hours=8) and n.replace(tzinfo=None) == cn_clock.now
+
+
+def test_archived_today_not_auto_generated(ctx, runner_at, monkeypatch):
+    from panel.briefing import archive as briefing_archive
+
+    calls = []
+    _patch_briefing(monkeypatch, calls)
+    with ctx.lock:
+        briefing_repo.save(ctx.conn, "2026-10-30", _briefing_record())
+        briefing_archive.archive(ctx.conn, "2026-10-30")
+    r = runner_at("2026-10-30T10:00:00")
+    assert "briefing" not in r.tick()
+    assert calls == []
+
+
+def test_deleted_today_not_regenerated_this_session(ctx, runner_at, monkeypatch):
+    from panel.briefing import service as briefing_service
+
+    calls = []
+    _patch_briefing(monkeypatch, calls)
+    with ctx.lock:
+        briefing_repo.save(ctx.conn, "2026-10-30", _briefing_record())
+    briefing_service.mark_deleted(ctx.workspace_id, "2026-10-30")
+    try:
+        r = runner_at("2026-10-30T10:00:00")
+        with ctx.lock:
+            briefing_repo.delete(ctx.conn, "2026-10-30")
+        assert "briefing" not in r.tick()
+        assert calls == []
+    finally:
+        briefing_service.clear_deleted()

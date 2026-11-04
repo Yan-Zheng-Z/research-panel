@@ -16,6 +16,29 @@ _runs_lock = threading.Lock()
 
 STALE_RUNNING = "上次生成被中断"
 
+# 用户删除过的日期：本次程序运行期间不再自动生成（计划 2026-11-04 A6）
+_deleted: set[tuple[str, str]] = set()
+
+
+def mark_deleted(workspace_id: str, day: str) -> None:
+    with _runs_lock:
+        _deleted.add((workspace_id, day))
+
+
+def is_deleted(workspace_id: str, day: str) -> bool:
+    with _runs_lock:
+        return (workspace_id, day) in _deleted
+
+
+def clear_deleted() -> None:
+    with _runs_lock:
+        _deleted.clear()
+
+
+def is_running(workspace_id: str, day: str) -> bool:
+    with _runs_lock:
+        return (workspace_id, day) in _runs
+
 
 def status(ctx, day: str) -> dict:
     """Return ``{"state", "started_at", "message"}`` for one day."""

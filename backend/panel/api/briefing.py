@@ -4,6 +4,7 @@ from fastapi import APIRouter, Request
 
 from panel import clock, net, settings_store
 from panel.ai import guard
+from panel.briefing import archive as briefing_archive
 from panel.briefing import repo, service
 from panel.errors import ApiError
 
@@ -144,6 +145,71 @@ def strip_unverified(day: str, request: Request):
 @router.post("/api/briefings/{day}/restore")
 def restore(day: str, request: Request):
     return _mutate(request.app.state.ctx, day, _apply_restore)
+
+
+def _guarded(ctx, fn):
+    """Run ``fn(conn)`` under the lock unless the workspace switched meanwhile."""
+    ctx.ensure_connection()
+    with ctx.lock:
+        if ctx.conn is None:
+            raise ApiError(409, "工作空间已切换")
+        try:
+            return fn(ctx.conn)
+        except briefing_archive.ArchiveError as e:
+            raise ApiError(e.status, e.message) from None
+
+
+@router.delete("/api/briefings/{day}")
+def delete_briefing(day: str, request: Request):
+    """彻底删除某天的晨报（连同历史版本），不可恢复。"""
+    ctx = request.app.state.ctx
+    with ctx.lock:
+        workspace_id = ctx.workspace_id
+    if service.is_running(workspace_id, day):
+        raise ApiError(409, "晨报正在生成，请稍后再删除")
+
+    def run(conn):
+        if not repo.delete(conn, day):
+            raise ApiError(404, "当天没有晨报")
+        service.mark_deleted(workspace_id, day)
+        return {"ok": True}
+
+    return _guarded(ctx, run)
+
+
+@router.post("/api/briefings/{day}/archive")
+def archive_briefing(day: str, request: Request):
+    """移入资料库归档区；归档前去掉所有未核实数字（硬性要求）。"""
+    ctx = request.app.state.ctx
+    with ctx.lock:
+        workspace_id = ctx.workspace_id
+    if service.is_running(workspace_id, day):
+        raise ApiError(409, "晨报正在生成，请稍后再归档")
+    return _guarded(ctx, lambda conn: briefing_archive.archive(conn, day))
+
+
+@router.get("/api/library/archive")
+def list_archive(request: Request, kind: str | None = None):
+    return _guarded(request.app.state.ctx, lambda conn: briefing_archive.list_items(conn, kind))
+
+
+@router.get("/api/library/archive/{item_id}")
+def get_archive_item(item_id: int, request: Request):
+    return _guarded(request.app.state.ctx, lambda conn: briefing_archive.get_item(conn, item_id))
+
+
+@router.post("/api/library/archive/{item_id}/restore")
+def restore_archive_item(item_id: int, request: Request):
+    return _guarded(request.app.state.ctx, lambda conn: briefing_archive.restore(conn, item_id))
+
+
+@router.delete("/api/library/archive/{item_id}")
+def delete_archive_item(item_id: int, request: Request):
+    def run(conn):
+        briefing_archive.remove(conn, item_id)
+        return {"ok": True}
+
+    return _guarded(request.app.state.ctx, run)
 
 
 @router.get("/api/templates/briefing")

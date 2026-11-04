@@ -152,3 +152,12 @@ def cn_clock(monkeypatch):
     c = _Clock()
     monkeypatch.setattr(clock, "_utcnow", lambda: clock.to_cn(c.now).astimezone(timezone.utc))
     return c
+
+
+@pytest.fixture(autouse=True)
+def _clear_deleted_briefings():
+    """删除晨报会记在进程内（本次运行不再自动生成）；测试之间不能串。"""
+    yield
+    from panel.briefing import service as briefing_service
+
+    briefing_service.clear_deleted()

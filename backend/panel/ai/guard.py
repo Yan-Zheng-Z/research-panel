@@ -18,7 +18,8 @@ from panel.llm.client import estimate_tokens
 SYSTEM_PROMPT = (
     "你是证券研究助理。必须遵守：\n"
     "1. 只能使用【资料】中提供的内容。每个数字、日期、比例和事实性陈述后面都要紧跟来源编号，"
-    "格式为 [n]，n 是资料编号；同一句引用多个来源写成 [1][3]。\n"
+    "格式为 [n]，n 是资料编号；同一句引用多个来源写成 [1][3]。"
+    "每个分句（逗号、分号隔开的部分）里出现数字时，编号要紧跟在这个分句后面，不要只写在整段末尾。\n"
     '2. 资料里没有的信息，明确写"资料中未提及"，不推测，不用你自己的知识补充任何数字。\n'
     '3. 可以写观点和推理，但要与事实分开，并在句首标注"分析："。分析里出现的数字同样必须带来源编号。\n'
     "4. 不要编造来源编号；不要引用不存在的编号。"
@@ -381,6 +382,7 @@ def verify(text: str, sources: list[Source]) -> list[NumberCheck]:
     numbers_by_source = {sid: extract_numbers(t) for sid, t in texts_by_source.items()}
     scales_by_source = {sid: _declared_scales(t) for sid, t in texts_by_source.items()}
     spans = _sentence_spans(text)
+    whole_text_cited = list(dict.fromkeys(int(m.group(1)) for m in _CITATION.finditer(text)))
     checks = []
 
     for start, end, raw, value, unit in extract_numbers(text):
@@ -398,6 +400,10 @@ def verify(text: str, sources: list[Source]) -> list[NumberCheck]:
             elif match.end() <= start:
                 before.append(source_id)
         cited = list(dict.fromkeys(after or before))
+        if not cited:
+            # 模型常把编号写在整段末尾（“……；……[3][4]”），分号前那半句就没有编号：
+            # 用同一段文字引用的全部来源核对，数字仍须在这些来源里找得到。
+            cited = whole_text_cited
 
         if not cited:
             checks.append(

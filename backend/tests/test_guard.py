@@ -216,3 +216,42 @@ def test_level_after_down_word_is_not_a_change():
     assert _statuses("持仓跌至1037.66吨[1]", src)["1037.66"] == "verified"
     idx = _market("收盘: 3990.5", title="上证指数")
     assert _statuses("上证跌破3990.5点[1]", idx)["3990.5点"] == "verified"
+
+
+def _fields_source(sid, title, fields):
+    return guard.Source(id=sid, kind="market", title=title, time="2026-11-04", text="", fields=fields)
+
+
+def test_clause_without_citation_uses_item_citations():
+    """2026-11-04 复盘：模型把编号写在整段末尾，分号前那半句没有编号；数字在同条引用的来源里都有。"""
+    text = (
+        "行业板块中半导体涨10.55%、贵金属涨10.08%，半导体净流入236.12亿；"
+        "白酒跌1.68%、饮料制造跌1.47% [103][104]"
+    )
+    sources = [
+        _fields_source(103, "行业板块涨跌幅排名", {"领涨1": "半导体 +10.55%", "领涨2": "贵金属 +10.08%",
+                                       "领跌1": "白酒 -1.68%", "领跌2": "饮料制造 -1.47%"}),
+        _fields_source(104, "行业资金流向排名", {"净流入1": "半导体 +236.12亿元"}),
+    ]
+    checks = guard.verify(text, sources)
+    assert [(c.raw, c.status) for c in checks] == [
+        ("10.55%", "verified"),
+        ("10.08%", "verified"),
+        ("236.12亿", "verified"),
+        ("1.68%", "verified"),
+        ("1.47%", "verified"),
+    ]
+    assert checks[0].cited == [103, 104]
+
+
+def test_item_citation_fallback_still_rejects_numbers_not_in_sources():
+    text = "半导体涨12.3%；白酒跌1.68% [103]"
+    sources = [_fields_source(103, "行业板块涨跌幅排名", {"领涨1": "半导体 +10.55%", "领跌1": "白酒 -1.68%"})]
+    checks = {c.raw: c for c in guard.verify(text, sources)}
+    assert checks["12.3%"].status == "unverified"
+    assert checks["12.3%"].reason == guard.REASON_NOT_FOUND
+    assert checks["1.68%"].status == "verified"
+
+
+def test_system_prompt_asks_citation_in_every_clause():
+    assert "每个分句" in guard.SYSTEM_PROMPT

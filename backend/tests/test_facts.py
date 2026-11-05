@@ -103,3 +103,23 @@ def test_fill_replaces_a_wrong_number_written_before_placeholder():
 def test_fill_keeps_model_number_with_space_before_placeholder():
     text, _ = facts.fill("涨跌幅 0.83% 〔F92-2〕", [_gold()])
     assert text == "涨跌幅 0.83%[92]"
+
+
+def _inventory():
+    return Source(id=7, kind="macro", title="COMEX黄金库存", time=None, text="",
+                  fields={"事件": "COMEX黄金库存", "公布": "231246.7", "前值": "231413.18"})
+
+
+def test_fill_normalizes_bracket_citations():
+    """模型把出处写成〔7〕：按 [7] 处理，不再把编号当成无出处数字删掉（2026-11-05）。"""
+    text, _ = facts.fill("均与资料〔7〕、〔8〕一致", [_inventory()])
+    assert text == "均与资料[7]、[8]一致"
+
+
+def test_fill_drops_placeholder_used_as_trailing_citation():
+    """句末又写一遍〔F编号〕当出处：同一数值和出处前文已有，不再重复填数（2026-11-05）。"""
+    text, removed = facts.fill(
+        "库存降至〔F7-1〕、低于前值〔F7-2〕，需关注库存去化的扰动〔F7-1〕〔F7-2〕", [_inventory()]
+    )
+    assert text == "库存降至231246.7[7]、低于前值231413.18[7]，需关注库存去化的扰动"
+    assert removed == 0

@@ -6,6 +6,7 @@
 """
 
 import copy
+import re
 
 from panel.ai import facts, guard
 from panel.ai.consistency import cited_ids
@@ -47,8 +48,29 @@ def _clean_text(
     """Return ``(cleaned text, checks of the cleaned text, numbers removed)``."""
     # 先把模型写的〔F编号〕换成程序数值 + 来源编号（数字由程序填写，Q52–Q54）
     text, unknown = facts.fill(text, list(by_id.values()))
+    text, dropped = _drop_clauses_citing_missing(text, by_id)
     cleaned, checks, removed = _verify_and_strip(text, by_id, fallback)
-    return cleaned, checks, removed + unknown
+    return cleaned, checks, removed + unknown + dropped
+
+
+_CLAUSE = re.compile(r"[^，,；;。！？\n]*[，,；;。！？\n]?")
+
+
+def _drop_clauses_citing_missing(text: str, by_id: dict[int, guard.Source]) -> tuple[str, int]:
+    """引用了不存在的来源编号的分句是编造的：整句删掉，而不只是删其中的数字（Q60）。
+
+    Returns ``(text, numbers removed with the dropped clauses)``.
+    """
+    if not by_id or not cited_ids(text):
+        return text, 0
+    kept, dropped = [], 0
+    for clause in _CLAUSE.findall(text):
+        if clause and any(i not in by_id for i in cited_ids(clause)):
+            dropped += len(guard.extract_numbers(clause))
+            continue
+        kept.append(clause)
+    out = "".join(kept)
+    return (out.rstrip("，,；;、") if out != text else text), dropped
 
 
 def _verify_and_strip(
@@ -93,6 +115,9 @@ def clean_content(content: dict, sources) -> dict:
     for item in (out.get("highlights") or {}).get("items") or []:
         fix(item, "text")
         fix(item, "consistency_reason", store_checks=False, fallback=cited_ids(item.get("text") or ""))
+    if isinstance(out.get("highlights"), dict) and out["highlights"].get("items"):
+        # 整条都是编造的（分句全部引用不存在的来源）：不显示空要点
+        out["highlights"]["items"] = [i for i in out["highlights"]["items"] if (i.get("text") or "").strip()]
     for holding in out.get("holdings") or []:
         for news in holding.get("news") or []:
             fix(news, "impact")

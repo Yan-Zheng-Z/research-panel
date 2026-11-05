@@ -131,3 +131,12 @@ def test_clean_without_placeholders_unchanged():
     first = clean_record(_record(_content()))
     again = clean_record(first)
     assert again["content"] == first["content"]
+
+
+def test_clause_citing_missing_source_is_dropped():
+    """引用不存在的来源的分句是编造的：整句删掉，而不只是删数字（2026-11-05）。"""
+    out = clean_record(_placeholder_record(
+        "电网设备板块早盘异动，顺钠股份涨停[106]；半导体〔F103-1〕领涨，分析：板块催化延续"))
+    item = out["content"]["highlights"]["items"][0]
+    assert item["text"] == "电网设备板块早盘异动，半导体+10.55%[103]领涨，分析：板块催化延续"
+    assert "106" not in item["text"]

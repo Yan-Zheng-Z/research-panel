@@ -457,8 +457,11 @@ def test_briefing_end_to_end_anti_hallucination(
     assert saved["verification"] == {"total": 4, "verified": 4, "unverified": 0, "removed": 5}
     saved_items = saved["highlights"]["items"]
     assert saved_items[0]["text"] == HIGHLIGHTS[0]
-    for item, bad in zip(saved_items[1:], ("20.54 亿元", "50000", "700 亿元")):
+    for item, bad in zip(saved_items[1:], ("20.54 亿元", "50000")):
         assert guard.DELETED_MARK in item["text"] and bad not in item["text"]
+    # 第 4 条只引用了不存在的来源 [999]：整句删掉，空要点不显示（Q60）
+    assert len(saved_items) == 3
+    assert all("700 亿元" not in item["text"] for item in saved_items)
     saved_news = saved["holdings"][0]["news"]
     assert saved_news[0]["impact"] == IMPACTS[1]
     assert guard.DELETED_MARK in saved_news[1]["impact"] and "9 亿元" not in saved_news[1]["impact"]

@@ -95,7 +95,7 @@ it('stripped 文本替换原文', () => {
   expect(screen.queryByText('3.5%')).toBeNull()
 })
 
-it('复核不一致时整条标黄并显示理由', () => {
+it('复核不一致时左侧细边标出并显示理由（不用黄底）', () => {
   render(
     <AiText
       text="科技股估值偏高 [1]"
@@ -106,6 +106,7 @@ it('复核不一致时整条标黄并显示理由', () => {
     />,
   )
   const block = screen.getByTestId('highlight-inconsistent')
-  expect(block).toHaveStyle({ backgroundColor: '#fffbe6', color: '#3b2f00' })
+  expect(block).toHaveStyle({ borderLeft: '3px solid rgba(250, 173, 20, 0.6)' })
+  expect(block).not.toHaveStyle({ backgroundColor: '#fffbe6' })
   expect(screen.getByText(/资料未提及估值水平/)).toBeInTheDocument()
 })

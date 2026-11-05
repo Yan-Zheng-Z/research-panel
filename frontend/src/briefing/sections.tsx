@@ -193,9 +193,17 @@ export function AngleCards({ angles, sources }: { angles: Angle[] | undefined; s
   )
 }
 
-export function MoreFold({ children, label = '更多' }: { children: ReactNode; label?: string }) {
+export function MoreFold({
+  children,
+  label = '更多',
+  section = "more",
+}: {
+  children: ReactNode
+  label?: string
+  section?: string | null
+}) {
   return (
-    <section data-section="more" style={{ marginBottom: 20 }}>
+    <section data-section={section ?? undefined} style={{ marginBottom: 20 }}>
       <Collapse ghost items={[{ key: 'more', label, children }]} />
     </section>
   )

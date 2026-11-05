@@ -163,7 +163,8 @@ def test_reading_a_briefing_never_shows_unverified_numbers(ctx, client):
     item = record["content"]["highlights"]["items"][0]
     news = record["content"]["holdings"][0]["news"][0]
     assert item["text"] == "营收 " + guard.DELETED_MARK + "，来源 [1]。"
-    assert news["impact"] == "毛利 " + guard.DELETED_MARK + "，来源 [2]。"
+    # 来源 [2] 不存在：引用它的分句整句删掉（Q60），无出处的数字照旧删除
+    assert news["impact"] == "毛利 " + guard.DELETED_MARK
     assert item["checks"] == [] and news["checks"] == []
     with ctx.lock:  # 库里的原记录不改，留作追溯
         assert repo.get(ctx.conn, DAY)["content"]["highlights"]["items"][0]["text"] == HL_TEXT

@@ -509,11 +509,14 @@ it('未核实数字标红并显示原因', async () => {
   expect(mark).toHaveStyle({ color: '#cf1322' })
 })
 
-it('复核不一致的要点标黄', async () => {
+it('复核未通过的要点收进默认折叠的区域', async () => {
+  const user = userEvent.setup()
   renderPage()
-  const block = await screen.findByTestId('highlight-inconsistent')
-  expect(block).toHaveStyle({ backgroundColor: '#fffbe6' })
-  expect(screen.getByText(/资料未提及估值水平/)).toBeInTheDocument()
+  const fold = await screen.findByText(/复核未通过的要点（1）/)
+  expect(screen.queryByText(/资料未提及估值水平/)).toBeNull()
+  await user.click(fold)
+  expect(await screen.findByText(/资料未提及估值水平/)).toBeInTheDocument()
+  expect(screen.getByTestId('highlight-inconsistent')).toBeInTheDocument()
 })
 
 it('大模型关闭时 AI 板块显示原因，数据板块照常', async () => {

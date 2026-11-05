@@ -110,12 +110,10 @@ export function AiText({
   const blockStyle =
     consistent === false
       ? {
+          // 不用整块黄底（深色主题下刺眼，用户 2026-11-05）：左侧细边 + 原文字颜色
           display: 'block',
-          backgroundColor: '#fffbe6',
-          // 深色主题下页面文字是浅色；黄底必须配深色文字才可读
-          color: '#3b2f00',
-          padding: '6px 8px',
-          borderRadius: 6,
+          borderLeft: '3px solid rgba(250, 173, 20, 0.6)',
+          paddingLeft: 8,
         }
       : undefined
 
@@ -128,7 +126,7 @@ export function AiText({
         <Fragment key={index}>{node}</Fragment>
       ))}
       {consistent === false && consistencyReason && (
-        <span style={{ display: 'block', color: '#8c6d1f', fontSize: 12, marginTop: 4 }}>
+        <span className="g-muted" style={{ display: 'block', fontSize: 12, marginTop: 4 }}>
           复核不一致：{consistencyReason}
         </span>
       )}

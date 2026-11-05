@@ -290,24 +290,29 @@ function KpiBar({ record }: { record: BriefingRecord }) {
 
 export function Highlights({ record }: { record: BriefingRecord }) {
   const section = record.content.highlights
+  const render = (item: (typeof section.items)[number], index: number) => (
+    <div key={index} style={{ marginBottom: 8, lineHeight: 1.6 }}>
+      <AiText
+        text={item.text}
+        checks={item.checks}
+        sources={record.sources}
+        strippedText={item.stripped_text}
+        consistent={item.consistent}
+        consistencyReason={item.consistency_reason}
+      />
+    </div>
+  )
+  // 复核未通过的要点不和正常要点放在一起：收进默认折叠的区域（用户 2026-11-05）
+  const passed = section.items.filter((item) => item.consistent !== false)
+  const failed = section.items.filter((item) => item.consistent === false)
   return (
     <section style={{ marginBottom: 20 }}>
       <h3 data-section="highlights" style={{ margin: '0 0 8px' }}>
         今日要点
       </h3>
       <SectionError error={section.error} />
-      {section.items.map((item, index) => (
-        <div key={index} style={{ marginBottom: 8, lineHeight: 1.6 }}>
-          <AiText
-            text={item.text}
-            checks={item.checks}
-            sources={record.sources}
-            strippedText={item.stripped_text}
-            consistent={item.consistent}
-            consistencyReason={item.consistency_reason}
-          />
-        </div>
-      ))}
+      {passed.map(render)}
+      {failed.length > 0 && <MoreFold label={`复核未通过的要点（${failed.length}）`} section={null}>{failed.map(render)}</MoreFold>}
     </section>
   )
 }

@@ -11,6 +11,7 @@ import re
 from panel.ai import guard
 
 PLACEHOLDER = re.compile(r"〔F(\d+)-(\d+)〕")
+_BRACKET_CITATION = re.compile(r"〔(\d+)〕")
 
 # 紧跟这些词时去掉同方向的多余符号：“涨〔F〕”→“涨10.55%”，“跌〔F〕”→“跌1.68%”（Q54）
 _UP_WORDS = ("涨", "上涨", "升", "上升", "增", "增长", "流入", "净流入")
@@ -77,8 +78,14 @@ def _unsign(raw: str, before: str) -> str:
 
 
 def fill(text: str, sources: list[guard.Source]) -> tuple[str, int]:
-    """Replace every placeholder with ``raw[sid]``; drop unknown ones. Returns ``(text, removed)``."""
-    if not text or "〔F" not in text:
+    """Replace every placeholder with ``raw[sid]``; drop unknown ones. Returns ``(text, removed)``.
+
+    Also normalizes ``〔7〕`` citations to ``[7]`` (the model sometimes copies the bracket style).
+    """
+    if not text:
+        return text, 0
+    text = _BRACKET_CITATION.sub(r"[\1]", text)
+    if "〔F" not in text:
         return text, 0
     table = {}
     for source in sources or []:
@@ -94,8 +101,12 @@ def fill(text: str, sources: list[guard.Source]) -> tuple[str, int]:
             removed += 1
             continue
         raw, sid = found
-        acc = _drop_trailing_number(acc)
         citation = f"[{sid}]"
+        trimmed = _drop_trailing_number(acc)
+        if trimmed == acc and (raw + citation in acc or raw.lstrip("+-") + citation in acc):
+            # 模型把〔F编号〕当句末出处又写一遍：这个数值和出处前文已有，不再重复填数
+            continue
+        acc = trimmed
         already = text.startswith(citation, last)
         acc += _unsign(raw, acc) + ("" if already else citation)
     return acc + text[last:], removed

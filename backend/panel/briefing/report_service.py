@@ -128,6 +128,26 @@ def _finish_with_snapshot(ctx, day: str, kind: str, expected_ws: str, record: di
         return True
 
 
+def _previous_trading_day(conn, day: str) -> str:
+    calendar = load_calendar(conn)
+    return calendar.last_trading_day(date.fromisoformat(day) - timedelta(days=1)).isoformat()
+
+
+def _earlier(conn, day: str, kind: str) -> dict:
+    """Earlier records whose watch items this report reviews (caller holds ``ctx.lock``).
+
+    午报回看晨报的“盘中待验证”和上一交易日复盘的“明日关注”（早上没有盘中数据，
+    验证不了复盘的观察点，Q57）；复盘回看晨报和午报。
+    """
+    return {
+        "morning": repo.get(conn, day),
+        "midday": reports_repo.get(conn, day, "midday") if kind == "close" else None,
+        "previous_close": (
+            reports_repo.get(conn, _previous_trading_day(conn, day), "close") if kind == "midday" else None
+        ),
+    }
+
+
 def next_trading_day(calendar, today: date) -> date:
     day = today + timedelta(days=1)
     for _ in range(30):
@@ -192,10 +212,7 @@ def _run(ctx, day: str, kind: str, expected_ws: str, state: dict, now: datetime)
                     return
                 settings = settings_store.get_all(ctx.conn)
                 template = repo.get_template(ctx.conn)
-                earlier = {
-                    "morning": repo.get(ctx.conn, day),
-                    "midday": reports_repo.get(ctx.conn, day, "midday") if kind == "close" else None,
-                }
+                earlier = _earlier(ctx.conn, day, kind)
             earlier = {
                 origin: (clean.clean_record(rec) if rec is not None else None)
                 for origin, rec in earlier.items()

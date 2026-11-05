@@ -497,30 +497,6 @@ def strip_foreign_markers(text: str) -> str:
     return _FOREIGN_MARKER.sub("", text).strip()
 
 
-def _previous_close_watch(ctx, today) -> list[str]:
-    """Watch-item texts of the previous trading day's close report (empty when none)."""
-    from panel.briefing import reports_repo
-    from panel.market.calendar import load_calendar
-
-    with ctx.lock:
-        if ctx.conn is None:
-            return []
-        calendar = load_calendar(ctx.conn)
-        previous = calendar.last_trading_day(today - timedelta(days=1))
-        record = reports_repo.get(ctx.conn, previous.isoformat(), "close")
-    if record is None or record.get("status") == "running":
-        return []
-    watch = (record.get("content") or {}).get("watch") or {}
-    texts = []
-    for item in watch.get("items") or []:
-        text = item.get("text") if isinstance(item, dict) else None
-        if isinstance(text, str) and text.strip():
-            cleaned = strip_foreign_markers(text)
-            if cleaned:
-                texts.append(cleaned)
-    return texts
-
-
 def _is_trading_day(ctx, today) -> bool:
     from panel.market.calendar import load_calendar
 
@@ -620,7 +596,8 @@ def run(
 
     today = collected.window_end.date()
     want_watch = _is_trading_day(ctx, today)
-    review_items = _previous_close_watch(ctx, today) if want_watch else []
+    # 晨报不回看上一交易日复盘：早上没有盘中数据，改由午报回看（Q57）
+    review_items: list[str] = []
 
     headline = None
     focus = {"items": [], "error": None}

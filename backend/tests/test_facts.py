@@ -82,3 +82,24 @@ def test_fill_keeps_sign_after_neutral_words():
     for word in ("涨跌", "止跌", "止涨"):
         text, _ = facts.fill(f"白酒{word}〔F103-3〕", [_src()])
         assert text == f"白酒{word}-1.68%[103]"
+
+
+def _gold():
+    return Source(id=92, kind="market", title="COMEX黄金", time=None, text="",
+                  fields={"时间": "2026-11-05 09:11", "最新价": 4106.687, "涨跌幅": "0.83%"})
+
+
+def test_fill_does_not_duplicate_number_the_model_already_wrote():
+    """2026-11-05 晨报：模型照抄“数值〔F编号〕”，填完变成 4106.6874106.687 被误删。"""
+    text, removed = facts.fill("COMEX黄金升至4106.687〔F92-1〕，涨跌幅0.83%〔F92-2〕", [_gold()])
+    assert (text, removed) == ("COMEX黄金升至4106.687[92]，涨跌幅0.83%[92]", 0)
+
+
+def test_fill_replaces_a_wrong_number_written_before_placeholder():
+    text, _ = facts.fill("COMEX黄金升至4100〔F92-1〕", [_gold()])
+    assert text == "COMEX黄金升至4106.687[92]"
+
+
+def test_fill_keeps_model_number_with_space_before_placeholder():
+    text, _ = facts.fill("涨跌幅 0.83% 〔F92-2〕", [_gold()])
+    assert text == "涨跌幅 0.83%[92]"

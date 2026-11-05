@@ -85,18 +85,27 @@ def fill(text: str, sources: list[guard.Source]) -> tuple[str, int]:
         for placeholder, raw in facts_of(source):
             table[placeholder] = (raw, source.id)
 
-    out, last, removed = [], 0, 0
+    acc, last, removed = "", 0, 0
     for match in PLACEHOLDER.finditer(text):
-        out.append(text[last : match.start()])
+        acc += text[last : match.start()]
         last = match.end()
         found = table.get(match.group(0))
         if found is None:
             removed += 1
             continue
         raw, sid = found
-        before = "".join(out)
+        acc = _drop_trailing_number(acc)
         citation = f"[{sid}]"
         already = text.startswith(citation, last)
-        out.append(_unsign(raw, before) + ("" if already else citation))
-    out.append(text[last:])
-    return "".join(out), removed
+        acc += _unsign(raw, acc) + ("" if already else citation)
+    return acc + text[last:], removed
+
+
+def _drop_trailing_number(before: str) -> str:
+    """模型常照抄“数值〔F编号〕”：占位符前紧挨着的那个数字（抄对抄错都一样）由程序数值取代。"""
+    stripped = before.rstrip()
+    window = stripped[-40:]
+    numbers = guard.extract_numbers(window)
+    if numbers and numbers[-1][1] == len(window) and numbers[-1][4] != "date":
+        return stripped[: len(stripped) - len(window) + numbers[-1][0]]
+    return before

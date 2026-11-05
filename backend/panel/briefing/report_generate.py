@@ -213,13 +213,16 @@ def run(
     all_sources = section_sources(kind, collected, market)
     by_id = {source.id: source for source in all_sources}
 
-    # review items: earlier watch texts (close also looks back at the midday report)
+    # review items: earlier watch texts. Midday reviews the previous close's 明日关注 and the
+    # morning's 盘中待验证 (Q57); close reviews morning and midday.
     review_items: list[str] = []
     review_from: list[str] = []
-    for origin in ("morning", "midday") if close else ("morning",):
+    origins = (("morning", "morning"), ("midday", "midday")) if close else (
+        ("previous_close", "close"), ("morning", "morning"))
+    for origin, label in origins:
         for text in _watch_texts((earlier or {}).get(origin)):
             review_items.append(text)
-            review_from.append(origin)
+            review_from.append(label)
 
     angle_keys = list(ANGLES) if close else ["sectors"]
     headline = None

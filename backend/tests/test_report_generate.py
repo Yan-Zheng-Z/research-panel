@@ -294,3 +294,13 @@ def test_close_report_with_placeholder_answers(ctx, monkeypatch):
     assert [ch["status"] for ch in sectors["analysis"]["checks"]] == ["verified"]
     assert saved["headline"]["text"] == f"半导体涨3.20%[{sid}]领涨"
     assert "〔F" not in json.dumps(saved, ensure_ascii=False)
+
+
+def test_midday_reviews_previous_close_and_morning(ctx, monkeypatch):
+    c, _ = _go(ctx, monkeypatch, "midday", earlier={
+        "morning": _record(watch=["晨报待验证"]), "midday": None,
+        "previous_close": _record(watch=["昨日明日关注[7]"]),
+    })
+    items = c["review"]["items"]
+    assert [i["from"] for i in items] == ["close", "morning"]
+    assert items[0]["text"] == "昨日明日关注"

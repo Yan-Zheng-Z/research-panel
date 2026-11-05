@@ -1092,25 +1092,16 @@ def _save_close(ctx, day, watch):
         )
 
 
-def test_morning_reviews_previous_close_watch(llm_ctx, monkeypatch):
+def test_morning_does_not_review_previous_close(llm_ctx, monkeypatch):
+    """早上没有盘中数据，验证不了复盘的“明日关注”：改由午报回看（用户 2026-11-05，Q57）。"""
     llm_ctx.ensure_connection()
     _save_close(llm_ctx, "2026-10-29", ["看北向资金回流", "看消费板块修复"])
-    obj = {
-        "headline": "标题[1]",
-        "highlights": ["要点[1]"],
-        "watch": [],
-        "review": [
-            {"index": 1, "verdict": "应验", "reason": "北向净流入[1]"},
-            {"index": 2, "verdict": "无法判断", "reason": "资料不足[1]"},
-        ],
-    }
-    monkeypatch.setattr(llm_client, "chat", FakeChat(summary_obj=obj))
+    fake = FakeChat(summary_obj={"headline": "标题[1]", "highlights": ["要点[1]"], "watch": [], "review": []})
+    monkeypatch.setattr(llm_client, "chat", fake)
     content = run(llm_ctx, _morning_collected(), _template(), _settings(llm_ctx), "sk-test-000000000000")
-    items = content["review"]["items"]
-    assert len(items) == 2
-    assert all(item["from"] == "close" for item in items)
-    assert items[0]["text"] == "看北向资金回流" and items[0]["verdict"] == "应验"
-    assert items[0]["reason"]["text"] == "北向净流入[1]"
+    assert content["review"] == {"items": [], "error": None}
+    prompt = [m for scene, m in fake.calls if scene == "briefing.highlights"][0][-1]["content"]
+    assert "此前的待验证事项" not in prompt
 
 
 def test_morning_review_empty_without_previous_close(llm_ctx, monkeypatch):
@@ -1142,17 +1133,6 @@ def test_verification_counts_new_ai_texts(llm_ctx, monkeypatch):
     collected.sources[0] = _source(1, title="美股收涨", text="道指 上涨 1 元", kind="market")
     content = run(llm_ctx, collected, _template(), _settings(llm_ctx), "sk-test-000000000000")
     assert content["verification"]["total"] == 1
-
-
-def test_morning_review_strips_foreign_markers(llm_ctx, monkeypatch):
-    llm_ctx.ensure_connection()
-    _save_close(llm_ctx, "2026-10-29", ["看北向资金回流[3]"])
-    fake = FakeChat(summary_obj={"headline": "标题[1]", "highlights": ["要点[1]"], "watch": [], "review": []})
-    monkeypatch.setattr(llm_client, "chat", fake)
-    content = run(llm_ctx, _morning_collected(), _template(), _settings(llm_ctx), "sk-test-000000000000")
-    prompt = [m for scene, m in fake.calls if scene == "briefing.highlights"][0][-1]["content"]
-    assert "看北向资金回流" in prompt and "回流[3]" not in prompt
-    assert content["review"]["items"][0]["text"] == "看北向资金回流"
 
 
 def test_morning_review_skipped_on_non_trading_day(llm_ctx, monkeypatch):

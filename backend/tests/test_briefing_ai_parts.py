@@ -199,3 +199,11 @@ def test_all_sources_trimmed_skips_model(ctx, monkeypatch):
     a = ai_parts.angle_analysis(ctx, "k", "q", big, model=None, usage=_Usage())
     assert a["error"] == "没有可用于生成要点的资料"
     assert fake.scenes == []
+
+
+def test_summary_prompt_asks_judgement_not_data_lists():
+    from panel.briefing import ai_parts as ap
+
+    msgs = ap._summary_messages([], 3, False, [], [])
+    assert ap.SUMMARY_STYLE in msgs[-1]["content"]
+    assert "不要罗列行情数据" in ap.SUMMARY_STYLE

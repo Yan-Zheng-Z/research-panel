@@ -299,3 +299,19 @@ def test_midday_snapshot_written_in_window(ctx, monkeypatch):
 def test_empty_content_close_tomorrow_shape():
     content = rs._empty_content("close", "失败")
     assert content["tomorrow"] == {"macro": [], "error": "失败"}
+
+
+def test_midday_earlier_includes_previous_close(ctx, monkeypatch):
+    from panel.briefing import report_service as rs
+
+    seen = {}
+    monkeypatch.setattr(rs, "_previous_trading_day", lambda conn, day: "2026-11-03")
+    monkeypatch.setattr(rs.reports_repo, "get", lambda conn, day, kind: {"day": day, "kind": kind, "content": {}, "sources": []}
+                        if (day, kind) == ("2026-11-03", "close") else None)
+    ctx.ensure_connection()
+    with ctx.lock:
+        earlier = rs._earlier(ctx.conn, "2026-11-04", "midday")
+    seen.update(earlier)
+    assert seen["previous_close"]["day"] == "2026-11-03"
+    with ctx.lock:
+        assert rs._earlier(ctx.conn, "2026-11-04", "close")["previous_close"] is None

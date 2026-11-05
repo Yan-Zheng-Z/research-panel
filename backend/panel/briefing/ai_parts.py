@@ -31,6 +31,11 @@ SUMMARY_MAX_TOKENS = 1500
 DIRECTIONS = ("利好", "利空", "中性")
 VERDICTS = ("应验", "未应验", "无法判断")
 NO_SOURCES = "没有可用于生成要点的资料"
+# 行情数字页面上方已单独显示：要点写判断和影响，不罗列数据（用户 2026-11-05）
+SUMMARY_STYLE = (
+    "要点写判断、原因和对板块或持仓的影响，不要罗列行情数据（行情数字页面上已单独显示）；"
+    "每条最多引用 1 到 2 个关键数字，引用时只写〔F编号〕。"
+)
 
 
 class _NothingToSend(Exception):
@@ -241,7 +246,7 @@ def _summary_messages(
             '"review": [{"index": 序号, "verdict": "应验" 或 "未应验" 或 "无法判断", '
             '"reason": "依据，带来源编号"}]'
         )
-    parts = [head + "。"]
+    parts = [head + "。", SUMMARY_STYLE]
     if extra_context:
         parts.append("补充背景：\n" + "\n".join(f"- {line}" for line in extra_context))
     if review_items:

@@ -69,7 +69,7 @@ def get_portfolio(request: Request):
     today = today_cn()
     with ctx.lock:
         cur = portfolio.current_values(ctx.conn, today)
-        series = portfolio.daily_series(ctx.conn, today, cur)
+        series = portfolio.daily_series(ctx.conn, today, cur, include_live=True)
         data = {
             "summary": portfolio.summary(ctx.conn, today, cur, series),
             "series": series,

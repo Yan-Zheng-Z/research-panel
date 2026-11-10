@@ -249,7 +249,7 @@ def test_live_point_appended_after_last_cached_day(conn, stock):
         "price": 9.9, "prev_close": 9.0, "change": 0.9, "time": "2026-11-06 10:00:00",
     }, "test")
     day = date(2026, 11, 6)
-    pts = portfolio.daily_series(conn, day)["points"]
+    pts = portfolio.daily_series(conn, day, include_live=True)["points"]
     assert pts[-1]["date"] == "2026-11-06" and pts[-1]["value"] == 990.0
     assert pts[-1]["index"] == pytest.approx(0.99, abs=1e-6)
     assert portfolio.summary(conn, day)["total_value"] == pts[-1]["value"]
@@ -258,7 +258,7 @@ def test_live_point_appended_after_last_cached_day(conn, stock):
 def test_no_live_point_without_todays_quote(conn, stock):
     _buy(conn, stock, 1, "2026-11-02", "100", "10")
     store.put_block(conn, "stock", "600000", "quote", {"price": 9.0, "change": -3.0, "time": "2026-11-05 15:00:00"}, "test")
-    pts = portfolio.daily_series(conn, date(2026, 11, 7))["points"]  # weekend: no quote today
+    pts = portfolio.daily_series(conn, date(2026, 11, 7), include_live=True)["points"]  # weekend: no quote today
     assert pts[-1]["date"] == "2026-11-05"
 
 
@@ -289,3 +289,46 @@ def test_empty_ledger(conn):
     assert s["max_drawdown"] is None
     assert portfolio.allocation(conn, TODAY) == {"by_kind": [], "by_account": []}
     assert portfolio.daily_series(conn, TODAY)["points"] == []
+
+
+def _live_quote(conn, code, price, day="2026-11-06", kind="stock"):
+    store.put_block(conn, kind, code, "quote", {"price": price, "change": 0.1, "time": f"{day} 10:00:00"}, "test")
+
+
+def test_live_point_only_when_asked(conn, stock):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    _live_quote(conn, "600000", 9.9)
+    day = date(2026, 11, 6)
+    assert portfolio.daily_series(conn, day)["points"][-1]["date"] == "2026-11-05"  # alerts / reports
+    assert portfolio.daily_series(conn, day, include_live=True)["points"][-1]["date"] == "2026-11-06"
+
+
+def test_live_point_values_holdings_like_the_curve(conn, stock):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    _live_quote(conn, "600000", 9.9)
+    nokline = _inst(conn, "stock", "600009", "无K线")
+    _buy(conn, nokline, 1, "2026-11-02", "100", "5")
+    _live_quote(conn, "600009", 50.0)  # quote only: the curve values it at cost, so must the live point
+    pts = portfolio.daily_series(conn, date(2026, 11, 6), include_live=True)["points"]
+    assert pts[-2]["value"] == 900.0 + 500.0
+    assert pts[-1]["date"] == "2026-11-06" and pts[-1]["value"] == 990.0 + 500.0
+
+
+def test_no_live_point_when_etf_curve_uses_nav(conn):
+    e = _inst(conn, "etf", "510300", "沪深300ETF")
+    store.put_block(conn, "etf", "510300", "nav", [
+        {"date": "2026-11-04", "unit": 4.0, "acc": 4.0}, {"date": "2026-11-05", "unit": 4.4, "acc": 4.4},
+    ], "test")
+    _buy(conn, e, 1, "2026-11-04", "100", "4")
+    _live_quote(conn, "510300", 5.0, kind="etf")  # market price vs NAV: different pricing, no fake jump
+    pts = portfolio.daily_series(conn, date(2026, 11, 6), include_live=True)["points"]
+    assert pts[-1]["date"] == "2026-11-05"
+
+
+def test_no_live_point_on_non_trading_day(conn, stock):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    _live_quote(conn, "600000", 9.9)
+    store.put_block(conn, "market", "", "trade_calendar",
+                    ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-09"], "test")  # 11-06 closed
+    pts = portfolio.daily_series(conn, date(2026, 11, 6), include_live=True)["points"]
+    assert pts[-1]["date"] == "2026-11-05"

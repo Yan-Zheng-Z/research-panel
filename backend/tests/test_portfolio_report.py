@@ -328,3 +328,18 @@ def test_verification_counts_each_number_once(ctx, monkeypatch, seven):
     per_part += sum(len(i.get("checks") or []) for i in content["watch"]["items"])
     per_part += len((content["headline"] or {}).get("checks") or [])
     assert content["verification"]["total"] == per_part
+
+
+def test_report_numbers_ignore_live_point(ctx):
+    ctx.ensure_connection()
+    with ctx.lock:
+        iid = _inst(ctx.conn, "600001", "甲")
+        rows = [{"date": d, "close": 10.0} for d in [BASE_DAY] + DAYS[:-1]]  # no close for END yet
+        store.put_block(ctx.conn, "stock", "600001", "kline", rows, "test")
+        ledger.add_tx(ctx.conn, iid, 1, Tx(type="BUY", trade_date=date(2026, 10, 1),
+                                           quantity=Decimal("100"), price=Decimal("10")))
+        store.put_block(ctx.conn, "stock", "600001", "quote",
+                        {"price": 12.0, "change": 2.0, "time": f"{DAYS[-1]} 14:00:00"}, "test")
+        numbers = pr._series_numbers(ctx.conn, START, END)
+    assert numbers["end_value"] == 1000.0  # last real close, not the intraday quote
+    assert numbers["portfolio"] == pytest.approx(0.0)

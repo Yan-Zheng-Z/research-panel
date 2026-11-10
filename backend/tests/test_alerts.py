@@ -401,3 +401,13 @@ def test_daily_move_for_fund_estimate_and_etf(ctx, conn):
 
 def test_attempts_reset_between_tests():
     assert alerts._attempts == {}
+
+
+def test_intraday_dip_does_not_fire_drawdown_alert(ctx, conn):
+    i = _inst(conn, "stock", "600001", "某股")
+    _buy(conn, i, day="2026-11-02")
+    store.put_block(conn, "stock", "600001", "kline",
+                    [{"date": d, "close": 10.0} for d in ("2026-11-02", "2026-11-03", "2026-11-04")], "t")
+    _quote(conn, "600001", 8.0, -2.0)  # today intraday -20%, beyond the 15% drawdown threshold
+    alerts.check(ctx, TODAY)
+    assert not any(r.startswith("drawdown") for r in _rules(conn))

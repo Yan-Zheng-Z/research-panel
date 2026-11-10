@@ -8,6 +8,7 @@ from datetime import date
 
 from panel.archive import datasets, metrics
 from panel.data import store
+from panel.market import calendar as cal
 from panel.ledger import repo as ledger_repo
 from panel.ledger.positions import Tx, compute_position
 
@@ -189,14 +190,40 @@ def _step(index: float, prev_value: float | None, value: float, flow: float) -> 
     return index
 
 
-def daily_series(conn, today: date, cur: list[dict] | None = None) -> dict:
+def _live_value(conn, today: date, cur: list[dict] | None, curve_ds: dict) -> tuple[float, float] | None:
+    """(市值, 成本) of today's live point, each holding priced the way the curve prices it:
+    no price history → cost; kline → quote; fund NAV → estimate / NAV. None when nothing is
+    live today, or a holding's live price would not match its curve pricing (ETF on NAV)."""
+    if cur is None:
+        cur = current_values(conn, today)
+    value = cost = 0.0
+    live = False
+    for c in cur:
+        inst = c["instrument"]
+        ds = curve_ds.get(inst["id"])
+        cost += c["cost"]
+        if ds is None:
+            value += c["cost"]  # the curve has no prices for it: valued at cost
+            continue
+        if ds == "nav" and inst["kind"] != "fund" and c["price_kind"] == "quote" and c["today_change"] is not None:
+            return None  # market quote vs NAV curve: a fake jump, so no live point
+        value += c["value"]
+        if c["today_change"] is not None and c["price_kind"] in ("quote", "estimate"):
+            live = True
+    return (value, cost) if live else None
+
+
+def daily_series(conn, today: date, cur: list[dict] | None = None, include_live: bool = False) -> dict:
     """points 的 value/cost/pnl 是市值口径；index 是剔除资金进出的时间加权指数（起点 1.0）。
-    start 是 date；benchmark 的 value 与 index 同口径。缓存之后今天已有实时价时，
-    末尾追加今天的点（live=True）。cur 可传入已算好的 current_values。"""
+    start 是 date；benchmark 的 value 与 index 同口径。只用真实收盘 / 净值数据。
+    include_live=True（只给界面显示）时，今天是交易日、缓存之后已有实时价，末尾追加今天的点
+    （live=True）；提醒和周报 / 月报不用它。cur 可传入已算好的 current_values。"""
     pairs = []  # (instrument, steps, step dates, history, history dates)
     nav_priced: set[int] = set()
+    curve_ds: dict[int, str | None] = {}  # how the curve prices each instrument
     for row in ledger_repo.positions(conn):
         hist, ds = _priced(conn, row.instrument)
+        curve_ds[row.instrument["id"]] = ds
         steps = _pair_steps(conn, row.instrument["id"], row.account["id"], today, adjusted=ds == "kline")
         if steps:
             if ds == "nav":
@@ -250,20 +277,18 @@ def daily_series(conn, today: date, cur: list[dict] | None = None) -> dict:
                 "index": index,
             }
         )
-    # 缓存只到上一个交易日、今天已有实时行情 / 估值时，补一个今天的点（与汇总同口径）
-    if cur is None:
-        cur = current_values(conn, today)
+    # 只供界面显示：缓存只到上一个交易日、今天（交易日）已有实时行情 / 估值时，补一个今天的点
     iso = today.isoformat()
-    live = any(c["today_change"] is not None and c["price_kind"] in ("quote", "estimate") for c in cur)
-    if points and live and iso > points[-1]["date"]:
-        value = sum(c["value"] for c in cur)
-        cost = sum(c["cost"] for c in cur)
-        f = sum(v for d, v in flow_items[fi:] if d <= iso)
-        index = _step(index, prev_value, value, f)
-        points.append(
-            {"date": iso, "value": round(value, 2), "cost": round(cost, 2),
-             "pnl": round(value - cost, 2), "index": index, "live": True}
-        )
+    if include_live and points and iso > points[-1]["date"] and cal.load_calendar(conn).is_trading_day(today):
+        live = _live_value(conn, today, cur, curve_ds)
+        if live is not None:
+            value, cost = live
+            f = sum(v for d, v in flow_items[fi:] if d <= iso)
+            index = _step(index, prev_value, value, f)
+            points.append(
+                {"date": iso, "value": round(value, 2), "cost": round(cost, 2),
+                 "pnl": round(value - cost, 2), "index": index, "live": True}
+            )
     for p in points:
         p["index"] = round(p["index"], 6)
     return {
@@ -309,7 +334,7 @@ def summary(conn, today: date, cur: list[dict] | None = None, series: dict | Non
             continue
         today_pnl += c["quantity"] * c["today_change"]
         base += c["value"] - c["quantity"] * c["today_change"]
-    points = (series if series is not None else daily_series(conn, today, cur))["points"]
+    points = (series if series is not None else daily_series(conn, today, cur, include_live=True))["points"]
     return {
         "total_value": round(total, 2),
         "today_pnl": round(today_pnl, 2),

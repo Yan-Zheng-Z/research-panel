@@ -1,12 +1,13 @@
 """Monitor API: 组合监控数据，统一用数据块格式返回（只读本地缓存，不联网）。"""
 
 from fastapi import APIRouter, Request
+from pydantic import BaseModel
 
 from datetime import datetime, timedelta
 
 from panel.clock import now_cn, today_cn
 from panel.data import store
-from panel.monitor import exposure, portfolio
+from panel.monitor import alerts, exposure, portfolio, repo
 
 router = APIRouter()
 
@@ -74,3 +75,29 @@ def get_exposure(request: Request):
         data = exposure.industry_exposure(ctx.conn, today_cn())
         fetched = _oldest(ctx.conn, lambda k: ("profile",) if k == "stock" else ("industry",))
     return _block(data, fetched, False)
+
+
+class ReadBody(BaseModel):
+    ids: list[int] | None = None  # 省略 = 全部未读
+
+
+@router.get("/api/monitor/alerts")
+def get_alerts(request: Request):
+    ctx = request.app.state.ctx
+    with ctx.lock:
+        rows = repo.list_alerts(ctx.conn)
+    for r in rows:
+        if r["instrument_id"] == alerts.NO_INSTRUMENT:
+            r["instrument_id"] = None
+    return _block({"items": rows, "unread": sum(1 for r in rows if r["read_at"] is None)}, None, False)
+
+
+@router.post("/api/monitor/alerts/read")
+def post_alerts_read(body: ReadBody, request: Request):
+    ctx = request.app.state.ctx
+    with ctx.lock:
+        ids = body.ids
+        if ids is None:
+            ids = [r["id"] for r in repo.list_alerts(ctx.conn, 1000) if r["read_at"] is None]
+        repo.mark_read(ctx.conn, ids)
+    return {"ok": True, "count": len(ids)}

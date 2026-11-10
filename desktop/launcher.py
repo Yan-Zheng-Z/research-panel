@@ -22,6 +22,7 @@ import uvicorn
 from panel import net, settings_store, workspaces
 from panel.context import AppContext
 from panel.main import create_app
+from panel.monitor import alerts
 from panel.paths import load_data_root
 
 TITLE = "投研面板"
@@ -398,6 +399,7 @@ def main(argv=None) -> int:
         ),
     )
     icon_holder["icon"] = icon
+    alerts.set_notifier(lambda title, body: icon.notify(body, title))
     icon.run_detached()
 
     try:

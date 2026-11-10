@@ -190,3 +190,18 @@ def test_reasoning_effort_defaults_and_validation(conn):
     with pytest.raises(settings_store.SettingsError) as e:
         settings_store.set_many(conn, {"llm.reasoning_effort.briefing": "turbo"})
     assert e.value.field == "llm.reasoning_effort.briefing"
+
+
+def test_alert_settings_defaults_and_validation(conn):
+    s = get_all(conn)
+    assert s["alert.daily_move.enabled"] is True and s["alert.daily_move.pct"] == 5
+    assert s["alert.drawdown.enabled"] is True and s["alert.drawdown.pct"] == 15
+    for k in ("alert.notice.enabled", "alert.manager_change.enabled", "alert.scheme.enabled"):
+        assert s[k] is True
+    assert set_many(conn, {"alert.daily_move.pct": 7.5})["alert.daily_move.pct"] == 7.5
+    for bad in (0, -1, 101):
+        for key in ("alert.daily_move.pct", "alert.drawdown.pct"):
+            with pytest.raises(SettingsError):
+                set_many(conn, {key: bad})
+    with pytest.raises(SettingsError):
+        set_many(conn, {"alert.notice.enabled": "yes"})

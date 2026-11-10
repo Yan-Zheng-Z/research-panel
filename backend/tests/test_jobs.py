@@ -623,3 +623,68 @@ def test_crashed_running_row_retried_live_run_not(ctx, runner_at, monkeypatch):
     r.now.t = at("2026-10-30T12:41:00")
     r.tick()
     assert log == ["midday", "midday"]
+
+
+def test_alerts_checked_and_flushed_after_quotes(runner_at, monkeypatch):
+    log = []
+    monkeypatch.setattr(runner_mod.alerts, "check", lambda c, today: log.append(("check", today)) or [])
+    monkeypatch.setattr(runner_mod.alerts, "flush", lambda c: log.append("flush") or 0)
+    r = runner_at("2026-10-30T10:00:00")
+    r.tick()
+    assert log == [("check", date(2026, 10, 30)), "flush"]
+    r.tick()  # within the refresh interval: no new quotes, no new check
+    assert len(log) == 2
+
+
+def test_alert_failure_does_not_break_tick(runner_at, monkeypatch):
+    def boom(c, today):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(runner_mod.alerts, "check", boom)
+    r = runner_at("2026-10-30T10:00:00")
+    assert "quotes" in r.tick()
+
+
+def test_alerts_checked_after_post_close(runner_at, monkeypatch):
+    log = []
+    monkeypatch.setattr(runner_mod.alerts, "check", lambda c, today: log.append("check") or [])
+    monkeypatch.setattr(runner_mod.alerts, "flush", lambda c: log.append("flush") or 0)
+    r = runner_at("2026-10-30T15:40:00")
+    r._post_close_done = None
+    assert "post_close" in r.tick()
+    assert log == ["check", "flush"]
+
+
+def _scheme_runner(ctx, runner_at, monkeypatch, when, ok=True):
+    from panel.monitor import repo as monitor_repo
+
+    with ctx.lock:
+        monitor_repo.save_scheme(ctx.conn, "稳健", {"types": ["债券型"]})
+    log = []
+    monkeypatch.setattr(runner_mod.alerts, "check_schemes", lambda c, today: log.append(today) or ok)
+    monkeypatch.setattr(runner_mod.alerts, "flush", lambda c: 0)
+    return runner_at(when), log
+
+
+def test_scheme_weekly_run_on_friday_once(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-30T15:40:00")  # Friday
+    assert "schemes" in r.tick()
+    assert "schemes" not in r.tick()
+    assert log == [date(2026, 10, 30)]
+
+
+def test_scheme_not_run_before_close_or_off_friday(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-30T15:00:00")
+    assert "schemes" not in r.tick()
+    r2, _ = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-28T16:00:00")  # Wednesday
+    assert "schemes" not in r2.tick()
+    assert log == []
+
+
+def test_scheme_retried_after_cooldown_when_not_ok(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-30T15:40:00", ok=False)
+    assert "schemes" in r.tick()
+    assert "schemes" not in r.tick()
+    r.now.t = at("2026-10-30T16:20:00")
+    assert "schemes" in r.tick()
+    assert len(log) == 2

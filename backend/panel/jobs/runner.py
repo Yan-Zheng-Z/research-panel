@@ -19,6 +19,8 @@ from panel.briefing import report_service, reports_repo
 from panel.briefing import service as briefing_service
 from panel.data import source as data_source
 from panel.market import calendar as cal
+from panel.monitor import alerts
+from panel.monitor import repo
 from panel.clock import now_cn_aware, to_cn
 from panel.quotes import service as quotes_service
 
@@ -35,6 +37,8 @@ REPORT_RETRY = timedelta(minutes=10)
 MIDDAY_END = time(15, 0)  # 午报只在 15:00 前生成，不补
 NAV_UPDATE_AT = time(21, 30)
 NAV_RETRY = timedelta(minutes=30)
+SCHEME_AT = time(15, 30)
+SCHEME_RETRY = timedelta(minutes=30)
 
 
 def beijing_now() -> datetime:
@@ -52,6 +56,8 @@ class JobRunner:
         self._last_report_try: dict[tuple[str, date, str], datetime] = {}
         self._last_nav_try: tuple[str, date, datetime] | None = None
         self._nav_done: tuple[str, date] | None = None
+        self._last_scheme_try: tuple[str, date, datetime] | None = None
+        self._scheme_done: tuple[str, date] | None = None
         self._briefing_seen_ws: str | None = None  # workspace already given its startup run
         self._calendar_day: date | None = None
         self._post_close_done: tuple[str, date] | None = None  # (workspace, target) finished
@@ -125,6 +131,7 @@ class JobRunner:
             if self._last_quotes is None or now - self._last_quotes >= interval:
                 self._last_quotes = now
                 run("quotes", lambda: quotes_service.refresh_quotes(ctx, today))
+                self._alerts(today)
             if fund_tracked and (
                 self._last_estimates is None
                 or now - self._last_estimates >= timedelta(seconds=ESTIMATE_SECONDS)
@@ -143,6 +150,7 @@ class JobRunner:
         ):
             self._last_post_close_try = (ws, now)
             run("post_close", lambda: self._post_close(today, target))
+            self._alerts(today)
 
         # 用户决定（2026-11-01）：每个工作空间打开后的第一轮就生成当天晨报
         # （周末节假日也生成）；一直开着的程序跨天后在设定时间生成。
@@ -179,7 +187,38 @@ class JobRunner:
             if t >= NAV_UPDATE_AT and funds and self._nav_due(ws, today, now):
                 self._last_nav_try = (ws, today, now)
                 run("nav_update", lambda: self._nav_update(ws, today, funds))
+            if (
+                today.weekday() == 4
+                and t >= SCHEME_AT
+                and self._scheme_due(ws, today, now)
+            ):
+                self._last_scheme_try = (ws, today, now)
+                run("schemes", lambda: self._schemes(ws, today))
         return ran
+
+    def _alerts(self, today: date) -> None:
+        """Check the alert rules on the local caches, then pop the tray notices."""
+        try:
+            alerts.check(self.ctx, today)
+            alerts.flush(self.ctx)
+        except Exception:  # noqa: BLE001 - alerts never break the tick
+            log.exception("alerts failed")
+
+    def _scheme_due(self, ws: str, today: date, now: datetime) -> bool:
+        if self._scheme_done == (ws, today):
+            return False
+        attempt = self._last_scheme_try
+        if attempt is not None and attempt[0] == ws and attempt[1] == today and now - attempt[2] < SCHEME_RETRY:
+            return False
+        with self.ctx.lock:
+            if self.ctx.workspace_id != ws or self.ctx.conn is None:
+                return False
+            return bool(repo.list_schemes(self.ctx.conn))
+
+    def _schemes(self, ws: str, today: date) -> None:
+        if alerts.check_schemes(self.ctx, today):
+            self._scheme_done = (ws, today)
+        alerts.flush(self.ctx)
 
     def _start_report(self, ran: list[str], ws: str, today: date, kind: str, now: datetime) -> None:
         self._last_report_try[(ws, today, kind)] = now

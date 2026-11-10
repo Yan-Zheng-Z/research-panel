@@ -475,7 +475,8 @@ def test_report_disabled_switch(ctx, reports, runner_at):
     r.tick()
     r.now.t = at("2026-10-30T16:00:00")
     r.tick()
-    assert reports["gen"] == []
+    # 周报 / 月报有自己的时间，不受午报 / 复盘开关影响
+    assert [g for g in reports["gen"] if g[1] in ("midday", "close")] == []
 
 
 def test_report_deleted_not_regenerated(ctx, reports, runner_at):
@@ -694,3 +695,73 @@ def test_scheme_not_run_on_holiday_friday(ctx, runner_at, monkeypatch):
     r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-11-06T16:00:00")  # Friday, not in DAYS
     assert "schemes" not in r.tick()
     assert log == []
+
+
+# ---- Task 9: weekly / monthly portfolio reports ----
+
+
+def _kinds(reports, kind):
+    return [g for g in reports["gen"] if g[1] == kind]
+
+
+def test_weekly_scheduled_friday_after_close(reports, runner_at):
+    r = runner_at("2026-10-30T15:59:00")  # Friday
+    r.tick()
+    assert _kinds(reports, "weekly") == []
+    r.now.t = at("2026-10-30T16:00:00")
+    r.tick()
+    assert _kinds(reports, "weekly") == [("2026-10-30", "weekly", "auto")]
+    r.now.t = at("2026-10-30T17:00:00")
+    r.tick()
+    assert len(_kinds(reports, "weekly")) == 1  # done: not again
+
+
+def test_weekly_not_on_midweek_or_next_day(reports, runner_at):
+    # 11-02 (Monday) is a trading day in DAYS but not the last one of its week (calendar is
+    # incomplete for later days, so only check that nothing is caught up from Friday)
+    r = runner_at("2026-10-31T17:00:00")  # Saturday
+    r.tick()
+    assert _kinds(reports, "weekly") == [] and _kinds(reports, "monthly") == []
+
+
+def test_weekly_on_last_trading_day_when_friday_is_holiday(ctx, reports, runner_at, monkeypatch):
+    # Thursday 10-29 is the pretend holiday; make Wednesday the last trading day of that week
+    monkeypatch.setattr(
+        cal, "load_calendar", lambda conn, lock=None: Calendar({date(2026, 10, 26), date(2026, 10, 28)})
+    )
+    r = runner_at("2026-10-28T16:05:00")
+    r.tick()
+    assert _kinds(reports, "weekly") == [("2026-10-28", "weekly", "auto")]
+
+
+def test_monthly_scheduled_last_trading_day(reports, runner_at):
+    # 2026-10-30 is the last trading day of October; 10-28 is not
+    r = runner_at("2026-10-28T16:30:00")
+    r.tick()
+    assert _kinds(reports, "monthly") == []
+    r = runner_at("2026-10-30T16:00:00")
+    r.tick()
+    assert _kinds(reports, "monthly") == [("2026-10-30", "monthly", "auto")]
+
+
+def test_weekly_time_setting_and_cooldown(ctx, reports, runner_at, monkeypatch):
+    from panel.briefing import report_service
+
+    with ctx.lock:
+        settings_store.set_many(ctx.conn, {"report.weekly.time": "17:30"})
+    r = runner_at("2026-10-30T17:29:00")
+    r.tick()
+    assert _kinds(reports, "weekly") == []
+    log = []
+    monkeypatch.setattr(
+        report_service, "generate_in_background",
+        lambda c, day, kind, reason: log.append(kind) or False,
+    )
+    r.now.t = at("2026-10-30T17:30:00")
+    r.tick()
+    r.now.t += timedelta(minutes=5)
+    r.tick()
+    assert log.count("weekly") == 1  # cooldown after a failed start
+    r.now.t += timedelta(minutes=6)
+    r.tick()
+    assert log.count("weekly") == 2

@@ -19,7 +19,7 @@ from panel.briefing import report_service, reports_repo
 from panel.briefing import service as briefing_service
 from panel.data import source as data_source
 from panel.market import calendar as cal
-from panel.monitor import alerts
+from panel.monitor import alerts, portfolio_report
 from panel.monitor import repo
 from panel.clock import now_cn_aware, to_cn
 from panel.quotes import service as quotes_service
@@ -35,6 +35,7 @@ BRIEFING_AT = time(8, 30)
 BRIEFING_RETRY = timedelta(minutes=10)
 REPORT_RETRY = timedelta(minutes=10)
 MIDDAY_END = time(15, 0)  # 午报只在 15:00 前生成，不补
+WEEKLY_AT = time(16, 0)  # 周报 / 月报默认时间（report.weekly.time），只补当天
 NAV_UPDATE_AT = time(21, 30)
 NAV_RETRY = timedelta(minutes=30)
 SCHEME_AT = time(15, 30)
@@ -184,6 +185,14 @@ class JobRunner:
                 and self._report_due(ws, today, "close", now)
             ):
                 self._start_report(ran, ws, today, "close", now)
+            weekly_at = self._hhmm(settings, "report.weekly.time", WEEKLY_AT)
+            for kind in portfolio_report.KINDS:  # 周五（或当周最后一个交易日）/ 当月最后一个交易日
+                if (
+                    t >= weekly_at
+                    and portfolio_report.is_period_end(calendar, kind, today)
+                    and self._report_due(ws, today, kind, now)
+                ):
+                    self._start_report(ran, ws, today, kind, now)
             if t >= NAV_UPDATE_AT and funds and self._nav_due(ws, today, now):
                 self._last_nav_try = (ws, today, now)
                 run("nav_update", lambda: self._nav_update(ws, today, funds))

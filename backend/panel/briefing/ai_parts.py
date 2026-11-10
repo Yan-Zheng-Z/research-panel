@@ -195,8 +195,11 @@ def angle_analysis(
     model,
     usage: _Usage,
     expected_ws: str | None = None,
+    scene: str | None = None,
 ) -> dict:
-    """Returns ``{"analysis": {"text","checks"} | None, "error": str | None, "fatal": bool}``."""
+    """Returns ``{"analysis": {"text","checks"} | None, "error": str | None, "fatal": bool}``.
+
+    ``scene`` overrides the default ``briefing.angle.<key>`` scene name."""
     if not sources:
         return {"analysis": None, "error": NO_SOURCES, "fatal": False}
     selected = _fit(sources, lambda batch: _angle_messages(question, batch), ANGLE_BUDGET)
@@ -207,7 +210,7 @@ def angle_analysis(
         _ensure_workspace(ctx, expected_ws)
         text = _json_call(
             ctx,
-            f"briefing.angle.{key}",
+            scene or f"briefing.angle.{key}",
             _angle_messages(question, selected),
             model=model,
             max_tokens=ANGLE_MAX_TOKENS,

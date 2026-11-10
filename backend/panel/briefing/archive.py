@@ -14,7 +14,7 @@ from panel import clock
 from panel.briefing import clean, repo, reports_repo
 
 KIND = "briefing"
-KINDS = {"briefing": "晨报", "midday": "午报", "close": "复盘"}
+KINDS = {"briefing": "晨报", "midday": "午报", "close": "复盘", "weekly": "周报", "monthly": "月报"}
 
 
 class ArchiveError(Exception):

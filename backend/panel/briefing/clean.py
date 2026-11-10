@@ -137,6 +137,9 @@ def clean_content(content: dict, sources) -> dict:
         fix_text_dict(item, "reason")
     for angle in out.get("angles") or []:
         fix_text_dict(angle, "analysis")
+    movers = out.get("movers")  # 周报 / 月报：涨跌前后三的持仓，每只带“异常波动原因”
+    for mover in movers if isinstance(movers, list) else []:
+        fix_text_dict(mover, "reason")
     out["verification"] = {"total": kept, "verified": kept, "unverified": 0, "removed": removed}
     out.pop("stripped", None)
     return out

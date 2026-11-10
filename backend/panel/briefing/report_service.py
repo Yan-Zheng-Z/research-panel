@@ -8,13 +8,14 @@ market snapshot is appended (``reports_repo.add_snapshot``) through the same gua
 
 import logging
 import threading
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from panel import clock, secrets, settings_store
 from panel.briefing import clean, collect, report_generate, reports_repo, repo
 from panel.briefing import market as market_mod
 from panel.briefing.generate import WorkspaceChanged
 from panel.market.calendar import load_calendar
+from panel.monitor import portfolio_report
 
 log = logging.getLogger("panel.briefing")
 
@@ -171,6 +172,59 @@ def _window(kind: str, morning: dict | None, now: datetime) -> tuple[datetime, d
     return midnight, now
 
 
+def _run_portfolio(ctx, day: str, kind: str, expected_ws: str, state: dict, now: datetime) -> None:
+    """周报 / 月报：本期组合数字 + 持仓新闻，由 ``portfolio_report`` 生成（无市场快照）。"""
+    name = reports_repo.NAMES[kind]
+    period_start, period_end = state["period"]
+    try:
+        with ctx.lock:
+            if ctx.workspace_id != expected_ws or ctx.conn is None:
+                return
+            settings = settings_store.get_all(ctx.conn)
+            template = repo.get_template(ctx.conn)
+        try:
+            api_key = secrets.get_api_key(expected_ws)
+        except Exception:  # noqa: BLE001 - unreadable keyring behaves like "no key"
+            log.warning("report api key unavailable day=%s kind=%s", day, kind)
+            api_key = None
+        error = None
+        try:
+            content = portfolio_report.run(
+                ctx, kind, period_start, period_end,
+                template=template, settings=settings, api_key=api_key,
+                now=now, expected_ws=expected_ws,
+            )
+        except WorkspaceChanged:
+            log.info("report generation aborted: workspace changed day=%s kind=%s", day, kind)
+            return
+        except Exception as exc:  # noqa: BLE001 - keep the placeholder's data, report failure
+            log.error("report generation failed day=%s kind=%s type=%s", day, kind, type(exc).__name__)
+            content = portfolio_report.empty_content(kind, f"{name}生成失败")
+            template, settings = state["template"], state["settings"]
+            error = f"{name}生成失败"
+        sources = content.pop("sources", [])
+        usage = content.get("usage") or {}
+        record = {
+            "status": "error" if error else "done",
+            "created_at": state["started_at"],
+            "window_start": state["start"].isoformat(timespec="seconds"),
+            "window_end": state["end"].isoformat(timespec="seconds"),
+            "model": template["params"].get("model") or settings["llm.default_model"],
+            "prompt_tokens": usage.get("prompt_tokens"),
+            "completion_tokens": usage.get("completion_tokens"),
+            "template": template,
+            "sources": [source.__dict__ for source in sources],
+            "content": content,
+            "error": error,
+        }
+        _finish(ctx, day, kind, expected_ws, clean.clean_record(record))
+    finally:
+        with _runs_lock:
+            key = (expected_ws, day, kind)
+            if _runs.get(key) is state:
+                _runs.pop(key, None)
+
+
 def _run(ctx, day: str, kind: str, expected_ws: str, state: dict, now: datetime) -> None:
     key = (expected_ws, day, kind)
     name = reports_repo.NAMES[kind]
@@ -178,6 +232,9 @@ def _run(ctx, day: str, kind: str, expected_ws: str, state: dict, now: datetime)
         with ctx.lock:
             if ctx.workspace_id != expected_ws or ctx.conn is None:
                 return
+        if kind in portfolio_report.KINDS:
+            _run_portfolio(ctx, day, kind, expected_ws, state, now)
+            return
         window = (state["start"], state["end"])
         include = frozenset({"flash", "macro"}) if kind == "close" else frozenset({"flash"})
         macro_day = state.get("macro_day")
@@ -283,6 +340,11 @@ def generate_in_background(ctx, day: str, kind: str, reason: str) -> bool:
         morning = repo.get(ctx.conn, day)
     now = clock.now_cn()
     start, end = _window(kind, morning, now)
+    period = None
+    if kind in portfolio_report.KINDS:
+        period = portfolio_report.period(calendar, kind, date.fromisoformat(day))
+        start = datetime.combine(period[0], time.min)
+        end = datetime.combine(period[1], time(23, 59, 59))
     macro_day = next_trading_day(calendar, now.date()) if kind == "close" else None
     started_at = clock.stamp()
 
@@ -296,6 +358,7 @@ def generate_in_background(ctx, day: str, kind: str, reason: str) -> bool:
             "start": start,
             "end": end,
             "macro_day": macro_day,
+            "period": period,
             "settings": settings,
             "template": template,
         }

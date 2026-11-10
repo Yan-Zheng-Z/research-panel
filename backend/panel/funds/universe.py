@@ -1,0 +1,245 @@
+"""Market-wide fund statistics (``fund_stats``) and incremental candidate details.
+
+``refresh_universe`` merges the four universe sources into the screening fields;
+``refresh_details`` computes max drawdown / Sharpe / 3-year annualised return for a capped
+list of candidates, skipping those computed within ``DETAIL_FRESH_DAYS`` (Q65).
+Network calls never run under ``ctx.lock``; every write re-checks the workspace.
+"""
+
+import logging
+import threading
+from datetime import date, timedelta
+
+import pandas as pd
+
+from panel import clock, settings_store
+from panel.archive import metrics as archive_metrics
+from panel.data import akshare_fund
+from panel.data import fund_universe_sources as src
+from panel.data.source import fetch_frame
+from panel.funds import metrics
+from panel.monitor import repo
+
+log = logging.getLogger("panel.funds")
+
+MAX_CANDIDATES = 200
+DETAIL_FRESH_DAYS = 7
+DETAIL_YEARS = 3
+RETRIES = 1
+
+_state: dict[str, dict] = {}
+_state_lock = threading.Lock()
+_etf_codes: set[str] = set()  # codes seen in the exchange ranking: use the ETF nav source
+
+
+def _settings(ctx) -> dict:
+    with ctx.lock:
+        return settings_store.get_all(ctx.conn)
+
+
+def _num(v):
+    return None if v is None or pd.isna(v) else float(v)
+
+
+def _text(v):
+    if v is None or (not isinstance(v, str) and pd.isna(v)) or v == "":
+        return None
+    return str(v)
+
+
+def refresh_universe(ctx) -> dict:
+    """Pull the four sources (no lock), merge, upsert (lock). A failed source only
+    leaves its own fields empty; ``sources`` reports ``ok`` or the error per source."""
+    ctx.ensure_connection()
+    with ctx.lock:
+        expected_ws = ctx.workspace_id
+    settings = _settings(ctx)
+    fetchers = {
+        "open_rank": src.fetch_open_rank,
+        "exchange_rank": src.fetch_exchange_rank,
+        "scale": src.fetch_scale,
+        "tenure": src.fetch_manager_tenure,
+    }
+    frames: dict[str, pd.DataFrame] = {}
+    status: dict[str, str] = {}
+    for name, fn in fetchers.items():
+        try:
+            frames[name] = fetch_frame(f"fund.universe.{name}", fn, settings=settings, retries=RETRIES)
+            status[name] = "ok"
+        except Exception as e:  # noqa: BLE001 - one source failing must not stop the others
+            status[name] = f"{type(e).__name__}: {getattr(e, 'reason', e)}"[:200]
+
+    rows: dict[str, dict] = {}
+    ret_cols = ("ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_1y", "ret_3y")
+    etfs: set[str] = set()
+    for name in ("open_rank", "exchange_rank"):
+        df = frames.get(name)
+        if df is None:
+            continue
+        for r in df.to_dict("records"):
+            code = r["code"]
+            if name == "exchange_rank":
+                etfs.add(code)
+            if code in rows:
+                continue
+            rows[code] = {"code": code, "name": _text(r.get("name")), **{c: _num(r.get(c)) for c in ret_cols}}
+    if "scale" in frames:
+        for r in frames["scale"].to_dict("records"):
+            row = rows.setdefault(r["code"], {"code": r["code"]})
+            if not row.get("name"):
+                row["name"] = _text(r.get("name"))
+            row["scale_yi"] = _num(r.get("scale_yi"))
+            row["inception"] = _text(r.get("inception"))
+            row["managers"] = _text(r.get("managers"))
+    if "tenure" in frames:
+        longest: dict[str, float] = {}
+        for r in frames["tenure"].to_dict("records"):
+            days = _num(r.get("tenure_days"))
+            if days is not None:
+                longest[r["fund_code"]] = max(days, longest.get(r["fund_code"], 0.0))
+        for code, days in longest.items():
+            if code in rows:
+                rows[code]["tenure_years"] = days / 365
+
+    with ctx.lock:
+        if ctx.workspace_id != expected_ws or ctx.conn is None:
+            log.info("fund universe write discarded: workspace changed")
+            return {"count": 0, "sources": status, "discarded": True}
+        types = dict(ctx.conn.execute("SELECT code, fund_type FROM fund_types").fetchall())
+        for code, row in rows.items():
+            row["fund_type"] = types.get(code)
+        repo.upsert_fund_stats(ctx.conn, list(rows.values()))
+    _etf_codes.clear()
+    _etf_codes.update(etfs)
+    return {"count": len(rows), "sources": status}
+
+
+def _series(df: pd.DataFrame) -> list[dict]:
+    """Accumulated NAV (dividends included) with unit NAV as the per-day fallback."""
+    out = []
+    for r in df.to_dict("records"):
+        value = _num(r.get("acc"))
+        if value is None:
+            value = _num(r.get("unit"))
+        if value is not None and r.get("date") is not None:
+            out.append({"date": str(r["date"])[:10], "value": value})
+    return out
+
+
+def compute_detail(series: list[dict]) -> tuple[float | None, float | None, float | None]:
+    """(max_dd % positive, sharpe, ann_ret_3y %) over the last three years of the series."""
+    if len(series) < 2:
+        return None, None, None
+    series = sorted(series, key=lambda p: p["date"])
+    end = date.fromisoformat(series[-1]["date"])
+    start = archive_metrics._minus_months(end, DETAIL_YEARS * 12).isoformat()
+    window = [p["value"] for p in series if p["date"] >= start]
+    dd = archive_metrics.max_drawdown(window)
+    ann = metrics.annualized(series, DETAIL_YEARS)
+    return (
+        None if dd is None else -dd * 100,
+        archive_metrics.sharpe(window),
+        None if ann is None else ann * 100,
+    )
+
+
+def _fetch_nav(code: str, settings: dict) -> pd.DataFrame:
+    etf = code in _etf_codes
+    fn = akshare_fund.fetch_etf_nav if etf else akshare_fund.fetch_fund_nav
+    return fetch_frame(
+        f"fund.universe.nav.{'etf' if etf else 'open'}", lambda: fn(code), settings=settings, retries=0
+    )
+
+
+def refresh_details(ctx, codes: list[str], *, max_count: int = MAX_CANDIDATES, progress=None) -> dict:
+    ctx.ensure_connection()
+    codes = list(dict.fromkeys(codes))[:max_count]
+    total = len(codes)
+    with ctx.lock:
+        expected_ws = ctx.workspace_id
+    settings = _settings(ctx)
+    cutoff = (clock.now_cn() - timedelta(days=DETAIL_FRESH_DAYS)).isoformat(timespec="seconds")
+    with ctx.lock:
+        if ctx.workspace_id != expected_ws or ctx.conn is None:
+            return {"total": total, "done": 0, "failed": 0, "skipped": 0, "stopped": True}
+        fresh = {
+            c
+            for (c, at) in ctx.conn.execute("SELECT code, detail_at FROM fund_stats").fetchall()
+            if at and at >= cutoff
+        }
+    done = failed = skipped = 0
+    stopped = False
+    for code in codes:
+        if code in fresh:
+            skipped += 1
+        else:
+            try:
+                detail = compute_detail(_series(_fetch_nav(code, settings)))
+                with ctx.lock:
+                    if ctx.workspace_id != expected_ws or ctx.conn is None:
+                        stopped = True
+                    else:
+                        repo.update_fund_detail(ctx.conn, code, *detail)
+            except Exception as e:  # noqa: BLE001 - one fund failing must not stop the batch
+                failed += 1
+                log.info("fund detail failed code=%s error=%s", code, type(e).__name__)
+        if stopped:
+            break
+        done += 1
+        if progress:
+            progress(done, total)
+        with ctx.lock:
+            if ctx.workspace_id != expected_ws or ctx.conn is None:
+                stopped = True
+        if stopped:
+            break
+    return {"total": total, "done": done, "failed": failed, "skipped": skipped, "stopped": stopped}
+
+
+def _idle() -> dict:
+    return {"state": "idle", "done": 0, "total": 0, "failed": 0, "started_at": None}
+
+
+def refresh_status(ctx) -> dict:
+    with ctx.lock:
+        ws = ctx.workspace_id
+    with _state_lock:
+        record = _state.get(ws)
+        return {k: v for k, v in record.items() if k != "thread"} if record else _idle()
+
+
+def start_refresh(ctx, codes: list[str]) -> bool:
+    """Start the background detail run; False when one is already running."""
+    ctx.ensure_connection()
+    with ctx.lock:
+        ws = ctx.workspace_id
+    codes = list(dict.fromkeys(codes))[:MAX_CANDIDATES]
+    with _state_lock:
+        current = _state.get(ws)
+        if current and current["state"] == "running":
+            return False
+        record = {"state": "running", "done": 0, "total": len(codes), "failed": 0, "started_at": clock.stamp()}
+        _state[ws] = record
+
+    def on_progress(done, total):
+        with _state_lock:
+            record["done"] = done
+
+    def run():
+        try:
+            result = refresh_details(ctx, codes, progress=on_progress)
+            with _state_lock:
+                record.update(
+                    failed=result["failed"], done=result["done"],
+                    state="idle" if result["stopped"] else "done",
+                )
+        except Exception as e:  # noqa: BLE001
+            log.warning("fund refresh failed: %s", type(e).__name__)
+            with _state_lock:
+                record["state"] = "error"
+
+    thread = threading.Thread(target=run, daemon=True, name="fund-universe")
+    with _state_lock:
+        record["thread"] = thread
+    thread.start()
+    return True

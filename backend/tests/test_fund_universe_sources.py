@@ -108,3 +108,52 @@ def test_tenure_text_parsing(text, days):
 
 def test_tenure_bad_text_is_nan():
     assert pd.isna(src._tenure_days("")) and pd.isna(src._tenure_days("未知"))
+
+
+def test_scale_pages_past_cap(monkeypatch):
+    monkeypatch.setattr(src, "_SINA_PAGE_SIZE", 3)
+    cols = ["基金代码", "基金简称", "单位净值", "最近总份额", "成立日期", "基金经理"]
+
+    def mk(codes):
+        return pd.DataFrame({c: v for c, v in zip(cols, [codes, ["n"] * len(codes), [1.0] * len(codes), [1e8] * len(codes), ["2020-01-01"] * len(codes), ["m"] * len(codes)])})
+
+    page1 = mk(["000001", "000002", "000003"])  # 满页
+    page2 = mk(["000003", "000004"])  # 不足一页，含与上页重复的代码
+    pages = []
+
+    def fake_ak(symbol):
+        return page1 if symbol == "混合型基金" else mk([f"1{_SCALE_SYMBOLS.index(symbol):05d}"])
+
+    def fake_page(type2, page):
+        pages.append((type2, page))
+        return page2
+
+    _SCALE_SYMBOLS = src._SCALE_SYMBOLS
+    monkeypatch.setattr(akshare, "fund_scale_open_sina", fake_ak)
+    monkeypatch.setattr(src, "_sina_page", fake_page)
+    df = src.fetch_scale()
+    assert pages == [("1", 2)]  # 只有满页的混合型基金继续翻页，且在不足一页处停止
+    assert df["code"].is_unique
+    assert {"000001", "000002", "000003", "000004"} <= set(df["code"])
+    assert len(df) == 4 + 4
+
+
+def test_missing_codes_dropped_and_inception_none(monkeypatch):
+    raw = pd.DataFrame(
+        {
+            "基金代码": [None, 9341, float("nan")],
+            "基金简称": ["x", "y", "z"],
+            "单位净值": [1.0, 2.0, 1.0],
+            "最近总份额": [1e8, 1e8, 1e8],
+            "成立日期": ["2020-01-01", None, "2020-01-01"],
+            "基金经理": ["a", "b", "c"],
+        }
+    )
+    monkeypatch.setattr(akshare, "fund_scale_open_sina", lambda symbol: raw.copy())
+    df = src.fetch_scale()
+    assert list(df["code"]) == ["009341"] and df.iloc[0]["inception"] is None
+
+    ranks = _frame("fund_open_rank.csv").head(2)
+    ranks.loc[0, "基金代码"] = None
+    monkeypatch.setattr(akshare, "fund_open_fund_rank_em", lambda **kw: ranks)
+    assert list(src.fetch_open_rank()["code"]) == ["021179"]

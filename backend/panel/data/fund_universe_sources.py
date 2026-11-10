@@ -6,6 +6,7 @@
 
 import re
 
+import requests
 import pandas as pd
 
 _RANK_COLS = ["code", "name", "date", "nav", "ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_1y", "ret_3y"]
@@ -34,7 +35,10 @@ def _num(series: pd.Series) -> pd.Series:
 
 
 def _code(series: pd.Series) -> pd.Series:
-    return series.astype(str).str.strip().str.replace(r"\.0$", "", regex=True).str.zfill(6)
+    """补足 6 位；缺失代码给 NaN（调用方丢弃），不会变成 "000nan"。"""
+    text = series.astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
+    text = text.where(series.notna() & ~text.str.lower().isin(["", "nan", "none", "nat", "<na>"]))
+    return text.str.zfill(6)
 
 
 def _require(df, columns: list[str], what: str) -> None:
@@ -49,6 +53,7 @@ def _rank_frame(df: pd.DataFrame, what: str) -> pd.DataFrame:
     _require(df, list(_RANK_SOURCE), what)
     out = df[list(_RANK_SOURCE)].rename(columns=_RANK_SOURCE).copy()
     out["code"] = _code(out["code"])
+    out = out.dropna(subset=["code"])
     out["name"] = out["name"].astype(str).str.strip()
     out["date"] = out["date"].astype(str).str.strip()
     for col in _RANK_NUMERIC:
@@ -70,28 +75,85 @@ def fetch_exchange_rank() -> pd.DataFrame:
     return _rank_frame(ak.fund_exchange_rank_em(), "场内基金排行")
 
 
-def fetch_scale() -> pd.DataFrame:
-    """新浪基金规模表：按类别逐个取再合并；重复代码保留第一条。scale_yi = 份额 × 净值 / 1e8。"""
+_SINA_URL = (
+    "http://vip.stock.finance.sina.com.cn/fund_center/data/jsonp.php/IO.XSRV2."
+    "CallbackList['J2cW8KXheoWKdSHc']/NetValueReturn_Service.NetValueReturnOpen"
+)
+_SINA_TYPE2 = {"股票型基金": "2", "混合型基金": "1", "债券型基金": "3", "货币型基金": "5", "QDII基金": "6"}
+_SINA_RENAME = {
+    "symbol": "基金代码",
+    "sname": "基金简称",
+    "dwjz": "单位净值",
+    "zmjgm": "总募集规模",
+    "zjzfe": "最近总份额",
+    "clrq": "成立日期",
+    "jjjl": "基金经理",
+    "jzrq": "更新日期",
+}
+# 新浪接口一页最多 10000 行（AKShare 固定只取第 1 页），按总募集规模降序排列；
+# 混合型基金超过一页，只取第 1 页会丢掉规模最小的那批基金，所以满页时继续翻页。
+_SINA_PAGE_SIZE = 10000
+_SINA_MAX_PAGES = 10
+
+
+def _sina_page(type2: str, page: int) -> pd.DataFrame:
+    """直接请求新浪规模接口的一页，列名与 AKShare 的结果一致。"""
+    from akshare.utils import demjson
+
+    params = {
+        "page": str(page),
+        "num": str(_SINA_PAGE_SIZE),
+        "sort": "zmjgm",
+        "asc": "0",
+        "ccode": "",
+        "type2": type2,
+        "type3": "",
+    }
+    resp = requests.get(_SINA_URL, params=params, timeout=60)
+    resp.raise_for_status()
+    text = resp.text
+    data = demjson.decode(text[text.find("({") + 1 : -2])["data"]
+    df = pd.DataFrame(data)
+    if df.empty:
+        return pd.DataFrame(columns=list(_SINA_RENAME.values()))
+    _require(df, list(_SINA_RENAME), "新浪规模表分页")
+    return df[list(_SINA_RENAME)].rename(columns=_SINA_RENAME)
+
+
+def _fetch_scale_category(symbol: str) -> pd.DataFrame:
+    """某一类基金的规模表：第 1 页走 AKShare，满页则自己继续翻页，直到不足一页。"""
     import akshare as ak
 
-    parts = []
-    for symbol in _SCALE_SYMBOLS:
-        df = ak.fund_scale_open_sina(symbol=symbol)
-        _require(
-            df, ["基金代码", "基金简称", "单位净值", "最近总份额", "成立日期", "基金经理"], f"新浪规模表（{symbol}）"
-        )
-        parts.append(df)
-    raw = pd.concat(parts, ignore_index=True)
+    first = ak.fund_scale_open_sina(symbol=symbol)
+    _require(first, ["基金代码", "基金简称", "单位净值", "最近总份额", "成立日期", "基金经理"], f"新浪规模表（{symbol}）")
+    parts = [first]
+    last = first
+    page = 1
+    while len(last) >= _SINA_PAGE_SIZE and page < _SINA_MAX_PAGES:
+        page += 1
+        last = _sina_page(_SINA_TYPE2[symbol], page)
+        if last.empty:
+            break
+        parts.append(last)
+    return pd.concat(parts, ignore_index=True)
+
+
+def fetch_scale() -> pd.DataFrame:
+    """新浪基金规模表：按类别逐个取（超过一页的翻页）再合并；重复代码保留第一条。
+    scale_yi = 份额 × 净值 / 1e8。"""
+    raw = pd.concat([_fetch_scale_category(symbol) for symbol in _SCALE_SYMBOLS], ignore_index=True)
+    inception = pd.to_datetime(raw["成立日期"], errors="coerce").dt.strftime("%Y-%m-%d")
     out = pd.DataFrame(
         {
             "code": _code(raw["基金代码"]),
             "name": raw["基金简称"].astype(str).str.strip(),
             "nav": pd.to_numeric(raw["单位净值"], errors="coerce"),
             "shares": pd.to_numeric(raw["最近总份额"], errors="coerce"),
-            "inception": raw["成立日期"].astype(str).str.strip(),
+            "inception": inception.astype(object).where(inception.notna(), None),
             "managers": raw["基金经理"].fillna("").astype(str).str.strip(),
         }
     )
+    out = out.dropna(subset=["code"])
     out["scale_yi"] = out["shares"] * out["nav"] / 1e8
     out = out.drop_duplicates(subset="code", keep="first").reset_index(drop=True)
     return out[_SCALE_COLS]
@@ -120,5 +182,5 @@ def fetch_manager_tenure() -> pd.DataFrame:
             "fund_code": _code(df["现任基金代码"]),
             "tenure_days": df["累计从业时间"].map(_tenure_days),
         }
-    )
+    ).dropna(subset=["fund_code"])
     return out[_MANAGER_COLS].reset_index(drop=True)

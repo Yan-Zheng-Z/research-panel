@@ -22,7 +22,7 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 | 2 | 标的档案（股票 / 基金 / ETF，含盘中行情、分时、K 线、财务、新闻公告研报、笔记） | ✅ 已完成，已合并 master（合并提交 `37f412f`） | `docs/superpowers/plans/2026-10-30-phase2-archive.md` | `docs/superpowers/phase2-decisions.md`（P1–P14） |
 | 2b | K 线 MACD + 5/15/30/60 分钟周期 | ✅ 已并入第 3 阶段 Task 9–10 并完成，不单独执行 | `docs/superpowers/plans/2026-10-30-phase2b-macd-minute-kline.md` | — |
 | 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ✅ **已完成并合并 master**；整分支审查与修复完成；打包 smoke 已验证 `SMOKE OK` | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | `docs/superpowers/phase3-decisions.md`（Q1–Q24） |
-| 4 | 监控（组合曲线、行业敞口、提醒、周报/月报）、基金筛选与对比、行业页 | ✅ 14 个 Task 完成，整分支审查修复 `aa3b498`；**未合并 master** | `docs/superpowers/plans/2026-11-10-phase4-monitor.md` | `docs/superpowers/phase3-decisions.md`（Q63–Q86） |
+| 4 | 监控（组合曲线、行业敞口、提醒、周报/月报）、基金筛选与对比、行业页 | ✅ 14 个 Task 完成，整分支审查修复 `aa3b498`；**未合并 master** | `docs/superpowers/plans/2026-11-10-phase4-monitor.md` | `docs/superpowers/phase3-decisions.md`（Q63–Q90） |
 | 5 | AI 工作区、模板管理、资料库（RAG）、导出 | 未开始（设计规则已写进 spec §6.5） | — | — |
 
 ## 3. 当前 git 状态
@@ -72,7 +72,7 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 
 1. 第 3 阶段（含一日三报）已全部合并到 master（2026-11-10）。
 2. ✅ 基金尽调与行业研究设计已定稿：`docs/superpowers/specs/2026-11-10-dd-industry-design.md`（第 4 阶段先做基金指标计算和行业页数据，第 5 阶段做研报 / 网址抓取入库和两类 AI 报告）。第 5 阶段做资料库检索时**必须排除 `library_archive`（归档区）**（Q35）。
-3. 第 4 阶段计划：`docs/superpowers/plans/2026-11-10-phase4-monitor.md`（14 个 Task，分支 `phase4-monitor`，用户 2026-11-10 批准，子代理逐个做；账本 `.superpowers/sdd/2026-11-10-phase4-monitor/progress.md`）。Task 1 ✅ `9841ed8`；Task 2 ✅ `c5fc46a`（组合曲线用扣除资金进出的时间加权指数算回撤和对比基准）；Task 3 ✅ `0600816`；Task 4 ✅ `d12a690`；Task 5 ✅ `df4f971`（新浪规模表超过 1 万条时自动翻页）；Task 6 ✅ `19d9377`；Task 7 ✅ `24f18ac`（对比取数有超时、全市场刷新在后台）；Task 8 ✅ `5027d99`（沿用原有提醒设置）；Task 9 ✅ `115de33`；Task 10 ✅ `bd22dff`；Task 11 ✅ `b9e709e`；Task 12 ✅ `8fb25ea`；Task 13 ✅ `4dea7ca`。整分支审查修复 ✅ `aa3b498`（基金类型按大类匹配、回撤每轮只提醒一次、分红/拆分不扭曲曲线、行业页每块限时 20 秒、交易日收盘后自动刷新全市场数据、改方案条件后不误报）。Task 14 ✅（决定 Q63–Q86、打包冒烟）。下一步：问用户是否合并 `phase4-monitor` 到 master，然后第 5 阶段（资料库、研报/网址入库、尽调与行业 AI 报告）。先按 `AGENTS.md` 与用户确认需求，再写设计和计划；不要直接开写代码。新的 AI 场景：结构化数据一律走 `panel/ai/facts.py` 占位符，场景名不要以 `briefing` 开头（否则用晨报的思考强度）。
+3. 第 4 阶段计划：`docs/superpowers/plans/2026-11-10-phase4-monitor.md`（14 个 Task，分支 `phase4-monitor`，用户 2026-11-10 批准，子代理逐个做；账本 `.superpowers/sdd/2026-11-10-phase4-monitor/progress.md`）。Task 1 ✅ `9841ed8`；Task 2 ✅ `c5fc46a`（组合曲线用扣除资金进出的时间加权指数算回撤和对比基准）；Task 3 ✅ `0600816`；Task 4 ✅ `d12a690`；Task 5 ✅ `df4f971`（新浪规模表超过 1 万条时自动翻页）；Task 6 ✅ `19d9377`；Task 7 ✅ `24f18ac`（对比取数有超时、全市场刷新在后台）；Task 8 ✅ `5027d99`（沿用原有提醒设置）；Task 9 ✅ `115de33`；Task 10 ✅ `bd22dff`；Task 11 ✅ `b9e709e`；Task 12 ✅ `8fb25ea`；Task 13 ✅ `4dea7ca`。整分支审查修复 ✅ `aa3b498`（基金类型按大类匹配、回撤每轮只提醒一次、分红/拆分不扭曲曲线、行业页每块限时 20 秒、交易日收盘后自动刷新全市场数据、改方案条件后不误报）。Task 14 ✅（决定 Q63–Q86、打包冒烟）。2026-11-11 按用户要求把各轮审查暂缓的小问题全部处理（`5c16905`…`0c5a445`，决定 Q87–Q90）。下一步：问用户是否合并 `phase4-monitor` 到 master，然后第 5 阶段（资料库、研报/网址入库、尽调与行业 AI 报告）。先按 `AGENTS.md` 与用户确认需求，再写设计和计划；不要直接开写代码。新的 AI 场景：结构化数据一律走 `panel/ai/facts.py` 占位符，场景名不要以 `briefing` 开头（否则用晨报的思考强度）。
 4. 用户的总体要求仍是“一步一步来”：一次一个 Task，TDD，单独提交，不推送。
 
 ## 5. 第 3 阶段已定的关键事项（执行时别改）

@@ -83,3 +83,14 @@ def test_schemes_crud(conn):
     assert repo.get_scheme(conn, sid)["criteria"] == {"x": 1}
     repo.delete_scheme(conn, sid)
     assert repo.get_scheme(conn, sid) is None
+
+
+def test_fund_stats_none_never_overwrites(conn):
+    repo.upsert_fund_stats(conn, [_row("000001")])
+    repo.upsert_fund_stats(conn, [{"code": "000001", "ret_1y": 7.0}])
+    got = repo.query_fund_stats(conn, {}, 10)[0]
+    assert got["ret_1y"] == 7.0 and got["scale_yi"] == 10.0 and got["managers"] == "甲"
+    repo.update_fund_detail(conn, "000001", 12.5, 1.1, 8.0)
+    repo.update_fund_detail(conn, "000001", 9.0, None, None)
+    got = repo.query_fund_stats(conn, {}, 10)[0]
+    assert got["max_dd"] == 9.0 and got["sharpe"] == 1.1 and got["ann_ret_3y"] == 8.0

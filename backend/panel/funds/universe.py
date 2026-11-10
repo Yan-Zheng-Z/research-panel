@@ -29,7 +29,6 @@ RETRIES = 1
 
 _state: dict[str, dict] = {}
 _state_lock = threading.Lock()
-_etf_codes: set[str] = set()  # codes seen in the exchange ranking: use the ETF nav source
 
 
 def _settings(ctx) -> dict:
@@ -71,35 +70,43 @@ def refresh_universe(ctx) -> dict:
 
     rows: dict[str, dict] = {}
     ret_cols = ("ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_1y", "ret_3y")
-    etfs: set[str] = set()
-    for name in ("open_rank", "exchange_rank"):
-        df = frames.get(name)
-        if df is None:
-            continue
-        for r in df.to_dict("records"):
-            code = r["code"]
-            if name == "exchange_rank":
-                etfs.add(code)
-            if code in rows:
-                continue
-            rows[code] = {"code": code, "name": _text(r.get("name")), **{c: _num(r.get(c)) for c in ret_cols}}
-    if "scale" in frames:
-        for r in frames["scale"].to_dict("records"):
-            row = rows.setdefault(r["code"], {"code": r["code"]})
-            if not row.get("name"):
-                row["name"] = _text(r.get("name"))
-            row["scale_yi"] = _num(r.get("scale_yi"))
-            row["inception"] = _text(r.get("inception"))
-            row["managers"] = _text(r.get("managers"))
-    if "tenure" in frames:
-        longest: dict[str, float] = {}
-        for r in frames["tenure"].to_dict("records"):
-            days = _num(r.get("tenure_days"))
-            if days is not None:
-                longest[r["fund_code"]] = max(days, longest.get(r["fund_code"], 0.0))
-        for code, days in longest.items():
-            if code in rows:
-                rows[code]["tenure_years"] = days / 365
+
+    def merge(name: str, df: pd.DataFrame) -> None:
+        staged: dict[str, dict] = {}
+        if name in ("open_rank", "exchange_rank"):
+            for r in df.to_dict("records"):
+                code = r["code"]
+                staged[code] = {"code": code, "name": _text(r.get("name")),
+                                **{c: _num(r.get(c)) for c in ret_cols}}
+                if name == "exchange_rank":
+                    staged[code]["is_exchange"] = 1
+        elif name == "scale":
+            for r in df.to_dict("records"):
+                staged[r["code"]] = {"code": r["code"], "name": _text(r.get("name")),
+                                     "scale_yi": _num(r.get("scale_yi")),
+                                     "inception": _text(r.get("inception")),
+                                     "managers": _text(r.get("managers"))}
+        else:
+            longest: dict[str, float] = {}
+            for r in df.to_dict("records"):
+                days = _num(r.get("tenure_days"))
+                if days is not None:
+                    longest[r["fund_code"]] = max(days, longest.get(r["fund_code"], 0.0))
+            staged = {c: {"code": c, "tenure_years": d / 365} for c, d in longest.items()}
+        for code, part in staged.items():  # only after the whole frame parsed
+            if name == "tenure" and code not in rows:
+                continue  # tenure alone must not create fund rows
+            row = rows.setdefault(code, {"code": code})
+            for key, value in part.items():
+                if row.get(key) is None:
+                    row[key] = value
+
+    for name in ("open_rank", "exchange_rank", "scale", "tenure"):
+        if name in frames:
+            try:
+                merge(name, frames[name])
+            except Exception as e:  # noqa: BLE001 - a malformed frame fails only its own source
+                status[name] = f"{type(e).__name__}: {e}"[:200]
 
     with ctx.lock:
         if ctx.workspace_id != expected_ws or ctx.conn is None:
@@ -109,8 +116,6 @@ def refresh_universe(ctx) -> dict:
         for code, row in rows.items():
             row["fund_type"] = types.get(code)
         repo.upsert_fund_stats(ctx.conn, list(rows.values()))
-    _etf_codes.clear()
-    _etf_codes.update(etfs)
     return {"count": len(rows), "sources": status}
 
 
@@ -143,15 +148,14 @@ def compute_detail(series: list[dict]) -> tuple[float | None, float | None, floa
     )
 
 
-def _fetch_nav(code: str, settings: dict) -> pd.DataFrame:
-    etf = code in _etf_codes
+def _fetch_nav(code: str, settings: dict, etf: bool) -> pd.DataFrame:
     fn = akshare_fund.fetch_etf_nav if etf else akshare_fund.fetch_fund_nav
     return fetch_frame(
         f"fund.universe.nav.{'etf' if etf else 'open'}", lambda: fn(code), settings=settings, retries=0
     )
 
 
-def refresh_details(ctx, codes: list[str], *, max_count: int = MAX_CANDIDATES, progress=None) -> dict:
+def refresh_details(ctx, codes: list[str], *, max_count: int = MAX_CANDIDATES, progress=None, on_failed=None) -> dict:
     ctx.ensure_connection()
     codes = list(dict.fromkeys(codes))[:max_count]
     total = len(codes)
@@ -167,6 +171,7 @@ def refresh_details(ctx, codes: list[str], *, max_count: int = MAX_CANDIDATES, p
             for (c, at) in ctx.conn.execute("SELECT code, detail_at FROM fund_stats").fetchall()
             if at and at >= cutoff
         }
+        etfs = {c for (c,) in ctx.conn.execute("SELECT code FROM fund_stats WHERE is_exchange=1").fetchall()}
     done = failed = skipped = 0
     stopped = False
     for code in codes:
@@ -174,7 +179,9 @@ def refresh_details(ctx, codes: list[str], *, max_count: int = MAX_CANDIDATES, p
             skipped += 1
         else:
             try:
-                detail = compute_detail(_series(_fetch_nav(code, settings)))
+                detail = compute_detail(_series(_fetch_nav(code, settings, code in etfs)))
+                if all(v is None for v in detail):
+                    raise ValueError("净值数据不足")
                 with ctx.lock:
                     if ctx.workspace_id != expected_ws or ctx.conn is None:
                         stopped = True
@@ -182,6 +189,8 @@ def refresh_details(ctx, codes: list[str], *, max_count: int = MAX_CANDIDATES, p
                         repo.update_fund_detail(ctx.conn, code, *detail)
             except Exception as e:  # noqa: BLE001 - one fund failing must not stop the batch
                 failed += 1
+                if on_failed:
+                    on_failed(failed)
                 log.info("fund detail failed code=%s error=%s", code, type(e).__name__)
         if stopped:
             break
@@ -225,9 +234,13 @@ def start_refresh(ctx, codes: list[str]) -> bool:
         with _state_lock:
             record["done"] = done
 
+    def on_failed(failed):
+        with _state_lock:
+            record["failed"] = failed
+
     def run():
         try:
-            result = refresh_details(ctx, codes, progress=on_progress)
+            result = refresh_details(ctx, codes, progress=on_progress, on_failed=on_failed)
             with _state_lock:
                 record.update(
                     failed=result["failed"], done=result["done"],

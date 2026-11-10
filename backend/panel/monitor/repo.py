@@ -8,7 +8,7 @@ from panel import clock
 
 _STAT_FIELDS = (
     "name", "fund_type", "scale_yi", "inception", "managers", "tenure_years",
-    "ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_1y", "ret_3y",
+    "ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_1y", "ret_3y", "is_exchange",
 )
 
 
@@ -72,9 +72,10 @@ def mark_read(conn, ids) -> None:
 # ---- fund stats ----
 
 def upsert_fund_stats(conn, rows: list[dict]) -> None:
-    """Write screening fields only; max_dd / sharpe / ann_ret_3y / detail_at are kept."""
+    """Write screening fields only (None never overwrites a stored value);
+    max_dd / sharpe / ann_ret_3y / detail_at are kept."""
     now = clock.stamp()
-    sets = ", ".join(f"{f}=excluded.{f}" for f in _STAT_FIELDS)
+    sets = ", ".join(f"{f}=COALESCE(excluded.{f}, fund_stats.{f})" for f in _STAT_FIELDS)
     cols = ", ".join(("code", *_STAT_FIELDS, "updated_at"))
     marks = _marks(range(len(_STAT_FIELDS) + 2))
     for row in rows:
@@ -88,7 +89,8 @@ def upsert_fund_stats(conn, rows: list[dict]) -> None:
 
 def update_fund_detail(conn, code, max_dd, sharpe, ann_ret_3y) -> None:
     conn.execute(
-        "UPDATE fund_stats SET max_dd=?, sharpe=?, ann_ret_3y=?, detail_at=? WHERE code=?",
+        "UPDATE fund_stats SET max_dd=COALESCE(?, max_dd), sharpe=COALESCE(?, sharpe),"
+        " ann_ret_3y=COALESCE(?, ann_ret_3y), detail_at=? WHERE code=?",
         (max_dd, sharpe, ann_ret_3y, clock.stamp(), code),
     )
     conn.commit()

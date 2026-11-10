@@ -17,7 +17,6 @@ def _fast(monkeypatch):
     monkeypatch.setattr(source, "time", type("T", (), {"sleep": staticmethod(lambda s: None),
                                                        "monotonic": staticmethod(lambda: 0.0)}))
     universe._state.clear()
-    universe._etf_codes.clear()
 
 
 def _rank(*codes):
@@ -167,7 +166,9 @@ def test_detail_skips_recent(ctx, monkeypatch):
 
 def test_etf_uses_etf_source(ctx, monkeypatch):
     _seed(ctx, "510300", "000001")
-    universe._etf_codes.add("510300")
+    with ctx.lock:
+        ctx.conn.execute("UPDATE fund_stats SET is_exchange=1 WHERE code='510300'")
+        ctx.conn.commit()
     used = []
     monkeypatch.setattr(akshare_fund, "fetch_etf_nav", lambda c: used.append(("etf", c)) or _nav())
     monkeypatch.setattr(akshare_fund, "fetch_fund_nav", lambda c: used.append(("open", c)) or _nav())
@@ -199,3 +200,44 @@ def test_refresh_single_flight_and_status(ctx, monkeypatch):
     assert status["state"] == "done" and status["done"] == 2 and status["failed"] == 0
     assert "thread" not in status
     assert universe.start_refresh(ctx, ["000001"]) is True  # a finished run can be restarted
+
+
+def test_failed_source_never_erases_stored_data(ctx, monkeypatch):
+    ctx.ensure_connection()
+    _patch_sources(monkeypatch)
+    universe.refresh_universe(ctx)
+
+    def boom():
+        raise RuntimeError("down")
+
+    _patch_sources(monkeypatch, fetch_scale=boom, fetch_open_rank=boom, fetch_exchange_rank=boom)
+    result = universe.refresh_universe(ctx)
+    assert result["sources"]["scale"] != "ok" and result["sources"]["open_rank"] != "ok"
+    rows = _rows(ctx)
+    assert rows["000001"]["scale_yi"] == 10.0 and rows["000001"]["inception"] == "2015-01-01"
+    assert rows["000001"]["managers"] == "甲,乙" and rows["000001"]["ret_1y"] == 5.0
+    assert rows["510300"]["is_exchange"] == 1  # exchange source failing keeps the flag
+
+
+def test_malformed_frame_marks_only_that_source(ctx, monkeypatch):
+    ctx.ensure_connection()
+    _patch_sources(monkeypatch, fetch_scale=lambda: pd.DataFrame({"x": [1]}))
+    result = universe.refresh_universe(ctx)
+    assert result["sources"]["scale"] != "ok" and result["sources"]["open_rank"] == "ok"
+    assert _rows(ctx)["000001"]["ret_1y"] == 5.0
+
+
+def test_empty_nav_counts_failed_and_keeps_values(ctx, monkeypatch):
+    _seed(ctx, "000001")
+    monkeypatch.setattr(akshare_fund, "fetch_fund_nav", lambda c: _nav())
+    universe.refresh_details(ctx, ["000001"])
+    before = _rows(ctx)["000001"]
+    with ctx.lock:
+        ctx.conn.execute("UPDATE fund_stats SET detail_at='2000-01-01T00:00:00' WHERE code='000001'")
+        ctx.conn.commit()
+    monkeypatch.setattr(akshare_fund, "fetch_fund_nav", lambda c: _nav().head(1))
+    result = universe.refresh_details(ctx, ["000001"])
+    after = _rows(ctx)["000001"]
+    assert result["failed"] == 1
+    assert after["detail_at"] == "2000-01-01T00:00:00"  # not stamped, retried next time
+    assert after["max_dd"] == before["max_dd"] and after["sharpe"] == before["sharpe"]

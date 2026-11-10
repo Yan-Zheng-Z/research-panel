@@ -90,8 +90,11 @@ def _today_move(conn, inst: dict, today: date):
             if change is None and _num(d.get("prev_close")) is not None:
                 change = price - _num(d.get("prev_close"))
             t = str(d.get("time") or "")
-            if t[:4].isdigit() and t[:10] != iso:
-                change = None  # 旧行情不算今日盈亏
+            if t[:8].isdigit():  # 腾讯行情的紧凑格式 20261030112925
+                if t[:8] != iso.replace("-", ""):
+                    change = None  # 旧行情不算今日盈亏
+            elif t[:4].isdigit() and t[:10] != iso:
+                change = None
             return price, change, "quote"
         return None, None, None
     est = store.get_block(conn, kind, code, "estimate")
@@ -116,6 +119,8 @@ def _today_move(conn, inst: dict, today: date):
 
 
 def current_values(conn, today: date) -> list[dict]:
+    """每个持仓（数量>0）的当前市值。today_change 为今日每份涨跌额（无今日数据为 None），
+    cost 为剩余持仓成本，price_kind 为 quote / nav / estimate / cost。"""
     out = []
     for row in ledger_repo.positions(conn):
         qty = float(row.position.quantity)
@@ -137,14 +142,34 @@ def current_values(conn, today: date) -> list[dict]:
                 "quantity": qty,
                 "value": value,
                 "price_kind": kind,
-                "_change": change,
-                "_cost": float(row.position.avg_total),
+                "today_change": change,
+                "cost": float(row.position.avg_total),
             }
         )
     return out
 
 
+def _flows(conn, today: date) -> dict[str, float]:
+    """按生效日期汇总的外部资金进出：买入（含费用）为正，卖出（扣费用）为负。"""
+    out: dict[str, float] = {}
+    for r in ledger_repo.list_tx(conn):
+        d = _eff_date(r)
+        if d is None or d > today:
+            continue
+        t = ledger_repo._row_to_tx(r)
+        if t.type in ("INITIAL", "BUY"):
+            f = t.quantity * t.price + (t.fee if t.type == "BUY" else 0)
+        elif t.type == "SELL":
+            f = -(t.quantity * t.price - t.fee)
+        else:
+            continue
+        out[d.isoformat()] = out.get(d.isoformat(), 0.0) + float(f)
+    return out
+
+
 def daily_series(conn, today: date) -> dict:
+    """points 的 value/cost/pnl 是市值口径；index 是剔除资金进出的时间加权指数（起点 1.0）。
+    start 是 date；benchmark 的 value 与 index 同口径。"""
     pairs = []  # (instrument, steps, history)
     for row in ledger_repo.positions(conn):
         steps = _pair_steps(conn, row.instrument["id"], row.account["id"], today)
@@ -158,6 +183,11 @@ def daily_series(conn, today: date) -> dict:
         days = [start]
     missing: list[str] = []
     points = []
+    flows = _flows(conn, today)
+    flow_dates = sorted(flows)
+    prev_value = None
+    index = 1.0
+    prev_day = None
     for day in days:
         value = cost = 0.0
         for inst, steps, hist in pairs:
@@ -175,9 +205,21 @@ def daily_series(conn, today: date) -> dict:
             else:
                 value += qty * price
             cost += remaining
+        if prev_value is not None and prev_value > 0:
+            f = sum(flows[d] for d in flow_dates if prev_day < d <= day)
+            index *= (value - f) / prev_value
+        prev_value, prev_day = value, day
         points.append(
-            {"date": day, "value": round(value, 2), "cost": round(cost, 2), "pnl": round(value - cost, 2)}
+            {
+                "date": day,
+                "value": round(value, 2),
+                "cost": round(cost, 2),
+                "pnl": round(value - cost, 2),
+                "index": index,
+            }
         )
+    for p in points:
+        p["index"] = round(p["index"], 6)
     return {
         "points": points,
         "benchmark": _benchmark(conn, points),
@@ -199,20 +241,23 @@ def _benchmark(conn, points: list[dict]) -> list[dict]:
     aligned = [(d, c) for d, c in aligned if c is not None]
     if not aligned:
         return []
-    scale = points[0]["value"] / aligned[0][1]
-    return [{"date": d, "value": round(c * scale, 2)} for d, c in aligned]
+    by_date = {p["date"]: p["index"] for p in points}
+    scale = by_date[aligned[0][0]] / aligned[0][1]
+    return [{"date": d, "value": round(c * scale, 6)} for d, c in aligned]
 
 
 def summary(conn, today: date) -> dict:
+    """pct 类字段（today_pct / total_pct / max_drawdown）都是小数（0.05 = 5%）。
+    max_drawdown 基于剔除资金进出的时间加权指数。"""
     cur = current_values(conn, today)
     total = sum(c["value"] for c in cur)
-    cost = sum(c["_cost"] for c in cur)
+    cost = sum(c["cost"] for c in cur)
     today_pnl = base = 0.0
     for c in cur:
-        if c["_change"] is None or c["price_kind"] == "cost":
+        if c["today_change"] is None or c["price_kind"] == "cost":
             continue
-        today_pnl += c["quantity"] * c["_change"]
-        base += c["value"] - c["quantity"] * c["_change"]
+        today_pnl += c["quantity"] * c["today_change"]
+        base += c["value"] - c["quantity"] * c["today_change"]
     points = daily_series(conn, today)["points"]
     return {
         "total_value": round(total, 2),
@@ -220,7 +265,7 @@ def summary(conn, today: date) -> dict:
         "today_pct": round(today_pnl / base, 4) if base else None,
         "total_pnl": round(total - cost, 2),
         "total_pct": round((total - cost) / cost, 4) if cost else None,
-        "max_drawdown": metrics.max_drawdown([p["value"] for p in points]),
+        "max_drawdown": metrics.max_drawdown([p["index"] for p in points]),
         "as_of": today.isoformat(),
     }
 

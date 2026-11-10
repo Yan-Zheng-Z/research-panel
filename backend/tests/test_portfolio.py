@@ -92,9 +92,7 @@ def test_benchmark_normalized_to_start_value(conn, stock):
     ], "test")
     b = portfolio.daily_series(conn, TODAY)["benchmark"]
     assert [x["date"] for x in b] == ["2026-11-03", "2026-11-04", "2026-11-05"]
-    assert b[0]["value"] == 1100.0
-    assert b[1]["value"] == 1210.0
-    assert b[2]["value"] == 1045.0
+    assert [x["value"] for x in b] == [1.0, 1.1, 0.95]
 
 
 def _setup_two(conn, stock):
@@ -133,3 +131,60 @@ def test_allocation_by_kind_and_account(conn, stock):
     assert [(x["name"], x["value"]) for x in a["by_account"]] == [("支付宝", 1200.0), ("东兴证券", 900.0)]
     cv = portfolio.current_values(conn, TODAY)
     assert {c["price_kind"] for c in cv} == {"quote", "nav"}
+
+
+def test_partial_sell_is_not_a_drawdown_in_index(conn, stock):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    ledger.add_tx(conn, stock, 1, Tx(type="SELL", trade_date=date(2026, 11, 4),
+                                     quantity=Decimal("50"), price=Decimal("12")))
+    pts = portfolio.daily_series(conn, date(2026, 11, 4))["points"]
+    assert [p["value"] for p in pts] == [1000.0, 1100.0, 600.0]
+    assert [p["index"] for p in pts] == [1.0, 1.1, pytest.approx(1.2, abs=1e-6)]
+    assert portfolio.summary(conn, date(2026, 11, 4))["max_drawdown"] == 0.0
+
+
+def test_buy_is_not_a_gain_in_index(conn, stock):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    _buy(conn, stock, 1, "2026-11-03", "100", "11")
+    pts = portfolio.daily_series(conn, date(2026, 11, 3))["points"]
+    assert [p["value"] for p in pts] == [1000.0, 2200.0]
+    assert pts[1]["index"] == pytest.approx(1.1)
+
+
+def test_benchmark_anchored_on_common_first_date(conn, stock):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    store.put_block(conn, "market", "000300", "index_kline", [
+        {"date": "2026-11-04", "close": 4000.0}, {"date": "2026-11-05", "close": 4200.0},
+    ], "test")
+    s = portfolio.daily_series(conn, TODAY)
+    idx = {p["date"]: p["index"] for p in s["points"]}
+    assert [b["date"] for b in s["benchmark"]] == ["2026-11-04", "2026-11-05"]
+    assert s["benchmark"][0]["value"] == idx["2026-11-04"]
+    assert s["benchmark"][1]["value"] == pytest.approx(idx["2026-11-04"] * 1.05, abs=1e-5)
+
+
+def test_full_sell_then_rebuy_restarts_cost(conn, stock):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    ledger.add_tx(conn, stock, 1, Tx(type="SELL", trade_date=date(2026, 11, 3),
+                                     quantity=Decimal("100"), price=Decimal("11")))
+    _buy(conn, stock, 1, "2026-11-04", "50", "12")
+    pts = portfolio.daily_series(conn, TODAY)["points"]
+    assert [p["value"] for p in pts] == [1000.0, 0.0, 600.0, 450.0]
+    assert [p["cost"] for p in pts] == [1000.0, 0.0, 600.0, 600.0]
+    assert [p["index"] for p in pts] == [1.0, 1.1, 1.1, pytest.approx(0.825, abs=1e-6)]
+
+
+def _quote_time(conn, stock, t):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    store.put_block(conn, "stock", "600000", "quote", {
+        "price": 9.0, "prev_close": 12.0, "change": -3.0, "pct": -25.0, "time": t,
+    }, "test")
+    return portfolio.summary(conn, TODAY)
+
+
+def test_compact_quote_time_counts_today(conn, stock):
+    assert _quote_time(conn, stock, "20261105100000")["today_pnl"] == -300.0
+
+
+def test_compact_quote_time_prior_day_is_zero(conn, stock):
+    assert _quote_time(conn, stock, "20261104150000")["today_pnl"] == 0.0

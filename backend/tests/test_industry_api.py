@@ -2,13 +2,14 @@ import pandas as pd
 import pytest
 
 from panel.data import industry_sources, market_sources
-from panel.data.source import DataUnavailable
+from panel.industry import service
 
 BLOCK_KEYS = {"status", "data", "fetched_at", "source", "error", "last_success_at", "stale"}
 
 
 @pytest.fixture(autouse=True)
 def _no_sleep(monkeypatch):
+    service.clear_caches()
     monkeypatch.setattr("panel.data.source.time.sleep", lambda s: None)
 
 
@@ -94,3 +95,92 @@ def test_industry_detail_one_block_failing(client, monkeypatch):
     assert r["index"]["status"] == "error" and r["index"]["data"] is None and r["index"]["error"]
     assert r["flow"]["status"] == "ok" and r["reports"]["status"] == "ok"
     assert len(r["reports"]["data"]) == 1
+
+
+def test_industry_matches_containment():
+    m = service.industry_matches
+    assert m("半导体", "半导体") and m("半导体", "半导体Ⅱ") and m("半导体Ⅱ", "半导体")
+    assert m("电力", "电力设备") and m("电力设备", "电力")  # 包含关系双向成立
+    assert not m("银行", "电力") and not m("", "电力")
+
+
+def test_industry_flow_containment_fallback_prefers_shortest(client, monkeypatch):
+    flow = pd.DataFrame(
+        [
+            {"name": "电力设备及新能源", "pct": 1.0, "inflow_yi": 1.0, "outflow_yi": 1.0, "net_yi": 5.0},
+            {"name": "电力设备", "pct": 1.0, "inflow_yi": 1.0, "outflow_yi": 1.0, "net_yi": 7.0},
+        ]
+    )
+    monkeypatch.setattr(industry_sources, "fetch_industry_index", lambda n, s, e: _index())
+    monkeypatch.setattr(market_sources, "fetch_ths_fund_flow", lambda: flow)
+    monkeypatch.setattr(industry_sources, "fetch_industry_reports", lambda *a, **k: _reports([]))
+    r = client.get("/api/industry/电力").json()
+    assert r["flow"]["status"] == "ok" and r["flow"]["data"]["net_yi"] == 7.0
+
+
+def test_industry_flow_not_found(client, monkeypatch):
+    monkeypatch.setattr(industry_sources, "fetch_industry_index", lambda n, s, e: _index())
+    monkeypatch.setattr(market_sources, "fetch_ths_fund_flow", lambda: _flow())
+    monkeypatch.setattr(industry_sources, "fetch_industry_reports", lambda *a, **k: _reports([]))
+    r = client.get("/api/industry/钢铁").json()
+    assert r["flow"]["status"] == "error" and r["flow"]["error"] == "资金流表中没有该行业"
+    assert r["index"]["status"] == "ok"
+
+
+def test_industry_list_error_block(client, monkeypatch):
+    def boom():
+        raise RuntimeError("连不上")
+
+    monkeypatch.setattr(market_sources, "fetch_ths_industries", boom)
+    b = client.get("/api/industry").json()
+    assert set(b) == BLOCK_KEYS and b["status"] == "error" and b["data"] is None and b["error"]
+
+
+def test_industry_list_cache_expires(client, monkeypatch):
+    calls = []
+    now = [1000.0]
+    monkeypatch.setattr(service, "_monotonic", lambda: now[0])
+    monkeypatch.setattr(market_sources, "fetch_ths_industries", lambda: calls.append(1) or _industries())
+    client.get("/api/industry")
+    now[0] += 30
+    client.get("/api/industry")
+    assert len(calls) == 1
+    now[0] += 31
+    client.get("/api/industry")
+    assert len(calls) == 2
+
+
+def test_industry_reports_multi_page_stops_at_short_page(client, monkeypatch):
+    pages = []
+
+    def fake(begin, end, page_size=50, page_no=1, client=None):
+        pages.append(page_no)
+        n = page_size if page_no < 3 else 5
+        return _reports(["半导体"] * n)
+
+    monkeypatch.setattr(industry_sources, "fetch_industry_index", lambda n, s, e: _index())
+    monkeypatch.setattr(market_sources, "fetch_ths_fund_flow", lambda: _flow())
+    monkeypatch.setattr(industry_sources, "fetch_industry_reports", fake)
+    r = client.get("/api/industry/半导体").json()
+    assert pages == [1, 2, 3] and len(r["reports"]["data"]) == 205
+
+
+def test_industry_reports_page_cap_and_cache(client, monkeypatch):
+    pages = []
+    now = [0.0]
+    monkeypatch.setattr(service, "_monotonic", lambda: now[0])
+
+    def fake(begin, end, page_size=50, page_no=1, client=None):
+        pages.append(page_no)
+        return _reports(["半导体"] * page_size)  # 永远满页
+
+    monkeypatch.setattr(industry_sources, "fetch_industry_index", lambda n, s, e: _index())
+    monkeypatch.setattr(market_sources, "fetch_ths_fund_flow", lambda: _flow())
+    monkeypatch.setattr(industry_sources, "fetch_industry_reports", fake)
+    client.get("/api/industry/半导体")
+    assert pages == list(range(1, 16))
+    client.get("/api/industry/银行")  # 6 小时内不再联网
+    assert len(pages) == 15
+    now[0] += 6 * 3600 + 1
+    client.get("/api/industry/银行")
+    assert len(pages) == 30

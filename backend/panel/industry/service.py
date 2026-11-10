@@ -1,5 +1,6 @@
 """行业页：列表与详情，每个子块独立成败（数据块格式）。网络请求都在锁外。"""
 
+import threading
 import time
 from datetime import timedelta
 
@@ -12,7 +13,19 @@ LIST_TTL_S = 60
 INDEX_DAYS = 365
 REPORT_DAYS = 30
 REPORT_PAGE_SIZE = 100
-REPORT_MAX_PAGES = 3
+REPORT_MAX_PAGES = 15
+REPORT_TTL_S = 6 * 3600
+
+_monotonic = time.monotonic
+_cache_lock = threading.Lock()
+_list_cache: dict = {}  # {"at": float, "block": dict}
+_reports_cache: dict = {}  # {"at": float, "rows": list[dict]}
+
+
+def clear_caches() -> None:
+    with _cache_lock:
+        _list_cache.clear()
+        _reports_cache.clear()
 
 
 def _block(status, data, source, error=None, fetched_at=None):
@@ -64,16 +77,17 @@ def industry_matches(ths_name: str, report_industry: str) -> bool:
 
 
 def list_block(ctx) -> dict:
-    cached = getattr(ctx, "_industry_list_cache", None)
-    if cached and time.monotonic() - cached[0] < LIST_TTL_S:
-        return cached[1]
+    with _cache_lock:
+        if _list_cache and _monotonic() - _list_cache["at"] < LIST_TTL_S:
+            return _list_cache["block"]
     source = "同花顺行业板块"
     try:
         df = fetch_frame(source, lambda: market_sources.fetch_ths_industries(), settings=_settings(ctx), retries=1)
         block = _ok(_records(df), source)
     except Exception as e:  # noqa: BLE001
         return _err(source, e)
-    ctx._industry_list_cache = (time.monotonic(), block)
+    with _cache_lock:
+        _list_cache.update(at=_monotonic(), block=block)
     return block
 
 
@@ -97,6 +111,7 @@ def _flow_block(name, settings):
         hit = df[df["name"] == name]
         if hit.empty:
             hit = df[[industry_matches(name, n) for n in df["name"]]]
+            hit = hit.loc[hit["name"].astype(str).str.len().sort_values(kind="stable").index]
         if hit.empty:
             return _block("error", None, source, "资金流表中没有该行业")
         return _ok(_records(hit.head(1))[0], source)
@@ -104,17 +119,21 @@ def _flow_block(name, settings):
         return _err(source, e)
 
 
-def _reports_block(name, settings):
+def _all_reports(settings) -> list[dict]:
+    """近 30 天全部行业研报（整表缓存 6 小时，不在锁内联网）。"""
+    with _cache_lock:
+        if _reports_cache and _monotonic() - _reports_cache["at"] < REPORT_TTL_S:
+            return _reports_cache["rows"]
     source = "东方财富行业研报"
-    try:
-        end = clock.today_cn()
-        begin = end - timedelta(days=REPORT_DAYS)
-        rows = []
+    end = clock.today_cn()
+    begin = end - timedelta(days=REPORT_DAYS)
+    rows: list[dict] = []
+    with net.httpx_client(settings) as client:
         for page in range(1, REPORT_MAX_PAGES + 1):
             df = fetch_frame(
                 source,
                 lambda p=page: industry_sources.fetch_industry_reports(
-                    begin, end, REPORT_PAGE_SIZE, p, client=net.httpx_client(settings)
+                    begin, end, REPORT_PAGE_SIZE, p, client=client
                 ),
                 settings=settings,
                 retries=1,
@@ -123,6 +142,15 @@ def _reports_block(name, settings):
             rows.extend(_records(df))
             if len(df) < REPORT_PAGE_SIZE:
                 break
+    with _cache_lock:
+        _reports_cache.update(at=_monotonic(), rows=rows)
+    return rows
+
+
+def _reports_block(name, settings):
+    source = "东方财富行业研报"
+    try:
+        rows = _all_reports(settings)
         return _ok([r for r in rows if industry_matches(name, r["industry"])], source)
     except Exception as e:  # noqa: BLE001
         return _err(source, e)

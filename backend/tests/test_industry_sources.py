@@ -23,7 +23,8 @@ def test_industry_index_columns(monkeypatch):
     assert list(df.columns) == ["date", "open", "high", "low", "close", "volume", "amount"]
     assert calls == {"symbol": "半导体", "start_date": "20251001", "end_date": "20251105"}
     assert len(df) > 0 and df["close"].dtype.kind == "f"
-    assert df["date"].iloc[0] == "2025-10-09" or len(df["date"].iloc[0]) == 10
+    assert df["date"].iloc[0] == "2025-10-09"
+    assert df["close"].iloc[0] == 12812.207
 
 
 def test_industry_reports_pdf_url():

@@ -397,3 +397,77 @@ export const SOURCE_KIND_LABEL: Record<string, string> = {
   macro: '宏观',
   market: '行情',
 }
+
+/** 基金筛选（后端 funds/screen.py；收益率为 %，max_dd 为正的 %，规模单位亿） */
+export type FundCriteria = {
+  types?: string[]
+  scale_min?: number
+  scale_max?: number
+  inception_years_min?: number
+  ret_1y_min?: number
+  ann_ret_3y_min?: number
+  max_dd_max?: number
+  sharpe_min?: number
+  tenure_years_min?: number
+}
+
+export type FundStatRow = {
+  code: string
+  name: string | null
+  fund_type: string | null
+  scale_yi: number | null
+  inception: string | null
+  managers: string | null
+  tenure_years: number | null
+  ret_1w: number | null
+  ret_1m: number | null
+  ret_3m: number | null
+  ret_6m: number | null
+  ret_1y: number | null
+  ret_3y: number | null
+  max_dd: number | null
+  sharpe: number | null
+  ann_ret_3y: number | null
+  detail_at: string | null
+}
+
+export type FundRefreshStatus = {
+  state: 'idle' | 'running' | 'done' | 'error'
+  done: number
+  total: number
+  failed: number
+  universe_state: 'idle' | 'running' | 'done' | 'error'
+  universe_result: { count?: number | null } | null
+}
+
+export type FundScreenResult = {
+  rows: FundStatRow[]
+  needs_detail: boolean
+  pending: string[]
+  status: FundRefreshStatus
+}
+
+export type FundScheme = {
+  id: number
+  name: string
+  criteria: FundCriteria
+  last_run_at: string | null
+  last_codes: string[] | null
+}
+
+export type FundSchemeRun = { codes: string[]; added: string[]; removed: string[]; ok: boolean }
+
+export type FundCompareResult = {
+  funds: { code: string; name: string | null }[]
+  curves: Record<string, { date: string; value: number }[]>
+  metrics: {
+    code: string
+    error: string | null
+    max_dd: number | null
+    recover_days: number | null
+    ann_1y: number | null
+    ann_3y: number | null
+    sharpe: number | null
+  }[]
+  overlap: { codes: string[]; matrix: (number | null)[][] }
+}

@@ -688,3 +688,9 @@ def test_scheme_retried_after_cooldown_when_not_ok(ctx, runner_at, monkeypatch):
     r.now.t = at("2026-10-30T16:20:00")
     assert "schemes" in r.tick()
     assert len(log) == 2
+
+
+def test_scheme_not_run_on_holiday_friday(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-11-06T16:00:00")  # Friday, not in DAYS
+    assert "schemes" not in r.tick()
+    assert log == []

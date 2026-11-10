@@ -79,7 +79,7 @@ def test_drawdown_alert(ctx, conn):
     assert len(alerts.check(ctx, TODAY)) == 1
     a = repo.list_alerts(conn)[0]
     assert a["rule"] == "drawdown" and "-25.00%" in a["title"]
-    settings_store.set_many(conn, {"alert.drawdown.pct": 30})
+    settings_store.set_many(conn, {"alerts.drawdown_pct": 30})
     assert alerts.check(ctx, date(2026, 11, 6)) == []
 
 
@@ -155,18 +155,69 @@ def test_flush_calls_notifier_once(ctx, conn):
     assert repo.pending_notifications(conn) == []
 
 
-def test_flush_survives_notifier_error(ctx, conn):
+def test_flush_failed_toast_stays_pending_then_gives_up(ctx, conn):
     repo.add_alert(conn, "a", alerts.NO_INSTRUMENT, DAY, "t1", "b")
-    repo.add_alert(conn, "b", alerts.NO_INSTRUMENT, DAY, "t2", "b")
-    seen = []
+    calls = []
 
     def bad(t, b):
-        seen.append(t)
+        calls.append(t)
         raise RuntimeError("boom")
 
     alerts.set_notifier(bad)
-    assert alerts.flush(ctx) == 2 and seen == ["t1", "t2"]
+    assert alerts.flush(ctx) == 0 and len(repo.pending_notifications(conn)) == 1
+    assert alerts.flush(ctx) == 0 and len(repo.pending_notifications(conn)) == 1
+    assert alerts.flush(ctx) == 1  # third failure: stop retrying
     assert repo.pending_notifications(conn) == []
+    assert len(calls) == 3
+
+
+def test_flush_failed_toast_recovers(ctx, conn):
+    repo.add_alert(conn, "a", alerts.NO_INSTRUMENT, DAY, "t1", "b")
+    state = {"fail": True}
+    got = []
+
+    def flaky(t, b):
+        if state["fail"]:
+            raise RuntimeError("x")
+        got.append(t)
+
+    alerts.set_notifier(flaky)
+    alerts.flush(ctx)
+    state["fail"] = False
+    assert alerts.flush(ctx) == 1 and got == ["t1"]
+
+
+def test_flush_many_alerts_one_summary_toast(ctx, conn):
+    for n in range(5):
+        repo.add_alert(conn, f"r{n}", alerts.NO_INSTRUMENT, DAY, f"标题{n}", "b")
+    got = []
+    alerts.set_notifier(lambda t, b: got.append((t, b)))
+    assert alerts.flush(ctx) == 5
+    assert got == [("研究面板提醒", "5 条新提醒：标题0；标题1；标题2")]
+    assert repo.pending_notifications(conn) == []
+
+
+def test_master_switch_off_no_alerts(ctx, conn, monkeypatch):
+    i = _inst(conn, "stock", "600001", "涨股")
+    _buy(conn, i)
+    _quote(conn, "600001", 10.6, 0.6)
+    repo.save_scheme(conn, "稳健", {"types": ["债券型"]})
+    settings_store.set_many(conn, {"alerts.enabled": False})
+    assert alerts.check(ctx, TODAY) == []
+    monkeypatch.setattr(alerts.screen, "refresh_market", lambda c: pytest.fail("no refresh"))
+    assert alerts.check_schemes(ctx, TODAY) is True
+
+
+def test_two_notices_same_day_each_alert_once(ctx, conn):
+    s = _inst(conn, "stock", "600001", "甲股")
+    _buy(conn, s)
+    store.put_block(conn, "stock", "600001", "notices", [
+        {"title": "停牌公告", "date": DAY}], "t")
+    assert len(alerts.check(ctx, TODAY)) == 1
+    store.put_block(conn, "stock", "600001", "notices", [
+        {"title": "停牌公告", "date": DAY}, {"title": "收到监管问询函", "date": DAY}], "t")
+    assert len(alerts.check(ctx, TODAY)) == 1  # only the new notice
+    assert len(repo.list_alerts(conn)) == 2
 
 
 def test_disabled_rule_no_alert(ctx, conn):
@@ -176,7 +227,7 @@ def test_disabled_rule_no_alert(ctx, conn):
     store.put_block(conn, "stock", "600001", "notices", [{"title": "停牌公告", "date": DAY}], "t")
     settings_store.set_many(conn, {"alert.daily_move.enabled": False})
     alerts.check(ctx, TODAY)
-    assert _rules(conn) == ["notice"]
+    assert [r.split(":")[0] for r in _rules(conn)] == ["notice"]
     settings_store.set_many(conn, {"alert.notice.enabled": False})
     assert alerts.check(ctx, date(2026, 11, 6)) == []
 
@@ -190,7 +241,7 @@ def test_scheme_alert_lists_changes(ctx, conn, monkeypatch):
         "codes": ["000009"], "added": ["000009"], "removed": ["000008"], "ok": True})
     assert alerts.check_schemes(ctx, TODAY) is True
     a = repo.list_alerts(conn)[0]
-    assert a["rule"] == "scheme" and "新基金" in a["body"] and "新增 1" in a["body"] and "移出 1" in a["body"]
+    assert a["rule"].startswith("scheme:") and "新基金" in a["body"] and "新增 1" in a["body"] and "移出 1" in a["body"]
 
 
 def test_scheme_alert_skipped_without_change_or_when_not_ok(ctx, conn, monkeypatch):
@@ -219,3 +270,24 @@ def test_alerts_api(client, ctx):
     assert client.get("/api/monitor/alerts").json()["data"]["unread"] == 1
     client.post("/api/monitor/alerts/read", json={})
     assert client.get("/api/monitor/alerts").json()["data"]["unread"] == 0
+
+
+def test_scheme_alert_per_scheme_survives_partial_failure(ctx, conn, monkeypatch):
+    a = repo.save_scheme(conn, "A", {"types": ["债券型"]})
+    b = repo.save_scheme(conn, "B", {"types": ["混合型"]})
+    monkeypatch.setattr(alerts.screen, "refresh_market", lambda c: {})
+    state = {"b_ok": False}
+
+    def run(c, sid):
+        if sid == a:
+            return {"codes": ["1"], "added": ["1"], "removed": [], "ok": True} if not state["b_ok"]                 else {"codes": ["1"], "added": [], "removed": [], "ok": True}
+        if not state["b_ok"]:
+            return {"codes": [], "added": [], "removed": [], "ok": False}
+        return {"codes": ["2"], "added": ["2"], "removed": [], "ok": True}
+
+    monkeypatch.setattr(alerts.screen, "run_scheme", run)
+    assert alerts.check_schemes(ctx, TODAY) is False
+    assert _rules(conn) == [f"scheme:{a}"]
+    state["b_ok"] = True
+    assert alerts.check_schemes(ctx, TODAY) is True
+    assert sorted(_rules(conn)) == sorted([f"scheme:{a}", f"scheme:{b}"])

@@ -194,14 +194,15 @@ def test_reasoning_effort_defaults_and_validation(conn):
 
 def test_alert_settings_defaults_and_validation(conn):
     s = get_all(conn)
-    assert s["alert.daily_move.enabled"] is True and s["alert.daily_move.pct"] == 5
-    assert s["alert.drawdown.enabled"] is True and s["alert.drawdown.pct"] == 15
-    for k in ("alert.notice.enabled", "alert.manager_change.enabled", "alert.scheme.enabled"):
+    assert s["alerts.enabled"] is True
+    assert s["alerts.daily_move_pct"] == 5 and s["alerts.drawdown_pct"] == 15
+    for k in ("alert.daily_move.enabled", "alert.drawdown.enabled", "alert.notice.enabled",
+              "alert.manager_change.enabled", "alert.scheme.enabled"):
         assert s[k] is True
-    assert set_many(conn, {"alert.daily_move.pct": 7.5})["alert.daily_move.pct"] == 7.5
-    for bad in (0, -1, 101):
-        for key in ("alert.daily_move.pct", "alert.drawdown.pct"):
-            with pytest.raises(SettingsError):
-                set_many(conn, {key: bad})
+    assert "alert.daily_move.pct" not in s and "alert.drawdown.pct" not in s
+    assert set_many(conn, {"alerts.daily_move_pct": 7.5})["alerts.daily_move_pct"] == 7.5
+    for key in ("alerts.daily_move_pct", "alerts.drawdown_pct"):
+        with pytest.raises(SettingsError):
+            set_many(conn, {key: 0})
     with pytest.raises(SettingsError):
         set_many(conn, {"alert.notice.enabled": "yes"})

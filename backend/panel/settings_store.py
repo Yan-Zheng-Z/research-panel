@@ -26,9 +26,7 @@ DEFAULTS: dict[str, Any] = {
     "alerts.daily_move_pct": 5,
     "alerts.drawdown_pct": 15,
     "alert.daily_move.enabled": True,
-    "alert.daily_move.pct": 5,
     "alert.drawdown.enabled": True,
-    "alert.drawdown.pct": 15,
     "alert.notice.enabled": True,
     "alert.manager_change.enabled": True,
     "alert.scheme.enabled": True,
@@ -79,8 +77,6 @@ def _validate_one(key: str, value: Any) -> None:
         raise SettingsError(key, "盘中刷新间隔不能小于 15 秒")
     if key in ("alerts.daily_move_pct", "alerts.drawdown_pct") and value <= 0:
         raise SettingsError(key, "预警阈值必须大于 0")
-    if key in ("alert.daily_move.pct", "alert.drawdown.pct") and not 0 < value <= 100:
-        raise SettingsError(key, "提醒阈值必须大于 0 且不超过 100")
     if key in ("briefing.time", "report.midday.time", "report.close.time") and not _TIME_RE.match(value):
         raise SettingsError(key, "简报时间格式应为 HH:MM")
     if key == "network.proxy_mode" and value not in PROXY_MODES:

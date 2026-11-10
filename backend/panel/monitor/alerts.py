@@ -2,6 +2,7 @@
 fund-manager change and screening-scheme changes. Alerts are stored first (deduped per
 rule / instrument / day), then handed to a registered notifier (the tray balloon)."""
 
+import hashlib
 import json
 import logging
 from collections.abc import Callable
@@ -54,7 +55,7 @@ def _held(conn, today: date) -> list[dict]:
 
 
 def _check_daily_move(conn, today: date, settings: dict) -> list[int]:
-    limit = _num(settings["alert.daily_move.pct"])
+    limit = _num(settings["alerts.daily_move_pct"])
     ids = []
     for h in _held(conn, today):
         pct = h["pct"]
@@ -73,7 +74,7 @@ def _check_daily_move(conn, today: date, settings: dict) -> list[int]:
 
 
 def _check_drawdown(conn, today: date, settings: dict) -> list[int]:
-    limit = _num(settings["alert.drawdown.pct"])
+    limit = _num(settings["alerts.drawdown_pct"])
     dd = _num(portfolio.summary(conn, today).get("max_drawdown"))
     if dd is None or limit is None or dd * 100 > -limit:
         return []
@@ -95,21 +96,21 @@ def _check_notices(conn, today: date) -> list[int]:
             continue
         block = store.get_block(conn, inst["kind"], inst["code"], dataset)
         rows = block.data if block and isinstance(block.data, list) else []
-        hits = []
+        seen = set()
         for r in rows:
             if not isinstance(r, dict) or str(r.get("date") or "")[:10] != day:
                 continue
             title = str(r.get("title") or "")
-            if any(k in title for k in NOTICE_KEYWORDS) and title not in hits:
-                hits.append(title)
-        if not hits:
-            continue
-        new = repo.add_alert(
-            conn, "notice", inst["id"], day,
-            f"{inst['name']} 有重大公告", "；".join(hits[:_NAME_LIMIT]),
-        )
-        if new is not None:
-            ids.append(new)
+            if not any(k in title for k in NOTICE_KEYWORDS) or title in seen:
+                continue
+            seen.add(title)
+            digest = hashlib.sha1(title.encode("utf-8")).hexdigest()[:8]
+            new = repo.add_alert(
+                conn, f"notice:{digest}", inst["id"], day,
+                f"{inst['name']} 有重大公告", title,
+            )
+            if new is not None:
+                ids.append(new)
     return ids
 
 
@@ -164,6 +165,8 @@ def check(ctx, today: date) -> list[int]:
         if conn is None:
             return []
         settings = settings_store.get_all(conn)
+        if not settings.get("alerts.enabled"):
+            return []
         ids: list[int] = []
         for key, fn in (
             ("alert.daily_move.enabled", lambda: _check_daily_move(conn, today, settings)),
@@ -180,8 +183,16 @@ def check(ctx, today: date) -> list[int]:
         return ids
 
 
+
+MAX_NOTIFY_ATTEMPTS = 3
+SUMMARY_TITLE = "研究面板提醒"
+_attempts: dict[tuple[str, int], int] = {}
+
+
 def flush(ctx) -> int:
     """Hand not-yet-notified alerts to the notifier (outside the lock) and mark them.
+    One pending alert -> its own toast; several -> one summary toast. A failed toast stays
+    pending and is retried; after MAX_NOTIFY_ATTEMPTS failures it is marked notified.
     Without a notifier nothing is marked, so alerts stay pending for a later one."""
     notify = _notifier
     if notify is None:
@@ -191,18 +202,32 @@ def flush(ctx) -> int:
             return 0
         ws = ctx.workspace_id
         pending = repo.pending_notifications(ctx.conn)
-    done = []
-    for a in pending:
-        try:
-            notify(a["title"], a["body"])
-        except Exception:  # noqa: BLE001 - a broken toast must not stop the loop
-            log.warning("alert notifier failed")
-        done.append(a["id"])  # attempted once; failures stay visible in the panel list
-    with ctx.lock:
-        if ctx.workspace_id == ws and ctx.conn is not None:
-            repo.mark_notified(ctx.conn, done)
+    if not pending:
+        return 0
+    if len(pending) == 1:
+        title, body = pending[0]["title"], pending[0]["body"]
+    else:
+        head = "；".join(a["title"] for a in pending[:3])
+        title, body = SUMMARY_TITLE, f"{len(pending)} 条新提醒：{head}"
+    keys = [(ws, a["id"]) for a in pending]
+    try:
+        notify(title, body)
+        done = [a["id"] for a in pending]
+        for k in keys:
+            _attempts.pop(k, None)
+    except Exception:  # noqa: BLE001 - a broken toast must not stop the loop
+        log.warning("alert notifier failed")
+        done = []
+        for k in keys:
+            _attempts[k] = _attempts.get(k, 0) + 1
+            if _attempts[k] >= MAX_NOTIFY_ATTEMPTS:
+                done.append(k[1])
+                del _attempts[k]
+    if done:
+        with ctx.lock:
+            if ctx.workspace_id == ws and ctx.conn is not None:
+                repo.mark_notified(ctx.conn, done)
     return len(done)
-
 
 def _names(conn, codes: list[str]) -> str:
     out = []
@@ -213,19 +238,23 @@ def _names(conn, codes: list[str]) -> str:
     return text + f" 等共 {len(codes)} 只" if len(codes) > _NAME_LIMIT else text
 
 
+
+
 def check_schemes(ctx, today: date) -> bool:
     """Weekly rerun of every saved scheme (refreshing the market data once first).
-    Stores one `scheme` alert when any result changed. True when every scheme ran ok."""
+    Each scheme with changes gets its own `scheme:<id>` alert, so a retry after a partial
+    failure still reports the schemes that succeeded late. True when every scheme ran ok."""
     ctx.ensure_connection()
     with ctx.lock:
         if ctx.conn is None:
             return True
-        enabled = settings_store.get_all(ctx.conn).get("alert.scheme.enabled")
+        cfg = settings_store.get_all(ctx.conn)
+        enabled = cfg.get("alerts.enabled") and cfg.get("alert.scheme.enabled")
         schemes = repo.list_schemes(ctx.conn)
     if not enabled or not schemes:
         return True
     screen.refresh_market(ctx)  # network, outside the lock
-    lines, all_ok = [], True
+    all_ok = True
     for s in schemes:
         res = screen.run_scheme(ctx, s["id"])
         if not res["ok"]:
@@ -233,19 +262,16 @@ def check_schemes(ctx, today: date) -> bool:
             continue
         if not (res["added"] or res["removed"]):
             continue
-        parts = []
         with ctx.lock:
-            if ctx.conn is not None:
-                if res["added"]:
-                    parts.append(f"新增 {len(res['added'])} 只：{_names(ctx.conn, res['added'])}")
-                if res["removed"]:
-                    parts.append(f"移出 {len(res['removed'])} 只：{_names(ctx.conn, res['removed'])}")
-        lines.append(f"{s['name']}：" + "；".join(parts))
-    if lines:
-        with ctx.lock:
-            if ctx.conn is not None:
-                repo.add_alert(
-                    ctx.conn, "scheme", NO_INSTRUMENT, today.isoformat(),
-                    "筛选方案结果有变化", "\n".join(lines),
-                )
+            if ctx.conn is None:
+                continue
+            parts = []
+            if res["added"]:
+                parts.append(f"新增 {len(res['added'])} 只：{_names(ctx.conn, res['added'])}")
+            if res["removed"]:
+                parts.append(f"移出 {len(res['removed'])} 只：{_names(ctx.conn, res['removed'])}")
+            repo.add_alert(
+                ctx.conn, f"scheme:{s['id']}", NO_INSTRUMENT, today.isoformat(),
+                f"筛选方案「{s['name']}」结果有变化", "；".join(parts),
+            )
     return all_ok

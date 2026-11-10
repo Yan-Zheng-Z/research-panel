@@ -12,6 +12,7 @@ import { MODULES, WITH_INSTRUMENT_PANE, type ModuleId } from './modules'
 import { InstrumentList } from '../instruments/InstrumentList'
 import { ArchivePage } from '../archive/ArchivePage'
 import { BriefingPage } from '../briefing/BriefingPage'
+import { MonitorPage } from '../monitor/MonitorPage'
 import { useSelection } from '../state/selection'
 import { loadLayout, saveLayout, type Layout } from './layout'
 
@@ -88,6 +89,8 @@ export function Shell() {
             )
           ) : module === 'briefing' ? (
             <BriefingPage />
+          ) : module === 'monitor' ? (
+            <MonitorPage />
           ) : (
             <Placeholder phase={active.phase} />
           )}

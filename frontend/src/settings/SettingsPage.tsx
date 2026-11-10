@@ -28,6 +28,12 @@ const DEFAULTS: Record<string, unknown> = {
   'alerts.enabled': true,
   'alerts.daily_move_pct': 5,
   'alerts.drawdown_pct': 15,
+  'alert.daily_move.enabled': true,
+  'alert.drawdown.enabled': true,
+  'alert.notice.enabled': true,
+  'alert.manager_change.enabled': true,
+  'alert.scheme.enabled': true,
+  'report.weekly.time': '16:00',
   'startup.autostart': false,
   'startup.minimize_to_tray': true,
 }
@@ -281,6 +287,12 @@ export function SettingsPage() {
             {toggle('提醒总开关', 'alerts.enabled')}
             {item('单日涨跌阈值', 'alerts.daily_move_pct', <InputNumber aria-label="单日涨跌阈值" value={get('alerts.daily_move_pct')} onChange={(v) => set('alerts.daily_move_pct', v)} addonAfter="%" />)}
             {item('回撤阈值', 'alerts.drawdown_pct', <InputNumber aria-label="回撤阈值" value={get('alerts.drawdown_pct')} onChange={(v) => set('alerts.drawdown_pct', v)} addonAfter="%" />)}
+            {toggle('单日涨跌提醒', 'alert.daily_move.enabled')}
+            {toggle('回撤提醒', 'alert.drawdown.enabled')}
+            {toggle('重大公告提醒', 'alert.notice.enabled')}
+            {toggle('基金经理变更提醒', 'alert.manager_change.enabled')}
+            {toggle('筛选方案新命中提醒', 'alert.scheme.enabled')}
+            {item('周报 / 月报时间', 'report.weekly.time', <Input aria-label="周报时间" value={get('report.weekly.time')} onChange={(e) => set('report.weekly.time', e.target.value)} placeholder="16:00" style={{ width: 120 }} />, '周 / 月最后一个交易日的生成时间')}
           </Card>
 
           <Card title="启动" size="small">

@@ -171,3 +171,19 @@ test('午报和复盘开关默认开启，关闭后保存', async () => {
   await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
   await waitFor(() => expect(mocks.calls).toContain('PATCH /api/settings {"report.midday.enabled":false}'))
 })
+
+test('设置页保存提醒阈值', async () => {
+  renderPage()
+  const input = await screen.findByLabelText('单日涨跌阈值')
+  expect(input).toHaveValue('5')
+  expect(screen.getByLabelText('回撤阈值')).toHaveValue('15')
+  expect(screen.getByRole('switch', { name: '重大公告提醒' })).toBeChecked()
+  expect(screen.getByLabelText('周报时间')).toHaveValue('16:00')
+  await userEvent.clear(input)
+  await userEvent.type(input, '7')
+  await userEvent.click(screen.getByRole('switch', { name: '基金经理变更提醒' }))
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
+  await waitFor(() =>
+    expect(mocks.calls).toContain('PATCH /api/settings {"alerts.daily_move_pct":7,"alert.manager_change.enabled":false}'),
+  )
+})

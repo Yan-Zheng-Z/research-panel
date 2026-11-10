@@ -320,6 +320,67 @@ export type BriefingRecord = {
 
 export type ReportRecord = BriefingRecord & { kind: 'morning' | 'midday' | 'close' }
 
+/** 我的组合（后端 /api/monitor/*）；pct 类字段和 max_drawdown 是小数（0.05 = 5%） */
+export type PortfolioSummary = {
+  total_value: number
+  today_pnl: number
+  today_pct: number | null
+  total_pnl: number
+  total_pct: number | null
+  max_drawdown: number | null
+  as_of: string
+}
+
+export type PortfolioSeries = {
+  points: { date: string; value: number; cost: number; pnl: number; index: number }[]
+  benchmark: { date: string; value: number }[]
+  missing: string[]
+  start: string | null
+}
+
+export type AllocationRow = { name: string; value: number; pct: number }
+
+export type PortfolioData = {
+  summary: PortfolioSummary
+  series: PortfolioSeries
+  allocation: { by_kind: AllocationRow[]; by_account: AllocationRow[] }
+}
+
+export type ExposureData = {
+  rows: { industry: string; value: number; pct: number }[]
+  unknown_value: number
+  no_data: string[]
+  as_of: string | null
+}
+
+export type AlertRow = {
+  id: number
+  created_at: string
+  rule: string
+  instrument_id: number | null
+  day: string
+  title: string
+  body: string
+  notified_at: string | null
+  read_at: string | null
+}
+
+export type AlertsData = { items: AlertRow[]; unread: number }
+
+export type PortfolioMover = {
+  instrument: { kind: string; code: string; name: string }
+  pct: number
+  pct_text?: string
+  reason: { text: string; checks: NumberCheck[] } | null
+  reason_error: string | null
+}
+
+/** 周报 / 月报（复用报告表，kind = weekly / monthly） */
+export type PortfolioReportRecord = BriefingRecord & {
+  kind: 'weekly' | 'monthly'
+  content: BriefingContent & { movers?: PortfolioMover[] }
+}
+
 export type BriefingDay = {
   day: string
   status: string

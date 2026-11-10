@@ -36,7 +36,7 @@ test('icon rail switches module and hides instrument list on settings', async ()
   expect(screen.queryByTestId('instrument-pane')).toBeNull()
   await userEvent.click(screen.getByRole('button', { name: '监控' }))
   expect(screen.getByTestId('instrument-pane')).toBeVisible()
-  expect(await screen.findByText('该功能将在第 4 阶段提供')).toBeInTheDocument()
+  expect(await screen.findByRole('tab', { name: '我的组合' })).toBeInTheDocument()
 })
 
 test('workspace name always shown', async () => {

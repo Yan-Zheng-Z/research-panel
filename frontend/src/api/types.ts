@@ -471,3 +471,48 @@ export type FundCompareResult = {
   }[]
   overlap: { codes: string[]; matrix: (number | null)[][] }
 }
+
+export type IndustryRow = {
+  name: string
+  pct: number | null
+  amount_yi: number | null
+  net_inflow_yi: number | null
+  up: number | null
+  down: number | null
+  leader: string | null
+  leader_pct: number | null
+}
+
+export type IndustryIndexRow = {
+  date: string
+  open: number | null
+  high: number | null
+  low: number | null
+  close: number | null
+  volume: number | null
+  amount: number | null
+}
+
+export type IndustryFlow = {
+  name: string
+  pct: number | null
+  inflow_yi: number | null
+  outflow_yi: number | null
+  net_yi: number | null
+}
+
+export type IndustryReport = {
+  date: string
+  title: string
+  industry: string
+  org: string
+  rating: string
+  info_code: string
+  pdf_url: string
+}
+
+export type IndustryDetailData = {
+  index: Block<IndustryIndexRow[]>
+  flow: Block<IndustryFlow>
+  reports: Block<IndustryReport[]>
+}

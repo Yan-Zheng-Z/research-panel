@@ -1,0 +1,73 @@
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { IndustryPage } from './IndustryPage'
+
+vi.mock('../charts/Chart', () => ({ Chart: () => <div data-testid="chart" /> }))
+const apiMock = vi.fn()
+vi.mock('../api/client', () => ({ api: (...a: unknown[]) => apiMock(...a) }))
+
+const blk = (data: unknown, extra: object = {}) => ({
+  status: 'ok', data, fetched_at: '2026-11-10T10:00:00', source: 's', error: null, last_success_at: null, stale: false, ...extra,
+})
+const row = (name: string, pct: number, net: number) => ({
+  name, pct, amount_yi: 100, net_inflow_yi: net, up: 10, down: 5, leader: '某股', leader_pct: 5,
+})
+const list = blk([row('银行', 0.5, 3), row('半导体', 2.5, -1), row('煤炭', -1.2, 8)])
+const report = { date: '2026-11-05', title: '半导体周报', industry: '半导体', org: '某券商', rating: '增持', info_code: 'A1', pdf_url: 'http://x/a.pdf' }
+let detail: Record<string, unknown>
+
+function setup() {
+  apiMock.mockImplementation(async (path: string) => (path === '/api/industry' ? list : detail))
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <IndustryPage />
+    </QueryClientProvider>,
+  )
+}
+
+beforeEach(() => {
+  apiMock.mockReset()
+  detail = {
+    index: blk([{ date: '2026-11-10', open: 1, high: 2, low: 1, close: 1.5, volume: 1, amount: 1 }]),
+    flow: blk({ name: '半导体', pct: 2.5, inflow_yi: 30, outflow_yi: 20, net_yi: 10 }),
+    reports: blk([report]),
+  }
+})
+
+it('行业列表按涨跌幅排序', async () => {
+  setup()
+  await screen.findByText('半导体')
+  const names = () => screen.getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell')[0].textContent)
+  expect(names()).toEqual(['半导体', '银行', '煤炭'])
+  await userEvent.click(screen.getByText('净流入(亿)'))
+  await userEvent.click(screen.getByText('净流入(亿)'))
+  expect(names()[0]).toBe('煤炭')
+  expect(screen.getByText('AI 行业分析将在第 5 阶段提供')).toBeInTheDocument()
+})
+
+it('点击行业显示详情和研报', async () => {
+  setup()
+  await userEvent.click(await screen.findByText('半导体'))
+  expect(await screen.findByText('半导体周报')).toBeInTheDocument()
+  expect(screen.getByTestId('chart')).toBeInTheDocument()
+  expect(screen.getByTestId('industry-flow')).toHaveTextContent('30.00 亿')
+  expect(apiMock).toHaveBeenCalledWith('/api/industry/%E5%8D%8A%E5%AF%BC%E4%BD%93')
+})
+
+it('研报对不上时显示暂无', async () => {
+  detail.reports = blk([])
+  setup()
+  await userEvent.click(await screen.findByText('半导体'))
+  expect(await screen.findByText('近 30 天暂无该行业研报')).toBeInTheDocument()
+})
+
+it('一块数据失败其余照常', async () => {
+  detail.flow = blk(null, { status: 'error', error: '资金流表中没有该行业' })
+  setup()
+  await userEvent.click(await screen.findByText('半导体'))
+  expect(await screen.findByText(/资金流表中没有该行业/)).toBeInTheDocument()
+  expect(screen.getByText('半导体周报')).toBeInTheDocument()
+  expect(screen.getByTestId('chart')).toBeInTheDocument()
+})

@@ -13,6 +13,7 @@ import { InstrumentList } from '../instruments/InstrumentList'
 import { ArchivePage } from '../archive/ArchivePage'
 import { BriefingPage } from '../briefing/BriefingPage'
 import { MonitorPage } from '../monitor/MonitorPage'
+import { IndustryPage } from '../industry/IndustryPage'
 import { useSelection } from '../state/selection'
 import { loadLayout, saveLayout, type Layout } from './layout'
 
@@ -89,6 +90,8 @@ export function Shell() {
             )
           ) : module === 'briefing' ? (
             <BriefingPage />
+          ) : module === 'industry' ? (
+            <IndustryPage />
           ) : module === 'monitor' ? (
             <MonitorPage />
           ) : (

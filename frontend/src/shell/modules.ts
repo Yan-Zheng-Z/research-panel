@@ -1,9 +1,10 @@
-export type ModuleId = 'archive' | 'briefing' | 'monitor' | 'templates' | 'library' | 'settings'
+export type ModuleId = 'archive' | 'briefing' | 'monitor' | 'industry' | 'templates' | 'library' | 'settings'
 
 export const MODULES: { id: ModuleId; icon: string; label: string; phase: string }[] = [
   { id: 'archive', icon: '🗂', label: '档案', phase: '第 2 阶段' },
   { id: 'briefing', icon: '📰', label: '晨报', phase: '第 3 阶段' },
   { id: 'monitor', icon: '📊', label: '监控', phase: '第 4 阶段' },
+  { id: 'industry', icon: '🏭', label: '行业', phase: '第 4 阶段' },
   { id: 'templates', icon: '📝', label: '模板', phase: '第 5 阶段' },
   { id: 'library', icon: '📚', label: '资料库', phase: '第 5 阶段' },
   { id: 'settings', icon: '⚙', label: '设置', phase: '本阶段稍后' },

@@ -33,8 +33,10 @@ def _fund_weights(conn, kind: str, code: str):
     return [(str(r["industry"]), portfolio._num(r["weight_pct"])) for r in picked], latest
 
 
-def industry_exposure(conn, today: date) -> dict:
-    cur = portfolio.current_values(conn, today)
+def industry_exposure(conn, today: date, cur: list[dict] | None = None) -> dict:
+    """cur：已算好的 portfolio.current_values（省略时现算）；没有基金披露日时 as_of 为 None。"""
+    if cur is None:
+        cur = portfolio.current_values(conn, today)
     total = sum(c["value"] for c in cur)
     agg: dict[str, float] = {}
     no_data: list[str] = []
@@ -82,5 +84,5 @@ def industry_exposure(conn, today: date) -> dict:
         "rows": rows,
         "unknown_value": round(unknown, 2),
         "no_data": no_data,
-        "as_of": min(as_ofs) if as_ofs else "",
+        "as_of": min(as_ofs) if as_ofs else None,
     }

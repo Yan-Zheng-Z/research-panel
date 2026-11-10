@@ -232,3 +232,60 @@ def test_daily_series_builds_date_lists_once_per_instrument(conn, stock, monkeyp
     portfolio.daily_series(conn, TODAY)
     # two instruments (steps + prices each) and the benchmark: not one list per day
     assert len({id(a) for a in seen}) <= 5
+
+
+def test_rebuy_from_zero_counts_first_day_return(conn, stock):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    ledger.add_tx(conn, stock, 1, Tx(type="SELL", trade_date=date(2026, 11, 3),
+                                     quantity=Decimal("100"), price=Decimal("11")))
+    _buy(conn, stock, 1, "2026-11-04", "50", "11")  # bought at 11, closed at 12 the same day
+    pts = portfolio.daily_series(conn, TODAY)["points"]
+    assert [p["index"] for p in pts] == [1.0, 1.1, pytest.approx(1.2, abs=1e-6), pytest.approx(0.9, abs=1e-6)]
+
+
+def test_live_point_appended_after_last_cached_day(conn, stock):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    store.put_block(conn, "stock", "600000", "quote", {
+        "price": 9.9, "prev_close": 9.0, "change": 0.9, "time": "2026-11-06 10:00:00",
+    }, "test")
+    day = date(2026, 11, 6)
+    pts = portfolio.daily_series(conn, day)["points"]
+    assert pts[-1]["date"] == "2026-11-06" and pts[-1]["value"] == 990.0
+    assert pts[-1]["index"] == pytest.approx(0.99, abs=1e-6)
+    assert portfolio.summary(conn, day)["total_value"] == pts[-1]["value"]
+
+
+def test_no_live_point_without_todays_quote(conn, stock):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    store.put_block(conn, "stock", "600000", "quote", {"price": 9.0, "change": -3.0, "time": "2026-11-05 15:00:00"}, "test")
+    pts = portfolio.daily_series(conn, date(2026, 11, 7))["points"]  # weekend: no quote today
+    assert pts[-1]["date"] == "2026-11-05"
+
+
+def test_etf_without_kline_falls_back_to_nav(conn):
+    e = _inst(conn, "etf", "510300", "沪深300ETF")
+    store.put_block(conn, "etf", "510300", "nav", [
+        {"date": "2026-11-04", "unit": 4.0, "acc": 4.0}, {"date": "2026-11-05", "unit": 4.4, "acc": 4.4},
+    ], "test")
+    _buy(conn, e, 1, "2026-11-04", "100", "4")
+    pts = portfolio.daily_series(conn, TODAY)["points"]
+    assert [p["value"] for p in pts] == [400.0, 440.0]
+    assert portfolio.summary(conn, TODAY)["total_value"] == 440.0
+
+
+def test_holding_without_history_reaches_summary_and_allocation(conn):
+    f = _inst(conn, "fund", "009999", "无数据基金")
+    _buy(conn, f, 1, "2026-11-03", "100", "2")
+    s = portfolio.summary(conn, TODAY)
+    assert s["total_value"] == 200.0 and s["total_pnl"] == 0.0
+    a = portfolio.allocation(conn, TODAY)
+    assert a["by_kind"] == [{"name": "基金", "value": 200.0, "pct": 1.0}]
+    assert portfolio.daily_series(conn, TODAY)["missing"] == ["无数据基金"]
+
+
+def test_empty_ledger(conn):
+    s = portfolio.summary(conn, TODAY)
+    assert s["total_value"] == 0 and s["today_pct"] is None and s["total_pct"] is None
+    assert s["max_drawdown"] is None
+    assert portfolio.allocation(conn, TODAY) == {"by_kind": [], "by_account": []}
+    assert portfolio.daily_series(conn, TODAY)["points"] == []

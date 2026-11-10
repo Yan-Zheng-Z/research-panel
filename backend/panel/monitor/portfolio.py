@@ -180,9 +180,19 @@ def _flows(conn, today: date, nav_priced: frozenset[int] = frozenset()) -> dict[
     return out
 
 
-def daily_series(conn, today: date) -> dict:
+def _step(index: float, prev_value: float | None, value: float, flow: float) -> float:
+    """时间加权指数走一天：剔除当天资金进出；清仓后重新买入的那天按买入金额算收益。"""
+    if prev_value is not None and prev_value > 0:
+        return index * (value - flow) / prev_value
+    if flow > 0 and value > 0:
+        return index * value / flow
+    return index
+
+
+def daily_series(conn, today: date, cur: list[dict] | None = None) -> dict:
     """points 的 value/cost/pnl 是市值口径；index 是剔除资金进出的时间加权指数（起点 1.0）。
-    start 是 date；benchmark 的 value 与 index 同口径。"""
+    start 是 date；benchmark 的 value 与 index 同口径。缓存之后今天已有实时价时，
+    末尾追加今天的点（live=True）。cur 可传入已算好的 current_values。"""
     pairs = []  # (instrument, steps, step dates, history, history dates)
     nav_priced: set[int] = set()
     for row in ledger_repo.positions(conn):
@@ -229,8 +239,7 @@ def daily_series(conn, today: date) -> dict:
             while fi < len(flow_items) and flow_items[fi][0] <= day:
                 f += flow_items[fi][1]
                 fi += 1
-            if prev_value > 0:
-                index *= (value - f) / prev_value
+            index = _step(index, prev_value, value, f)
         prev_value = value
         points.append(
             {
@@ -240,6 +249,20 @@ def daily_series(conn, today: date) -> dict:
                 "pnl": round(value - cost, 2),
                 "index": index,
             }
+        )
+    # 缓存只到上一个交易日、今天已有实时行情 / 估值时，补一个今天的点（与汇总同口径）
+    if cur is None:
+        cur = current_values(conn, today)
+    iso = today.isoformat()
+    live = any(c["today_change"] is not None and c["price_kind"] in ("quote", "estimate") for c in cur)
+    if points and live and iso > points[-1]["date"]:
+        value = sum(c["value"] for c in cur)
+        cost = sum(c["cost"] for c in cur)
+        f = sum(v for d, v in flow_items[fi:] if d <= iso)
+        index = _step(index, prev_value, value, f)
+        points.append(
+            {"date": iso, "value": round(value, 2), "cost": round(cost, 2),
+             "pnl": round(value - cost, 2), "index": index, "live": True}
         )
     for p in points:
         p["index"] = round(p["index"], 6)
@@ -273,10 +296,11 @@ def _benchmark(conn, points: list[dict]) -> list[dict]:
     return [{"date": d, "value": round(c * scale, 6)} for d, c in aligned]
 
 
-def summary(conn, today: date) -> dict:
+def summary(conn, today: date, cur: list[dict] | None = None, series: dict | None = None) -> dict:
     """pct 类字段（today_pct / total_pct / max_drawdown）都是小数（0.05 = 5%）。
-    max_drawdown 基于剔除资金进出的时间加权指数。"""
-    cur = current_values(conn, today)
+    max_drawdown 基于剔除资金进出的时间加权指数。cur / series 可传入已算好的结果。"""
+    if cur is None:
+        cur = current_values(conn, today)
     total = sum(c["value"] for c in cur)
     cost = sum(c["cost"] for c in cur)
     today_pnl = base = 0.0
@@ -285,7 +309,7 @@ def summary(conn, today: date) -> dict:
             continue
         today_pnl += c["quantity"] * c["today_change"]
         base += c["value"] - c["quantity"] * c["today_change"]
-    points = daily_series(conn, today)["points"]
+    points = (series if series is not None else daily_series(conn, today, cur))["points"]
     return {
         "total_value": round(total, 2),
         "today_pnl": round(today_pnl, 2),
@@ -308,8 +332,9 @@ def _group(items: list[tuple[str, float]], total: float) -> list[dict]:
     return sorted(rows, key=lambda r: -r["value"])
 
 
-def allocation(conn, today: date) -> dict:
-    cur = current_values(conn, today)
+def allocation(conn, today: date, cur: list[dict] | None = None) -> dict:
+    if cur is None:
+        cur = current_values(conn, today)
     total = sum(c["value"] for c in cur)
     return {
         "by_kind": _group([(_KIND_LABELS.get(c["instrument"]["kind"], c["instrument"]["kind"]), c["value"]) for c in cur], total),

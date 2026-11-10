@@ -107,3 +107,42 @@ def test_weights_over_100_are_scaled_down(conn):
     assert round(sum(r["value"] for r in res["rows"]), 2) == 1000.0
     assert "其他/未披露" not in _by(res)
     assert _by(res)["制造业"]["value"] == 750.0
+
+
+def test_as_of_is_null_when_only_stocks(conn):
+    _hold(conn, "stock", "600519", "茅台", "100", "10")
+    _profile(conn, "600519", "食品饮料")
+    assert exposure.industry_exposure(conn, TODAY)["as_of"] is None
+
+
+def test_stock_without_industry_goes_to_no_data(conn):
+    _hold(conn, "stock", "600519", "茅台", "100", "10")
+    _profile(conn, "600519", "  ")
+    res = exposure.industry_exposure(conn, TODAY)
+    assert res["rows"] == [] and res["no_data"] == ["茅台"] and res["unknown_value"] == 1000.0
+
+
+def test_etf_uses_disclosed_weights(conn):
+    _hold(conn, "etf", "510300", "沪深300ETF", "1000", "2")
+    _industry(conn, "etf", "510300", [{"industry": "金融业", "weight_pct": 100.0, "as_of": "2026-09-30"}])
+    res = exposure.industry_exposure(conn, TODAY)
+    assert res["rows"] == [{"industry": "金融业", "value": 2000.0, "pct": 1.0}]
+    assert res["as_of"] == "2026-09-30"
+
+
+def test_same_instrument_in_two_accounts_merged(conn):
+    i = _hold(conn, "stock", "600519", "茅台", "100", "10")
+    ledger.add_tx(conn, i, 2, Tx(type="BUY", trade_date=date(2026, 11, 2), quantity=Decimal("50"), price=Decimal("10")))
+    _profile(conn, "600519", "食品饮料")
+    res = exposure.industry_exposure(conn, TODAY)
+    assert res["rows"] == [{"industry": "食品饮料", "value": 1500.0, "pct": 1.0}]
+
+
+def test_undated_weight_rows_ignored(conn):
+    _hold(conn, "fund", "000001", "基金A", "1000", "1")
+    _industry(conn, "fund", "000001", [
+        {"industry": "制造业", "weight_pct": 60.0, "as_of": "2026-09-30"},
+        {"industry": "金融业", "weight_pct": 40.0},  # 无披露日：不属于最新一期
+    ])
+    by = _by(exposure.industry_exposure(conn, TODAY))
+    assert "金融业" not in by and by["制造业"]["value"] == 600.0

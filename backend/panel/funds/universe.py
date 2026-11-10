@@ -28,6 +28,7 @@ DETAIL_YEARS = 3
 RETRIES = 1
 
 _state: dict[str, dict] = {}
+_failed: dict[str, dict[str, str]] = {}  # workspace -> code -> failure stamp
 _state_lock = threading.Lock()
 
 
@@ -187,8 +188,12 @@ def refresh_details(ctx, codes: list[str], *, max_count: int = MAX_CANDIDATES, p
                         stopped = True
                     else:
                         repo.update_fund_detail(ctx.conn, code, *detail)
+                        with _state_lock:
+                            _failed.get(expected_ws, {}).pop(code, None)
             except Exception as e:  # noqa: BLE001 - one fund failing must not stop the batch
                 failed += 1
+                with _state_lock:
+                    _failed.setdefault(expected_ws, {})[code] = clock.stamp()
                 if on_failed:
                     on_failed(failed)
                 log.info("fund detail failed code=%s error=%s", code, type(e).__name__)
@@ -203,6 +208,15 @@ def refresh_details(ctx, codes: list[str], *, max_count: int = MAX_CANDIDATES, p
         if stopped:
             break
     return {"total": total, "done": done, "failed": failed, "skipped": skipped, "stopped": stopped}
+
+
+def recent_failures(ctx) -> set[str]:
+    """Codes whose detail fetch failed within DETAIL_FRESH_DAYS (in memory, per workspace)."""
+    with ctx.lock:
+        ws = ctx.workspace_id
+    cutoff = (clock.now_cn() - timedelta(days=DETAIL_FRESH_DAYS)).isoformat(timespec="seconds")
+    with _state_lock:
+        return {c for c, at in _failed.get(ws, {}).items() if at >= cutoff}
 
 
 def _idle() -> dict:

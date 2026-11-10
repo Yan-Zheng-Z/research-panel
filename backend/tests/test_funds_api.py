@@ -8,6 +8,8 @@ from panel.monitor import repo
 def _reset():
     universe._state.clear()
     screen._universe_ok.clear()
+    universe._failed.clear()
+    screen._market.clear()
 
 
 def _seed(ctx):
@@ -42,3 +44,25 @@ def test_schemes_crud_and_run(client, ctx):
 def test_compare_endpoint_limit(client):
     r = client.post("/api/funds/compare", json={"codes": [str(i) for i in range(7)]})
     assert r.status_code == 422 and r.json()["message"] == "最多对比 6 只"
+
+
+def test_market_refresh_runs_in_background(client, ctx, monkeypatch):
+    import threading
+    gate = threading.Event()
+
+    def slow(c):
+        gate.wait(5)
+        return {"count": 3, "sources": {"open_rank": "ok"}}
+
+    monkeypatch.setattr(universe, "refresh_universe", slow)
+    first = client.post("/api/funds/refresh").json()
+    assert first["started"] is True and first["universe_state"] == "running"
+    assert client.post("/api/funds/refresh").json()["started"] is False  # single flight
+    assert client.get("/api/funds/refresh/status").json()["universe_state"] == "running"
+    gate.set()
+    with screen._ok_lock:
+        thread = screen._market[ctx.workspace_id]["thread"]
+    thread.join(5)
+    status = client.get("/api/funds/refresh/status").json()
+    assert status["universe_state"] == "done" and status["universe_result"]["count"] == 3
+    assert screen.universe_failed(ctx) is False

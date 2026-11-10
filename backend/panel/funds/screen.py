@@ -8,6 +8,9 @@ Network calls never run under ``ctx.lock``; writes re-check the workspace.
 
 import logging
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import timedelta
 
 from panel import clock, settings_store
@@ -23,6 +26,12 @@ log = logging.getLogger("panel.funds")
 DETAIL_KEYS = ("max_dd_max", "sharpe_min", "ann_ret_3y_min")
 COMPARE_MAX = 6
 RESULT_LIMIT = 500
+FETCH_TIMEOUT = 20.0  # seconds per uncached fetch in a comparison
+COMPARE_BUDGET = 60.0  # seconds for the whole comparison
+FULL_LIMIT = 1_000_000
+
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="fund-compare")
+_market: dict[str, dict] = {}
 
 _universe_ok: dict[str, bool] = {}
 _ok_lock = threading.Lock()
@@ -33,16 +42,55 @@ def needs_detail(criteria: dict) -> bool:
 
 
 def refresh_market(ctx) -> dict:
-    """Pull the market-wide stats and remember whether every source failed."""
+    """Pull the market-wide stats and remember whether the open-fund ranking succeeded."""
     result = universe.refresh_universe(ctx)
     sources = result.get("sources") or {}
-    ok = any(v == "ok" for v in sources.values())
+    ok = sources.get("open_rank") == "ok"
     if not result.get("discarded"):
         with ctx.lock:
             ws = ctx.workspace_id
         with _ok_lock:
             _universe_ok[ws] = ok
     return result
+
+
+def market_status(ctx) -> dict:
+    with ctx.lock:
+        ws = ctx.workspace_id
+    with _ok_lock:
+        rec = _market.get(ws)
+        return {"universe_state": rec["state"] if rec else "idle",
+                "universe_result": rec.get("result") if rec else None}
+
+
+def start_market_refresh(ctx) -> bool:
+    """Run refresh_market on a background thread; False when one is already running."""
+    ctx.ensure_connection()
+    with ctx.lock:
+        ws = ctx.workspace_id
+    with _ok_lock:
+        cur = _market.get(ws)
+        if cur and cur["state"] == "running":
+            return False
+        rec = {"state": "running", "result": None}
+        _market[ws] = rec
+
+    def run():
+        try:
+            result = refresh_market(ctx)
+            with _ok_lock:
+                rec.update(state="done", result={"count": result.get("count"), "sources": result.get("sources")})
+        except Exception as e:  # noqa: BLE001
+            log.warning("market refresh failed: %s", type(e).__name__)
+            with _ok_lock:
+                rec.update(state="error")
+                _universe_ok[ws] = False
+
+    thread = threading.Thread(target=run, daemon=True, name="fund-market")
+    with _ok_lock:
+        rec["thread"] = thread
+    thread.start()
+    return True
 
 
 def universe_failed(ctx) -> bool:
@@ -52,7 +100,7 @@ def universe_failed(ctx) -> bool:
         return _universe_ok.get(ws) is False
 
 
-def screen(ctx, criteria: dict, *, start: bool = True) -> dict:
+def screen(ctx, criteria: dict, *, start: bool = True, limit: int = RESULT_LIMIT) -> dict:
     """{"rows", "needs_detail", "pending", "status", "empty"} (see module docstring)."""
     ctx.ensure_connection()
     detail = needs_detail(criteria)
@@ -62,11 +110,13 @@ def screen(ctx, criteria: dict, *, start: bool = True) -> dict:
         cutoff = (clock.now_cn() - timedelta(days=universe.DETAIL_FRESH_DAYS)).isoformat(timespec="seconds")
         with ctx.lock:
             top = repo.query_fund_stats(ctx.conn, base, universe.MAX_CANDIDATES)
-        pending = [r["code"] for r in top if not r.get("detail_at") or r["detail_at"] < cutoff]
+        failed = universe.recent_failures(ctx)
+        pending = [r["code"] for r in top
+                   if (not r.get("detail_at") or r["detail_at"] < cutoff) and r["code"] not in failed]
         if pending and start:
             universe.start_refresh(ctx, pending)
     with ctx.lock:
-        rows = repo.query_fund_stats(ctx.conn, criteria, RESULT_LIMIT)
+        rows = repo.query_fund_stats(ctx.conn, criteria, limit)
         empty = ctx.conn.execute("SELECT COUNT(*) FROM fund_stats").fetchone()[0] == 0
     return {"rows": rows, "needs_detail": detail, "pending": pending,
             "status": universe.refresh_status(ctx), "empty": empty}
@@ -81,7 +131,7 @@ def run_scheme(ctx, scheme_id: int) -> dict:
         scheme = repo.get_scheme(ctx.conn, scheme_id)
     if scheme is None:
         raise ApiError(404, "方案不存在")
-    res = screen(ctx, scheme["criteria"])
+    res = screen(ctx, scheme["criteria"], limit=FULL_LIMIT)
     if res["empty"] or universe_failed(ctx) or res["pending"]:
         return {"codes": [], "added": [], "removed": [], "ok": False}
     codes = [r["code"] for r in res["rows"]]
@@ -121,20 +171,31 @@ def _cached_holdings(conn, code: str) -> list[dict] | None:
     return _holdings_rows(blk.data)
 
 
-def _load(ctx, code: str, settings: dict, is_etf: bool):
+def _bounded(fn, deadline: float):
+    """Run fn on the pool; TimeoutError past FETCH_TIMEOUT or the overall deadline."""
+    remaining = min(FETCH_TIMEOUT, deadline - time.monotonic())
+    if remaining <= 0:
+        raise TimeoutError("对比超时")
+    try:
+        return _pool.submit(fn).result(timeout=remaining)
+    except FutureTimeout:
+        raise TimeoutError("数据源超时") from None
+
+
+def _load(ctx, code: str, settings: dict, is_etf: bool, deadline: float):
     with ctx.lock:
         series = _cached_series(ctx.conn, code)
         holdings = _cached_holdings(ctx.conn, code)
     if series is None:
         try:
-            series = universe._series(universe._fetch_nav(code, settings, is_etf))
+            series = _bounded(lambda: universe._series(universe._fetch_nav(code, settings, is_etf)), deadline)
         except Exception as e:  # noqa: BLE001 - one fund failing must not fail the comparison
             log.info("compare nav failed code=%s error=%s", code, type(e).__name__)
     if holdings is None:
         try:
-            df = fetch_frame("fund.compare.holdings",
-                             lambda: akshare_fund.fetch_holdings(code, clock.today_cn()),
-                             settings=settings, retries=0)
+            df = _bounded(lambda: fetch_frame("fund.compare.holdings",
+                                              lambda: akshare_fund.fetch_holdings(code, clock.today_cn()),
+                                              settings=settings, retries=0), deadline)
             holdings = _holdings_rows(df.to_dict("records"))
         except Exception as e:  # noqa: BLE001
             log.info("compare holdings failed code=%s error=%s", code, type(e).__name__)
@@ -159,7 +220,8 @@ def compare(ctx, codes: list[str]) -> dict:
             names[code] = name
             if is_exchange:
                 etfs.add(code)
-    loaded = {c: _load(ctx, c, settings, c in etfs) for c in codes}
+    deadline = time.monotonic() + COMPARE_BUDGET
+    loaded = {c: _load(ctx, c, settings, c in etfs, deadline) for c in codes}
 
     funds, rows, usable = [], [], {}
     for c in codes:

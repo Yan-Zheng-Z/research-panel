@@ -43,12 +43,15 @@ def post_screen(body: Criteria, request: Request):
 
 @router.get("/api/funds/refresh/status")
 def get_status(request: Request):
-    return universe.refresh_status(request.app.state.ctx)
+    ctx = request.app.state.ctx
+    return {**universe.refresh_status(ctx), **screen.market_status(ctx)}
 
 
 @router.post("/api/funds/refresh")
 def post_refresh(request: Request):
-    return screen.refresh_market(request.app.state.ctx)
+    ctx = request.app.state.ctx
+    started = screen.start_market_refresh(ctx)
+    return {"started": started, **screen.market_status(ctx)}
 
 
 @router.get("/api/funds/schemes")

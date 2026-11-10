@@ -19,6 +19,10 @@ def _join_briefing_threads(timeout: float = 10.0) -> None:
 
     with universe._state_lock:
         threads += [s.get("thread") for s in universe._state.values()]
+    from panel.funds import screen as fund_screen
+
+    with fund_screen._ok_lock:
+        threads += [s.get("thread") for s in fund_screen._market.values()]
     for t in threads:
         if t is not None and t.is_alive():
             t.join(timeout)

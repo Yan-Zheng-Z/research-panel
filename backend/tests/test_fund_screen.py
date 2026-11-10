@@ -13,6 +13,8 @@ def _fast(monkeypatch):
     monkeypatch.setattr(source, "MIN_INTERVAL_S", 0)
     universe._state.clear()
     screen._universe_ok.clear()
+    universe._failed.clear()
+    screen._market.clear()
 
 
 def _seed(ctx, rows):
@@ -132,3 +134,65 @@ def test_compare_rejects_more_than_six(ctx):
     with pytest.raises(ApiError) as e:
         screen.compare(ctx, [f"00000{i}" for i in range(7)])
     assert e.value.status == 422 and e.value.message == "最多对比 6 只"
+
+
+def test_compare_bounds_slow_holdings_fetch(ctx, monkeypatch):
+    import time
+    monkeypatch.setattr(screen, "FETCH_TIMEOUT", 0.2)
+    monkeypatch.setattr(universe, "_fetch_nav", lambda code, s, etf: _nav([1.0, 1.1, 1.2] * 10))
+    monkeypatch.setattr(akshare_fund, "fetch_holdings", lambda code, today: time.sleep(1.5))
+    t0 = time.monotonic()
+    res = screen.compare(ctx, ["000001", "000002"])
+    assert time.monotonic() - t0 < 1.0
+    assert res["overlap"]["matrix"] == [[None, None], [None, None]]
+    assert all(m["error"] is None for m in res["metrics"])
+
+
+def test_compare_overall_budget(ctx, monkeypatch):
+    monkeypatch.setattr(screen, "COMPARE_BUDGET", 0.0)
+    monkeypatch.setattr(universe, "_fetch_nav", lambda *a: pytest.fail("预算用尽后不应再取"))
+    res = screen.compare(ctx, ["000001"])
+    assert res["metrics"][0]["error"] == "净值暂缺"
+
+
+def test_failed_detail_not_pending_for_seven_days(ctx, monkeypatch):
+    started = []
+    monkeypatch.setattr(universe, "start_refresh", lambda c, codes: started.append(list(codes)) or True)
+    _seed(ctx, [_stat("000001", 30.0), _stat("000002", 20.0)])
+    universe._failed[ctx.workspace_id] = {"000001": clock.stamp()}
+    res = screen.screen(ctx, {"max_dd_max": 8})
+    assert res["pending"] == ["000002"] and res["rows"] == []
+    universe._failed[ctx.workspace_id] = {
+        "000001": (clock.now_cn() - universe.timedelta(days=8)).isoformat(timespec="seconds")}
+    assert screen.screen(ctx, {"max_dd_max": 8})["pending"] == ["000001", "000002"]
+
+
+def test_failed_detail_lets_scheme_diff(ctx, monkeypatch):
+    monkeypatch.setattr(universe, "start_refresh", lambda *a, **k: True)
+    _seed(ctx, [_stat("000001", 30.0), _stat("000002", 20.0)])
+    _set_detail(ctx, "000001")
+    universe._failed[ctx.workspace_id] = {"000002": clock.stamp()}
+    with ctx.lock:
+        sid = repo.save_scheme(ctx.conn, "回撤", {"max_dd_max": 20})
+    res = screen.run_scheme(ctx, sid)
+    assert res["ok"] and res["codes"] == ["000001"]
+
+
+def test_refresh_detail_failure_is_remembered(ctx, monkeypatch):
+    _seed(ctx, [_stat("000001", 30.0)])
+    monkeypatch.setattr(universe, "_fetch_nav", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+    universe.refresh_details(ctx, ["000001"])
+    assert universe.recent_failures(ctx) == {"000001"}
+
+
+def test_scheme_diff_not_capped_at_result_limit(ctx, monkeypatch):
+    monkeypatch.setattr(screen, "RESULT_LIMIT", 1)
+    sid = _scheme_setup(ctx, monkeypatch)
+    assert screen.run_scheme(ctx, sid)["codes"] == ["000001", "000002"]
+
+
+def test_refresh_market_ok_only_if_open_rank_ok(ctx, monkeypatch):
+    for sources, expected in (({"open_rank": "ok", "scale": "x"}, True), ({"open_rank": "x", "scale": "ok"}, False)):
+        monkeypatch.setattr(universe, "refresh_universe", lambda c, s=sources: {"count": 1, "sources": s})
+        screen.refresh_market(ctx)
+        assert screen.universe_failed(ctx) is (not expected)

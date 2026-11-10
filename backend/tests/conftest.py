@@ -198,13 +198,14 @@ def _no_market_network(request, monkeypatch):
     """午报/复盘取数函数默认禁止联网；需要数据的测试再 monkeypatch 一次（后者生效）。
 
     test_market_sources 在 akshare 层打补丁并直接调用这些函数，所以跳过它。"""
-    if request.module.__name__.endswith("test_market_sources"):
+    if request.module.__name__.endswith(("test_market_sources", "test_fund_universe_sources")):
         return
-    from panel.data import market_sources
+    from panel.data import fund_universe_sources, market_sources
 
     def blocked(*args, **kwargs):
         raise RuntimeError("测试中禁止联网")
 
-    for name in dir(market_sources):
-        if name.startswith("fetch_") and callable(getattr(market_sources, name)):
-            monkeypatch.setattr(market_sources, name, blocked)
+    for module in (market_sources, fund_universe_sources):
+        for name in dir(module):
+            if name.startswith("fetch_") and callable(getattr(module, name)):
+                monkeypatch.setattr(module, name, blocked)

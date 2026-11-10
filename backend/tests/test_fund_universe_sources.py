@@ -1,0 +1,110 @@
+from pathlib import Path
+
+import akshare
+import pandas as pd
+import pytest
+
+from panel.data import fund_universe_sources as src
+
+FX = Path(__file__).parent / "fixtures" / "akshare"
+RANK_COLS = ["code", "name", "date", "nav", "ret_1w", "ret_1m", "ret_3m", "ret_6m", "ret_1y", "ret_3y"]
+
+
+def _frame(name):
+    return pd.read_csv(FX / name, dtype=str)
+
+
+def test_open_rank_columns_and_numeric(monkeypatch):
+    monkeypatch.setattr(akshare, "fund_open_fund_rank_em", lambda **kw: _frame("fund_open_rank.csv"))
+    df = src.fetch_open_rank()
+    assert list(df.columns) == RANK_COLS
+    assert len(df) == 20
+    first = df.iloc[0]
+    assert first["code"] == "002910" and first["ret_1y"] == 114.78 and first["nav"] == 7.5428
+    assert pd.api.types.is_float_dtype(df["ret_3y"])
+    assert pd.isna(df.loc[1, "ret_3y"])  # 空串变 NaN
+
+
+def test_open_rank_percent_strings_and_blank(monkeypatch):
+    raw = _frame("fund_open_rank.csv").head(2)
+    raw.loc[0, "近1周"] = "3.93%"
+    raw.loc[1, "近1周"] = "---"
+    monkeypatch.setattr(akshare, "fund_open_fund_rank_em", lambda **kw: raw)
+    df = src.fetch_open_rank()
+    assert df.loc[0, "ret_1w"] == 3.93 and pd.isna(df.loc[1, "ret_1w"])
+
+
+def test_exchange_rank_columns(monkeypatch):
+    monkeypatch.setattr(akshare, "fund_exchange_rank_em", lambda **kw: _frame("fund_exchange_rank.csv"))
+    df = src.fetch_exchange_rank()
+    assert list(df.columns) == RANK_COLS
+    assert len(df) == 20 and df.iloc[0]["code"] == "159981" and df.iloc[0]["ret_6m"] == 9.74
+
+
+def test_rank_missing_column_raises(monkeypatch):
+    monkeypatch.setattr(
+        akshare, "fund_exchange_rank_em", lambda **kw: _frame("fund_exchange_rank.csv").drop(columns=["近1年"])
+    )
+    with pytest.raises(ValueError):
+        src.fetch_exchange_rank()
+
+
+def _scale_patch(monkeypatch, frame=None, calls=None):
+    def fake(symbol):
+        if calls is not None:
+            calls.append(symbol)
+        return (frame if frame is not None else _frame("fund_scale_sina.csv")).copy()
+
+    monkeypatch.setattr(akshare, "fund_scale_open_sina", fake)
+
+
+def test_scale_columns_scale_yi_and_zero_pad(monkeypatch):
+    calls = []
+    _scale_patch(monkeypatch, calls=calls)
+    df = src.fetch_scale()
+    assert calls == ["股票型基金", "混合型基金", "债券型基金", "货币型基金", "QDII基金"]
+    assert list(df.columns) == ["code", "name", "nav", "shares", "scale_yi", "inception", "managers"]
+    assert df["code"].is_unique and len(df) == 16  # 五次调用返回同一张表，重复代码只留一条
+    row = df[df["code"] == "510300"].iloc[0]
+    assert row["scale_yi"] == pytest.approx(24119600000 * 4.1331 / 1e8)
+    assert row["managers"] == "柳军"
+    assert "009341" in set(df["code"])
+
+
+def test_scale_int_codes_are_zero_padded(monkeypatch):
+    raw = pd.DataFrame(
+        {
+            "基金代码": [9341, 510300],
+            "基金简称": ["甲", "乙"],
+            "单位净值": [2.0, 4.0],
+            "最近总份额": [5e8, 1e10],
+            "成立日期": ["2020-05-22", "2012-05-04"],
+            "基金经理": ["A", None],
+        }
+    )
+    _scale_patch(monkeypatch, raw)
+    df = src.fetch_scale()
+    assert list(df["code"]) == ["009341", "510300"]
+    assert df.iloc[0]["scale_yi"] == pytest.approx(10.0)  # 5e8 × 2 / 1e8
+    assert df.iloc[1]["managers"] == ""
+
+
+def test_manager_tenure(monkeypatch):
+    monkeypatch.setattr(akshare, "fund_manager_em", lambda **kw: _frame("fund_manager_table.csv"))
+    df = src.fetch_manager_tenure()
+    assert list(df.columns) == ["name", "fund_code", "tenure_days"]
+    assert len(df) == 20
+    first = df.iloc[0]
+    assert first["name"] == "艾邦妮" and first["fund_code"] == "001924" and first["tenure_days"] == 1532
+
+
+@pytest.mark.parametrize(
+    "text,days",
+    [("1234天", 1234), ("3年123天", 3 * 365 + 123), ("2年", 730), ("1532", 1532)],
+)
+def test_tenure_text_parsing(text, days):
+    assert src._tenure_days(text) == days
+
+
+def test_tenure_bad_text_is_nan():
+    assert pd.isna(src._tenure_days("")) and pd.isna(src._tenure_days("未知"))

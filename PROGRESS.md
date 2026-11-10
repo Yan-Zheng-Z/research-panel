@@ -72,7 +72,7 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 
 1. 第 3 阶段（含一日三报）已全部合并到 master（2026-11-10）。
 2. ✅ 基金尽调与行业研究设计已定稿：`docs/superpowers/specs/2026-11-10-dd-industry-design.md`（第 4 阶段先做基金指标计算和行业页数据，第 5 阶段做研报 / 网址抓取入库和两类 AI 报告）。第 5 阶段做资料库检索时**必须排除 `library_archive`（归档区）**（Q35）。
-3. 第 4 阶段计划：`docs/superpowers/plans/2026-11-10-phase4-monitor.md`（14 个 Task，分支 `phase4-monitor`，用户 2026-11-10 批准，子代理逐个做；账本 `.superpowers/sdd/2026-11-10-phase4-monitor/progress.md`）。Task 1 ✅ `9841ed8`；Task 2 ✅ `c5fc46a`（组合曲线用扣除资金进出的时间加权指数算回撤和对比基准）；Task 3 ✅ `0600816`；Task 4 ✅ `d12a690`；Task 5 ✅ `df4f971`（新浪规模表超过 1 万条时自动翻页）；Task 6 ✅ `19d9377`；Task 7 ✅ `24f18ac`（对比取数有超时、全市场刷新在后台）；Task 8 ✅ `5027d99`（沿用原有提醒设置）；Task 9 ✅ `115de33`。先按 `AGENTS.md` 与用户确认需求，再写设计和计划；不要直接开写代码。新的 AI 场景：结构化数据一律走 `panel/ai/facts.py` 占位符，场景名不要以 `briefing` 开头（否则用晨报的思考强度）。
+3. 第 4 阶段计划：`docs/superpowers/plans/2026-11-10-phase4-monitor.md`（14 个 Task，分支 `phase4-monitor`，用户 2026-11-10 批准，子代理逐个做；账本 `.superpowers/sdd/2026-11-10-phase4-monitor/progress.md`）。Task 1 ✅ `9841ed8`；Task 2 ✅ `c5fc46a`（组合曲线用扣除资金进出的时间加权指数算回撤和对比基准）；Task 3 ✅ `0600816`；Task 4 ✅ `d12a690`；Task 5 ✅ `df4f971`（新浪规模表超过 1 万条时自动翻页）；Task 6 ✅ `19d9377`；Task 7 ✅ `24f18ac`（对比取数有超时、全市场刷新在后台）；Task 8 ✅ `5027d99`（沿用原有提醒设置）；Task 9 ✅ `115de33`；Task 10 ✅ `bd22dff`；Task 11 ✅ `b9e709e`；Task 12 ✅ `8fb25ea`；Task 13 ✅ `4dea7ca`。整分支审查进行中。先按 `AGENTS.md` 与用户确认需求，再写设计和计划；不要直接开写代码。新的 AI 场景：结构化数据一律走 `panel/ai/facts.py` 占位符，场景名不要以 `briefing` 开头（否则用晨报的思考强度）。
 4. 用户的总体要求仍是“一步一步来”：一次一个 Task，TDD，单独提交，不推送。
 
 ## 5. 第 3 阶段已定的关键事项（执行时别改）

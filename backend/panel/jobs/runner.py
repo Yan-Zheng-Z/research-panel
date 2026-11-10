@@ -196,7 +196,8 @@ class JobRunner:
                     and self._report_due(ws, today, kind, now)
                 ):
                     self._start_report(ran, ws, today, kind, now)
-            # 收盘任务完成后，每个交易日在后台拉一次全市场基金数据（筛选 / 方案用）
+            # 收盘任务完成后，每个交易日在后台拉一次全市场基金数据（筛选 / 方案用）；
+            # 今天收盘后已成功拉过（记在库里，重启后也认）就不再拉
             if (
                 t >= POST_CLOSE_AT
                 and last_post is not None
@@ -204,7 +205,8 @@ class JobRunner:
                 and self._universe_done != (ws, today)
             ):
                 self._universe_done = (ws, today)
-                run("universe", lambda: screen.start_market_refresh(ctx))  # False: already running
+                if not screen.refreshed_since(ctx, datetime.combine(today, POST_CLOSE_AT), ws):
+                    run("universe", lambda: screen.start_market_refresh(ctx))  # False: already running
             if t >= NAV_UPDATE_AT and funds and self._nav_due(ws, today, now):
                 self._last_nav_try = (ws, today, now)
                 run("nav_update", lambda: self._nav_update(ws, today, funds))
@@ -239,7 +241,7 @@ class JobRunner:
     def _schemes(self, ws: str, today: date) -> None:
         """Reuse today's background market refresh; until it has finished ok, (re)start it
         and try again after SCHEME_RETRY. Never pulls the market inside the tick."""
-        if not screen.market_refreshed(self.ctx, today) or screen.universe_failed(self.ctx):
+        if not screen.market_refreshed(self.ctx, today, ws) or screen.universe_failed(self.ctx, ws):
             screen.start_market_refresh(self.ctx)  # no-op while one is running
             return
         if alerts.check_schemes(self.ctx, today):

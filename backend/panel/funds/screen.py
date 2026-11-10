@@ -11,11 +11,12 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from panel import clock, settings_store
 from panel.archive import metrics as archive_metrics
 from panel.data import akshare_fund, store
+from panel.data import source as data_source
 from panel.data.source import fetch_frame
 from panel.errors import ApiError
 from panel.funds import metrics, universe
@@ -30,6 +31,7 @@ FETCH_TIMEOUT = 20.0  # seconds per uncached fetch in a comparison
 COMPARE_BUDGET = 60.0  # seconds for the whole comparison
 FULL_LIMIT = 1_000_000
 STALE_DAYS = 1  # market-wide stats older than this get a hint in the UI
+MARKET_KEY = "job:fund_market"  # source_status row: last ok market-wide refresh of this workspace
 
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="fund-compare")
 _market: dict[str, dict] = {}
@@ -42,17 +44,41 @@ def needs_detail(criteria: dict) -> bool:
     return any(criteria.get(k) is not None for k in DETAIL_KEYS)
 
 
-def refresh_market(ctx) -> dict:
-    """Pull the market-wide stats and remember whether the open-fund ranking succeeded."""
+def _ws(ctx, ws: str | None) -> str:
+    if ws is not None:
+        return ws
+    with ctx.lock:
+        return ctx.workspace_id
+
+
+def refresh_market(ctx, ws: str | None = None) -> dict:
+    """Pull the market-wide stats for workspace ``ws`` (default: the current one) and remember
+    whether the open-fund ranking succeeded. An ok run is also stamped in the workspace's
+    ``source_status`` (MARKET_KEY), so the "done today" mark survives a restart."""
+    ctx.ensure_connection()
+    ws = _ws(ctx, ws)
     result = universe.refresh_universe(ctx)
     sources = result.get("sources") or {}
     ok = sources.get("open_rank") == "ok"
     if not result.get("discarded"):
         with ctx.lock:
-            ws = ctx.workspace_id
-        with _ok_lock:
-            _universe_ok[ws] = ok
+            if ctx.workspace_id != ws or ctx.conn is None:
+                result = {**result, "discarded": True}
+            elif ok:
+                data_source.mark_success(ctx.conn, MARKET_KEY)
+        if not result.get("discarded"):
+            with _ok_lock:
+                _universe_ok[ws] = ok
     return result
+
+
+def refreshed_since(ctx, since: datetime, ws: str | None = None) -> bool:
+    """Whether an ok market refresh of ``ws`` was stamped at or after ``since`` (Beijing, naive)."""
+    with ctx.lock:
+        if ctx.conn is None or (ws is not None and ctx.workspace_id != ws):
+            return False
+        at = data_source.last_success(ctx.conn, MARKET_KEY)
+    return bool(at) and at >= since.isoformat(timespec="seconds")
 
 
 def market_status(ctx) -> dict:
@@ -78,10 +104,13 @@ def start_market_refresh(ctx) -> bool:
 
     def run():
         try:
-            result = refresh_market(ctx)
+            result = refresh_market(ctx, ws)
             with _ok_lock:
-                rec.update(state="done", finished_at=clock.stamp(),
-                           result={"count": result.get("count"), "sources": result.get("sources")})
+                if result.get("discarded"):  # the workspace changed: nothing reached it
+                    rec.update(state="idle")
+                else:
+                    rec.update(state="done", finished_at=clock.stamp(),
+                               result={"count": result.get("count"), "sources": result.get("sources")})
         except Exception as e:  # noqa: BLE001
             log.warning("market refresh failed: %s", type(e).__name__)
             with _ok_lock:
@@ -91,22 +120,29 @@ def start_market_refresh(ctx) -> bool:
     thread = threading.Thread(target=run, daemon=True, name="fund-market")
     with _ok_lock:
         rec["thread"] = thread
-    thread.start()
+    try:
+        thread.start()
+    except Exception as e:  # noqa: BLE001 - never leave the record "running"
+        log.warning("market refresh thread failed to start: %s", type(e).__name__)
+        with _ok_lock:
+            rec.update(state="error")
+        return False
     return True
 
 
-def market_refreshed(ctx, day) -> bool:
-    """Whether a background market refresh of this workspace finished ok on ``day``."""
-    with ctx.lock:
-        ws = ctx.workspace_id
+def market_refreshed(ctx, day, ws: str | None = None) -> bool:
+    """Whether a market refresh of ``ws`` (default: current workspace) finished ok on ``day``:
+    the in-memory background run, or the persisted mark after a restart."""
+    ws = _ws(ctx, ws)
     with _ok_lock:
         rec = _market.get(ws)
-        return bool(rec and rec["state"] == "done" and str(rec.get("finished_at") or "")[:10] == day.isoformat())
+        if rec and rec["state"] == "done" and str(rec.get("finished_at") or "")[:10] == day.isoformat():
+            return True
+    return refreshed_since(ctx, datetime.combine(day, datetime.min.time()), ws)
 
 
-def universe_failed(ctx) -> bool:
-    with ctx.lock:
-        ws = ctx.workspace_id
+def universe_failed(ctx, ws: str | None = None) -> bool:
+    ws = _ws(ctx, ws)
     with _ok_lock:
         return _universe_ok.get(ws) is False
 
@@ -147,7 +183,7 @@ def run_scheme(ctx, scheme_id: int) -> dict:
     if scheme is None:
         raise ApiError(404, "方案不存在")
     res = screen(ctx, scheme["criteria"], limit=FULL_LIMIT)
-    if res["empty"] or universe_failed(ctx) or res["pending"]:
+    if res["empty"] or universe_failed(ctx, expected_ws) or res["pending"]:
         return {"codes": [], "added": [], "removed": [], "ok": False}
     codes = [r["code"] for r in res["rows"]]
     previous = scheme["last_codes"]
@@ -272,7 +308,7 @@ def compare(ctx, codes: list[str]) -> dict:
         row = []
         for b in codes:
             ha, hb = loaded[a][1], loaded[b][1]
-            if ha is None or hb is None:
+            if not ha or not hb:  # nothing disclosed (or not loaded): unknown, also on the diagonal
                 row.append(None)
             else:
                 row.append(100.0 if a == b else metrics.holding_overlap(ha, hb))

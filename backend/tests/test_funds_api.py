@@ -66,3 +66,9 @@ def test_market_refresh_runs_in_background(client, ctx, monkeypatch):
     status = client.get("/api/funds/refresh/status").json()
     assert status["universe_state"] == "done" and status["universe_result"]["count"] == 3
     assert screen.universe_failed(ctx) is False
+
+
+def test_delete_missing_scheme_is_404(client, ctx):
+    ctx.ensure_connection()
+    r = client.delete("/api/funds/schemes/999")
+    assert r.status_code == 404 and r.json()["message"] == "方案不存在"

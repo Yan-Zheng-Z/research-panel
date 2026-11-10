@@ -121,6 +121,11 @@ def refresh_universe(ctx) -> dict:
         types = dict(ctx.conn.execute("SELECT code, fund_type FROM fund_types").fetchall())
         for code, row in rows.items():
             row["fund_type"] = types.get(code)
+        if status.get("exchange_rank") == "ok":
+            # the latest successful exchange ranking decides the flag; a failed one keeps it
+            ctx.conn.execute("UPDATE fund_stats SET is_exchange=0 WHERE is_exchange=1")
+            for row in rows.values():
+                row.setdefault("is_exchange", 0)
         repo.upsert_fund_stats(ctx.conn, list(rows.values()))
     return {"count": len(rows), "sources": status}
 
@@ -280,8 +285,15 @@ def start_refresh(ctx, codes: list[str]) -> bool:
             with _state_lock:
                 record["state"] = "error"
 
-    thread = threading.Thread(target=run, daemon=True, name="fund-universe")
-    with _state_lock:
-        record["thread"] = thread
-    thread.start()
+    try:
+        thread = threading.Thread(target=run, daemon=True, name="fund-universe")
+        with _state_lock:
+            record["thread"] = thread
+        thread.start()
+    except Exception as e:  # noqa: BLE001 - never leave the record "running"
+        log.warning("fund refresh thread failed to start: %s", type(e).__name__)
+        with _state_lock:
+            record.pop("thread", None)
+            record["state"] = "error"
+        return False
     return True

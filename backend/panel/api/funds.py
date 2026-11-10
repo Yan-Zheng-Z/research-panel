@@ -79,6 +79,8 @@ def delete_scheme(scheme_id: int, request: Request):
     ctx = request.app.state.ctx
     ctx.ensure_connection()
     with ctx.lock:
+        if repo.get_scheme(ctx.conn, scheme_id) is None:
+            raise ApiError(404, "方案不存在")
         repo.delete_scheme(ctx.conn, scheme_id)
     return {"ok": True}
 

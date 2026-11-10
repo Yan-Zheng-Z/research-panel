@@ -266,3 +266,102 @@ def test_detail_fetch_bounded_per_fund(ctx, monkeypatch):
     assert result["failed"] == 1 and result["done"] == 2
     rows = _rows(ctx)
     assert rows["000001"]["detail_at"] is None and rows["000002"]["detail_at"] is not None
+
+
+def _new_workspace(ctx, name):
+    from panel import workspaces
+
+    return workspaces.create_workspace(ctx.data_root, name).id
+
+
+def test_detail_run_stops_on_workspace_switch(ctx, monkeypatch):
+    _seed(ctx, "000001", "000002")
+    other = _new_workspace(ctx, "B")
+    calls = []
+
+    def nav(code):
+        calls.append(code)
+        ctx.switch_workspace(other)  # the user switches while the first fund downloads
+        return _nav()
+
+    monkeypatch.setattr(akshare_fund, "fetch_fund_nav", nav)
+    result = universe.refresh_details(ctx, ["000001", "000002"])
+    assert result["stopped"] is True and result["done"] == 0
+    assert calls == ["000001"]
+    with ctx.lock:
+        assert ctx.conn.execute("SELECT COUNT(*) FROM fund_stats").fetchone()[0] == 0  # nothing in B
+
+
+def test_thread_start_failure_sets_error(ctx, monkeypatch):
+    _seed(ctx, "000001")
+
+    class Broken:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(universe.threading, "Thread", Broken)
+    assert universe.start_refresh(ctx, ["000001"]) is False
+    assert universe.refresh_status(ctx)["state"] == "error"
+
+
+def test_refresh_status_a_b_a(ctx, monkeypatch):
+    _seed(ctx, "000001")
+    a = ctx.workspace_id
+    b = _new_workspace(ctx, "B")
+    gate, entered = threading.Event(), threading.Event()
+
+    def nav(code):
+        entered.set()
+        gate.wait(5)
+        return _nav()
+
+    monkeypatch.setattr(akshare_fund, "fetch_fund_nav", nav)
+    assert universe.start_refresh(ctx, ["000001"]) is True
+    assert entered.wait(5)
+    ctx.switch_workspace(b)
+    assert universe.refresh_status(ctx)["state"] == "idle"  # B has no run of its own
+    ctx.switch_workspace(a)
+    assert universe.refresh_status(ctx)["state"] == "running"
+    gate.set()
+    with universe._state_lock:
+        thread = universe._state[a]["thread"]
+    thread.join(10)
+    assert universe.refresh_status(ctx)["state"] == "done"
+    assert _rows(ctx)["000001"]["detail_at"] is not None  # back in A: the result is written to A
+    ctx.switch_workspace(b)
+    assert universe.refresh_status(ctx)["state"] == "idle"
+
+
+def test_is_exchange_follows_latest_exchange_source(ctx, monkeypatch):
+    ctx.ensure_connection()
+    _patch_sources(monkeypatch)
+    universe.refresh_universe(ctx)
+    assert _rows(ctx)["510300"]["is_exchange"] == 1
+    _patch_sources(monkeypatch, fetch_exchange_rank=lambda: _rank("159915"),
+                   fetch_open_rank=lambda: _rank("000001", "000002", "510300"))
+    universe.refresh_universe(ctx)
+    rows = _rows(ctx)
+    assert rows["510300"]["is_exchange"] == 0 and rows["159915"]["is_exchange"] == 1
+    assert not rows["000001"]["is_exchange"]
+
+
+def test_failed_source_does_not_refresh_updated_at(ctx, monkeypatch, cn_clock):
+    from datetime import datetime
+
+    ctx.ensure_connection()
+    cn_clock.now = datetime(2026, 11, 9, 16, 0, 0)
+    _patch_sources(monkeypatch)
+    universe.refresh_universe(ctx)
+
+    def boom():
+        raise RuntimeError("down")
+
+    cn_clock.now = datetime(2026, 11, 10, 16, 0, 0)
+    _patch_sources(monkeypatch, fetch_open_rank=boom)
+    universe.refresh_universe(ctx)
+    rows = _rows(ctx)
+    assert rows["000002"]["updated_at"] == "2026-11-09T16:00:00"  # only the failed source had it
+    assert rows["000001"]["updated_at"] == "2026-11-10T16:00:00"  # still in the scale table

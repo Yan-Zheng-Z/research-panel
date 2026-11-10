@@ -222,3 +222,89 @@ def test_screen_reports_data_updated_at_and_staleness(ctx, monkeypatch, cn_clock
     assert res["data_updated_at"] == "2026-11-10T10:00:00" and res["data_stale"] is False
     cn_clock.now = datetime(2026, 11, 11, 10, 0, 1)  # older than one day
     assert screen.screen(ctx, {})["data_stale"] is True
+
+
+def test_market_refresh_discarded_after_switch_marks_nothing(ctx, monkeypatch):
+    import threading
+
+    from panel import workspaces
+
+    _seed(ctx, [_stat("000001", 30.0)])
+    a = ctx.workspace_id
+    b = workspaces.create_workspace(ctx.data_root, "B").id
+    gate, entered = threading.Event(), threading.Event()
+
+    def slow(c):
+        entered.set()
+        gate.wait(5)
+        return {"count": 0, "sources": {"open_rank": "ok"}, "discarded": True}
+
+    monkeypatch.setattr(universe, "refresh_universe", slow)
+    assert screen.start_market_refresh(ctx) is True
+    assert entered.wait(5)
+    ctx.switch_workspace(b)
+    gate.set()
+    with screen._ok_lock:
+        thread = screen._market[a]["thread"]
+    thread.join(5)
+    today = clock.today_cn()
+    assert screen.market_refreshed(ctx, today, a) is False  # the result never reached A
+    assert screen.market_status(ctx)["universe_state"] == "idle"  # B untouched
+    assert b not in screen._universe_ok and a not in screen._universe_ok
+
+
+def test_market_refresh_uses_job_workspace(ctx, monkeypatch):
+    from panel import workspaces
+
+    _seed(ctx, [_stat("000001", 30.0)])
+    a = ctx.workspace_id
+    b = workspaces.create_workspace(ctx.data_root, "B").id
+    monkeypatch.setattr(universe, "refresh_universe",
+                        lambda c: {"count": 1, "sources": {"open_rank": "boom"}})
+    screen.refresh_market(ctx, a)
+    ctx.switch_workspace(b)
+    assert screen.universe_failed(ctx, a) is True
+    assert screen.universe_failed(ctx) is False  # current workspace B has no result
+
+
+def test_market_done_mark_survives_restart(ctx, monkeypatch, cn_clock):
+    from datetime import datetime
+
+    _seed(ctx, [_stat("000001", 30.0)])
+    cn_clock.now = datetime(2026, 11, 10, 15, 40, 0)
+    monkeypatch.setattr(universe, "refresh_universe",
+                        lambda c: {"count": 1, "sources": {"open_rank": "ok"}})
+    screen.refresh_market(ctx, ctx.workspace_id)
+    screen._market.clear()  # restart: memory is gone
+    screen._universe_ok.clear()
+    day = clock.today_cn()
+    assert screen.market_refreshed(ctx, day) is True
+    assert screen.refreshed_since(ctx, datetime(2026, 11, 10, 15, 30)) is True
+    assert screen.refreshed_since(ctx, datetime(2026, 11, 11, 15, 30)) is False
+
+
+def test_failed_open_rank_does_not_mark_done(ctx, monkeypatch, cn_clock):
+    from datetime import datetime
+
+    _seed(ctx, [_stat("000001", 30.0)])
+    cn_clock.now = datetime(2026, 11, 10, 15, 40, 0)
+    monkeypatch.setattr(universe, "refresh_universe",
+                        lambda c: {"count": 1, "sources": {"open_rank": "down"}})
+    screen.refresh_market(ctx, ctx.workspace_id)
+    screen._market.clear()
+    assert screen.refreshed_since(ctx, datetime(2026, 11, 10, 15, 30)) is False
+
+
+def test_overlap_diagonal_null_without_holdings(ctx, monkeypatch):
+    hold = {"000001": [("600519", 10.0)], "000002": []}
+
+    def fake_hold(code, today):
+        return pd.DataFrame([{"stock_code": c, "stock_name": c, "weight_pct": w, "shares": 1,
+                              "market_value": 1, "quarter": "q"} for c, w in hold[code]],
+                            columns=["stock_code", "stock_name", "weight_pct", "shares", "market_value", "quarter"])
+
+    monkeypatch.setattr(universe, "_fetch_nav", lambda code, settings, etf: _nav([1.0, 1.1, 1.2]))
+    monkeypatch.setattr(akshare_fund, "fetch_holdings", fake_hold)
+    mat = screen.compare(ctx, ["000001", "000002"])["overlap"]["matrix"]
+    assert mat[0][0] == 100.0  # a fund with disclosed holdings fully overlaps itself
+    assert mat[1][1] is None and mat[0][1] is None and mat[1][0] is None  # nothing disclosed: unknown

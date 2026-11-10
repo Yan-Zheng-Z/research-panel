@@ -667,8 +667,8 @@ def _scheme_runner(ctx, runner_at, monkeypatch, when, ok=True):
     monkeypatch.setattr(runner_mod.alerts, "check_schemes", lambda c, today: log.append(today) or ok)
     monkeypatch.setattr(runner_mod.alerts, "flush", lambda c: 0)
     # today's market refresh already finished: the scheme job reuses it
-    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day: True, raising=False)
-    monkeypatch.setattr("panel.funds.screen.universe_failed", lambda c: False)
+    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day, ws=None: True, raising=False)
+    monkeypatch.setattr("panel.funds.screen.universe_failed", lambda c, ws=None: False)
     return runner_at(when), log
 
 
@@ -805,12 +805,52 @@ def test_universe_refresh_waits_for_post_close_and_trading_day(ctx, runner_at, m
 def test_scheme_job_waits_for_todays_market_refresh(ctx, runner_at, monkeypatch):
     r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-30T15:40:00")  # Friday
     started = []
-    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day: False, raising=False)
+    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day, ws=None: False, raising=False)
     monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda c: started.append(1) or True)
     r._universe_done = (ctx.workspace_id, date(2026, 10, 30))  # keep the daily job out of this test
     assert "schemes" in r.tick()
     assert log == [] and started == [1]  # started (or joined) the refresh; schemes wait for it
-    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day: True)
+    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day, ws=None: True)
     r.now.t = at("2026-10-30T16:20:00")
     assert "schemes" in r.tick()
     assert log == [date(2026, 10, 30)]
+
+
+def test_universe_refresh_skipped_after_restart_when_already_done(ctx, runner_at, monkeypatch):
+    from panel.funds import screen
+
+    started = []
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda c: started.append(1) or True)
+    with ctx.lock:  # today's after-close refresh finished before the app restarted
+        ctx.conn.execute("INSERT INTO source_status (source, last_success_at) VALUES (?, ?)",
+                         (screen.MARKET_KEY, "2026-10-30T15:35:00"))
+        ctx.conn.commit()
+    r = runner_at("2026-10-30T15:40:00")  # a fresh runner: nothing in memory
+    assert "universe" not in r.tick()
+    assert started == []
+
+
+def test_universe_refresh_runs_when_only_a_pre_close_refresh_exists(ctx, runner_at, monkeypatch):
+    from panel.funds import screen
+
+    started = []
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda c: started.append(1) or True)
+    with ctx.lock:  # a manual refresh in the morning does not count as the after-close pull
+        ctx.conn.execute("INSERT INTO source_status (source, last_success_at) VALUES (?, ?)",
+                         (screen.MARKET_KEY, "2026-10-30T10:00:00"))
+        ctx.conn.commit()
+    r = runner_at("2026-10-30T15:40:00")
+    assert "universe" in r.tick()
+    assert started == [1]
+
+
+def test_scheme_job_passes_its_workspace(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-30T15:40:00")  # Friday
+    seen = []
+    monkeypatch.setattr("panel.funds.screen.market_refreshed",
+                        lambda c, day, ws=None: seen.append(("refreshed", ws)) or True)
+    monkeypatch.setattr("panel.funds.screen.universe_failed",
+                        lambda c, ws=None: seen.append(("failed", ws)) or False)
+    r._universe_done = (ctx.workspace_id, date(2026, 10, 30))
+    assert "schemes" in r.tick()
+    assert seen == [("refreshed", ctx.workspace_id), ("failed", ctx.workspace_id)]

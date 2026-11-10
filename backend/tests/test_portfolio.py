@@ -1,0 +1,135 @@
+from datetime import date
+from decimal import Decimal
+
+import pytest
+
+from panel.data import store
+from panel.ledger import repo as ledger
+from panel.ledger.positions import Tx
+from panel.monitor import portfolio
+
+TODAY = date(2026, 11, 5)
+
+
+def _inst(conn, kind, code, name):
+    cur = conn.execute(
+        "INSERT INTO instruments (kind, code, name, exchange) VALUES (?,?,?,NULL)", (kind, code, name)
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def _kline(conn, kind, code, closes):
+    rows = [{"date": d, "close": c} for d, c in closes.items()]
+    store.put_block(conn, kind, code, "kline", rows, "test")
+
+
+def _nav(conn, code, unit, pct=None):
+    rows = [{"date": d, "unit": u, "acc": u, "daily_pct": (pct or {}).get(d)} for d, u in unit.items()]
+    store.put_block(conn, "fund", code, "nav", rows, "test")
+
+
+def _buy(conn, inst, acc, day, qty, price):
+    ledger.add_tx(
+        conn, inst, acc,
+        Tx(type="BUY", trade_date=date.fromisoformat(day) if day else None,
+           quantity=Decimal(qty), price=Decimal(price)),
+    )
+
+
+@pytest.fixture
+def stock(conn):
+    i = _inst(conn, "stock", "600000", "浦发")
+    _kline(conn, "stock", "600000", {
+        "2026-11-02": 10.0, "2026-11-03": 11.0, "2026-11-04": 12.0, "2026-11-05": 9.0,
+    })
+    return i
+
+
+def test_series_from_buy_date(conn, stock):
+    _buy(conn, stock, 1, "2026-11-03", "100", "10")
+    s = portfolio.daily_series(conn, TODAY)
+    assert s["start"] == date(2026, 11, 3)
+    assert [p["date"] for p in s["points"]] == ["2026-11-03", "2026-11-04", "2026-11-05"]
+    assert [p["value"] for p in s["points"]] == [1100.0, 1200.0, 900.0]
+    assert s["points"][0]["cost"] == 1000.0 and s["points"][0]["pnl"] == 100.0
+    assert s["missing"] == []
+
+
+def test_series_without_trade_date_uses_entry_date(conn, stock):
+    conn.execute("INSERT INTO transactions (instrument_id, account_id, type, trade_date, quantity,"
+                 " price, created_at) VALUES (?,1,'INITIAL',NULL,'100','10','2026-11-04 10:00:00')", (stock,))
+    conn.commit()
+    s = portfolio.daily_series(conn, TODAY)
+    assert s["start"] == date(2026, 11, 4)
+    assert [p["value"] for p in s["points"]] == [1200.0, 900.0]
+
+
+def test_sell_reduces_holding(conn, stock):
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    ledger.add_tx(conn, stock, 1, Tx(type="SELL", trade_date=date(2026, 11, 4),
+                                     quantity=Decimal("40"), price=Decimal("12")))
+    s = portfolio.daily_series(conn, TODAY)
+    assert [p["value"] for p in s["points"]] == [1000.0, 1100.0, 720.0, 540.0]
+    assert s["points"][2]["cost"] == 600.0
+
+
+def test_missing_price_history_uses_cost_and_flags(conn, stock):
+    _buy(conn, stock, 1, "2026-11-03", "100", "10")
+    nodata = _inst(conn, "fund", "009999", "无数据基金")
+    ledger.add_tx(conn, nodata, 2, Tx(type="INITIAL", trade_date=date(2026, 11, 3),
+                                      quantity=Decimal("500"), price=Decimal("2")))
+    s = portfolio.daily_series(conn, TODAY)
+    assert s["missing"] == ["无数据基金"]
+    assert [p["value"] for p in s["points"]] == [2100.0, 2200.0, 1900.0]
+
+
+def test_benchmark_normalized_to_start_value(conn, stock):
+    _buy(conn, stock, 1, "2026-11-03", "100", "10")
+    store.put_block(conn, "market", "000300", "index_kline", [
+        {"date": "2026-11-02", "close": 3900.0}, {"date": "2026-11-03", "close": 4000.0},
+        {"date": "2026-11-04", "close": 4400.0}, {"date": "2026-11-05", "close": 3800.0},
+    ], "test")
+    b = portfolio.daily_series(conn, TODAY)["benchmark"]
+    assert [x["date"] for x in b] == ["2026-11-03", "2026-11-04", "2026-11-05"]
+    assert b[0]["value"] == 1100.0
+    assert b[1]["value"] == 1210.0
+    assert b[2]["value"] == 1045.0
+
+
+def _setup_two(conn, stock):
+    _buy(conn, stock, 1, "2026-11-03", "100", "10")
+    fund = _inst(conn, "fund", "000001", "某基金")
+    _nav(conn, "000001", {"2026-11-03": 1.0, "2026-11-04": 1.1, "2026-11-05": 1.2},
+         {"2026-11-05": 9.0909})
+    ledger.add_tx(conn, fund, 2, Tx(type="BUY", trade_date=date(2026, 11, 3),
+                                    quantity=Decimal("1000"), price=Decimal("1")))
+    store.put_block(conn, "stock", "600000", "quote", {
+        "price": 9.0, "prev_close": 12.0, "change": -3.0, "pct": -25.0, "time": "2026-11-05 10:00:00",
+    }, "test")
+
+
+def test_summary_values(conn, stock):
+    _setup_two(conn, stock)
+    s = portfolio.summary(conn, TODAY)
+    # 股票 100*9 + 基金 1000*1.2 = 2100；成本 1000+1000
+    assert s["total_value"] == 2100.0
+    assert s["total_pnl"] == 100.0 and s["total_pct"] == 0.05
+    # 股票 -300；基金净值日涨 1.2-1.1=0.1 → +100
+    assert s["today_pnl"] == -200.0
+    assert s["today_pct"] == round(-200 / 2300, 4)
+    # 曲线 2100, 2300, 2100 → 回撤 2100/2300-1
+    assert s["max_drawdown"] == pytest.approx(2100 / 2300 - 1)
+    assert s["as_of"] == "2026-11-05"
+
+
+def test_allocation_by_kind_and_account(conn, stock):
+    _setup_two(conn, stock)
+    a = portfolio.allocation(conn, TODAY)
+    assert a["by_kind"] == [
+        {"name": "基金", "value": 1200.0, "pct": 0.5714},
+        {"name": "股票", "value": 900.0, "pct": 0.4286},
+    ]
+    assert [(x["name"], x["value"]) for x in a["by_account"]] == [("支付宝", 1200.0), ("东兴证券", 900.0)]
+    cv = portfolio.current_values(conn, TODAY)
+    assert {c["price_kind"] for c in cv} == {"quote", "nav"}

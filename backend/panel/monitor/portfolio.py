@@ -1,0 +1,245 @@
+"""组合估值：由流水和本地缓存的价格历史反算每日市值曲线、汇总指标和配置占比。
+
+纯计算，不联网；调用方负责持有 ctx.lock（函数只收 conn）。
+"""
+
+from bisect import bisect_right
+from datetime import date
+
+from panel.archive import datasets, metrics
+from panel.data import store
+from panel.ledger import repo as ledger_repo
+from panel.ledger.positions import Tx, compute_position
+
+_KIND_LABELS = {"stock": "股票", "etf": "ETF", "fund": "基金"}
+
+
+def _num(v) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return None if f != f else f
+
+
+def _day(v) -> str:
+    return str(v)[:10]
+
+
+def _history(conn, inst: dict) -> list[tuple[str, float]]:
+    """升序的 (日期, 收盘价或单位净值)；缺缓存返回空。"""
+    kind, code = inst["kind"], inst["code"]
+    datasets_for = ("nav",) if kind == "fund" else ("kline", "nav")
+    for ds, col in (("kline", "close"), ("nav", "unit")):
+        if ds not in datasets_for:
+            continue
+        block = store.get_block(conn, kind, code, ds)
+        rows = block.data if block and isinstance(block.data, list) else []
+        out = {}
+        for r in rows:
+            if not isinstance(r, dict) or not r.get("date"):
+                continue
+            p = _num(r.get(col))
+            if p is not None:
+                out[_day(r["date"])] = p
+        if out:
+            return sorted(out.items())
+    return []
+
+
+def _eff_date(row: dict) -> date | None:
+    d = row.get("trade_date") or (row.get("created_at") or "")[:10]
+    try:
+        return date.fromisoformat(d[:10])
+    except ValueError:
+        return None
+
+
+def _pair_steps(conn, instrument_id: int, account_id: int, today: date):
+    """[(生效日期, 持仓数量, 剩余成本)]：每个流水日期之后的状态。"""
+    rows = ledger_repo.list_tx(conn, instrument_id, account_id)
+    txs = []
+    for r in rows:
+        d = _eff_date(r)
+        if d is None or d > today:
+            continue
+        t = ledger_repo._row_to_tx(r)
+        txs.append(Tx(**{**t.__dict__, "trade_date": d}))
+    steps = []
+    for d in sorted({t.trade_date for t in txs}):
+        pos = compute_position([t for t in txs if t.trade_date <= d])
+        steps.append((d.isoformat(), float(pos.quantity), float(pos.avg_total)))
+    return steps
+
+
+def _price_at(hist: list[tuple[str, float]], day: str) -> float | None:
+    i = bisect_right([h[0] for h in hist], day)
+    return hist[i - 1][1] if i else None
+
+
+def _today_move(conn, inst: dict, today: date):
+    """(现价, 今日每份涨跌额, 价格类别)；无今日数据时涨跌额为 None。"""
+    kind, code = inst["kind"], inst["code"]
+    iso = today.isoformat()
+    if kind != "fund":
+        blk = store.get_block(conn, kind, code, "quote")
+        d = blk.data if blk and isinstance(blk.data, dict) else None
+        price = _num(d.get("price")) if d else None
+        if price is not None:
+            change = _num(d.get("change"))
+            if change is None and _num(d.get("prev_close")) is not None:
+                change = price - _num(d.get("prev_close"))
+            t = str(d.get("time") or "")
+            if t[:4].isdigit() and t[:10] != iso:
+                change = None  # 旧行情不算今日盈亏
+            return price, change, "quote"
+        return None, None, None
+    est = store.get_block(conn, kind, code, "estimate")
+    ed = est.data if est and isinstance(est.data, dict) else None
+    if ed and _num(ed.get("estimate")) is not None and _day(ed.get("as_of") or "") == iso:
+        e, pct = _num(ed["estimate"]), _num(ed.get("estimate_pct"))
+        change = e - e / (1 + pct / 100) if pct is not None else None
+        return e, change, "estimate"
+    nav = _history(conn, inst)
+    if nav:
+        d, unit = nav[-1]
+        change = None
+        if d == iso:
+            nb = store.get_block(conn, kind, code, "nav")
+            for r in nb.data if nb and isinstance(nb.data, list) else []:
+                if isinstance(r, dict) and _day(r.get("date") or "") == d:
+                    pct = _num(r.get("daily_pct"))
+                    if pct is not None:
+                        change = unit - unit / (1 + pct / 100)
+        return unit, change, "nav"
+    return None, None, None
+
+
+def current_values(conn, today: date) -> list[dict]:
+    out = []
+    for row in ledger_repo.positions(conn):
+        qty = float(row.position.quantity)
+        if qty <= 0:
+            continue
+        price, change, kind = _today_move(conn, row.instrument, today)
+        if price is None:
+            hist = _history(conn, row.instrument)
+            if hist:
+                price, kind = hist[-1][1], "nav" if row.instrument["kind"] == "fund" else "quote"
+        if price is None:
+            value, kind = float(row.position.avg_total), "cost"
+        else:
+            value = qty * price
+        out.append(
+            {
+                "instrument": row.instrument,
+                "account": row.account,
+                "quantity": qty,
+                "value": value,
+                "price_kind": kind,
+                "_change": change,
+                "_cost": float(row.position.avg_total),
+            }
+        )
+    return out
+
+
+def daily_series(conn, today: date) -> dict:
+    pairs = []  # (instrument, steps, history)
+    for row in ledger_repo.positions(conn):
+        steps = _pair_steps(conn, row.instrument["id"], row.account["id"], today)
+        if steps:
+            pairs.append((row.instrument, steps, _history(conn, row.instrument)))
+    if not pairs:
+        return {"points": [], "benchmark": [], "missing": [], "start": None}
+    start = min(s[0][0] for _, s, _ in pairs)
+    days = sorted({d for _, _, h in pairs for d, _ in h if start <= d <= today.isoformat()})
+    if not days:
+        days = [start]
+    missing: list[str] = []
+    points = []
+    for day in days:
+        value = cost = 0.0
+        for inst, steps, hist in pairs:
+            i = bisect_right([s[0] for s in steps], day)
+            if not i:
+                continue
+            _, qty, remaining = steps[i - 1]
+            if qty <= 0:
+                continue
+            price = _price_at(hist, day)
+            if price is None:
+                if inst["name"] not in missing:
+                    missing.append(inst["name"])
+                value += remaining
+            else:
+                value += qty * price
+            cost += remaining
+        points.append(
+            {"date": day, "value": round(value, 2), "cost": round(cost, 2), "pnl": round(value - cost, 2)}
+        )
+    return {
+        "points": points,
+        "benchmark": _benchmark(conn, points),
+        "missing": missing,
+        "start": date.fromisoformat(start),
+    }
+
+
+def _benchmark(conn, points: list[dict]) -> list[dict]:
+    blk = store.get_block(conn, "market", datasets.INDEX_CODE, "index_kline")
+    rows = blk.data if blk and isinstance(blk.data, list) else []
+    hist = sorted(
+        {_day(r["date"]): _num(r.get("close")) for r in rows if isinstance(r, dict) and r.get("date")}.items()
+    )
+    hist = [(d, c) for d, c in hist if c]
+    if not hist or not points:
+        return []
+    aligned = [(p["date"], _price_at(hist, p["date"])) for p in points]
+    aligned = [(d, c) for d, c in aligned if c is not None]
+    if not aligned:
+        return []
+    scale = points[0]["value"] / aligned[0][1]
+    return [{"date": d, "value": round(c * scale, 2)} for d, c in aligned]
+
+
+def summary(conn, today: date) -> dict:
+    cur = current_values(conn, today)
+    total = sum(c["value"] for c in cur)
+    cost = sum(c["_cost"] for c in cur)
+    today_pnl = base = 0.0
+    for c in cur:
+        if c["_change"] is None or c["price_kind"] == "cost":
+            continue
+        today_pnl += c["quantity"] * c["_change"]
+        base += c["value"] - c["quantity"] * c["_change"]
+    points = daily_series(conn, today)["points"]
+    return {
+        "total_value": round(total, 2),
+        "today_pnl": round(today_pnl, 2),
+        "today_pct": round(today_pnl / base, 4) if base else None,
+        "total_pnl": round(total - cost, 2),
+        "total_pct": round((total - cost) / cost, 4) if cost else None,
+        "max_drawdown": metrics.max_drawdown([p["value"] for p in points]),
+        "as_of": today.isoformat(),
+    }
+
+
+def _group(items: list[tuple[str, float]], total: float) -> list[dict]:
+    agg: dict[str, float] = {}
+    for name, v in items:
+        agg[name] = agg.get(name, 0.0) + v
+    rows = [
+        {"name": n, "value": round(v, 2), "pct": round(v / total, 4) if total else 0.0}
+        for n, v in agg.items()
+    ]
+    return sorted(rows, key=lambda r: -r["value"])
+
+
+def allocation(conn, today: date) -> dict:
+    cur = current_values(conn, today)
+    total = sum(c["value"] for c in cur)
+    return {
+        "by_kind": _group([(_KIND_LABELS.get(c["instrument"]["kind"], c["instrument"]["kind"]), c["value"]) for c in cur], total),
+        "by_account": _group([(c["account"]["name"], c["value"]) for c in cur], total),
+    }

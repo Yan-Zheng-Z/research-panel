@@ -12,7 +12,7 @@ import type {
   PortfolioReportRecord,
 } from '../api/types'
 import { Chart } from '../charts/Chart'
-import { mdHm, pnlColor } from '../format'
+import { pnlColor } from '../format'
 import { AlertsPanel, BlockMeta } from './AlertsPanel'
 import { PortfolioReportView } from './PortfolioReportView'
 

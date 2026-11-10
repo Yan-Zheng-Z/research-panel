@@ -282,6 +282,19 @@ export function ScreenTab({ pollMs = 3000 }: { pollMs?: number }) {
             ]}
             locale={{ emptyText: '没有符合条件的基金' }}
           />
+          {result.data_updated_at && (
+            <div className="g-muted" style={{ fontSize: 12 }}>
+              数据更新于 {mdHm(result.data_updated_at)}
+              {result.data_stale && (
+                <span style={{ color: '#d48806', marginLeft: 8 }}>
+                  数据已超过一天，建议
+                  <Button size="small" type="link" loading={startMarket.isPending} onClick={() => startMarket.mutate()}>
+                    刷新全市场数据
+                  </Button>
+                </span>
+              )}
+            </div>
+          )}
           {result.rows.some((r) => r.detail_at) && (
             <div className="g-muted" style={{ fontSize: 12 }}>
               详细指标更新于 {mdHm(result.rows.map((r) => r.detail_at ?? '').sort().slice(-1)[0])}

@@ -445,6 +445,10 @@ export type FundScreenResult = {
   needs_detail: boolean
   pending: string[]
   status: FundRefreshStatus
+  /** 全市场数据（fund_stats）最新一次更新的时间；没有数据为 null */
+  data_updated_at?: string | null
+  /** 全市场数据超过一天没有更新 */
+  data_stale?: boolean
 }
 
 export type FundScheme = {

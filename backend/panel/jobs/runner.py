@@ -1,4 +1,5 @@
-"""Background jobs: intraday quotes, fund estimates, post-close update, calendar.
+"""Background jobs: intraday quotes, fund estimates, post-close update, calendar,
+daily market-wide fund refresh.
 
 One daemon thread runs `tick()` every few seconds; jobs run serially inside it. The
 runner caches nothing from `ctx` (connection / workspace are read fresh each tick) and
@@ -18,6 +19,7 @@ from panel.briefing import repo as briefing_repo
 from panel.briefing import report_service, reports_repo
 from panel.briefing import service as briefing_service
 from panel.data import source as data_source
+from panel.funds import screen
 from panel.market import calendar as cal
 from panel.monitor import alerts, portfolio_report
 from panel.monitor import repo
@@ -59,6 +61,7 @@ class JobRunner:
         self._nav_done: tuple[str, date] | None = None
         self._last_scheme_try: tuple[str, date, datetime] | None = None
         self._scheme_done: tuple[str, date] | None = None
+        self._universe_done: tuple[str, date] | None = None  # daily market-wide fund refresh started
         self._briefing_seen_ws: str | None = None  # workspace already given its startup run
         self._calendar_day: date | None = None
         self._post_close_done: tuple[str, date] | None = None  # (workspace, target) finished
@@ -193,6 +196,15 @@ class JobRunner:
                     and self._report_due(ws, today, kind, now)
                 ):
                     self._start_report(ran, ws, today, kind, now)
+            # 收盘任务完成后，每个交易日在后台拉一次全市场基金数据（筛选 / 方案用）
+            if (
+                t >= POST_CLOSE_AT
+                and last_post is not None
+                and last_post >= today
+                and self._universe_done != (ws, today)
+            ):
+                self._universe_done = (ws, today)
+                run("universe", lambda: screen.start_market_refresh(ctx))  # False: already running
             if t >= NAV_UPDATE_AT and funds and self._nav_due(ws, today, now):
                 self._last_nav_try = (ws, today, now)
                 run("nav_update", lambda: self._nav_update(ws, today, funds))
@@ -225,6 +237,11 @@ class JobRunner:
             return bool(repo.list_schemes(self.ctx.conn))
 
     def _schemes(self, ws: str, today: date) -> None:
+        """Reuse today's background market refresh; until it has finished ok, (re)start it
+        and try again after SCHEME_RETRY. Never pulls the market inside the tick."""
+        if not screen.market_refreshed(self.ctx, today) or screen.universe_failed(self.ctx):
+            screen.start_market_refresh(self.ctx)  # no-op while one is running
+            return
         if alerts.check_schemes(self.ctx, today):
             self._scheme_done = (ws, today)
         alerts.flush(self.ctx)

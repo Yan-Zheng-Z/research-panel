@@ -196,3 +196,29 @@ def test_refresh_market_ok_only_if_open_rank_ok(ctx, monkeypatch):
         monkeypatch.setattr(universe, "refresh_universe", lambda c, s=sources: {"count": 1, "sources": s})
         screen.refresh_market(ctx)
         assert screen.universe_failed(ctx) is (not expected)
+
+
+def test_rerun_after_criteria_edit_has_no_diff(ctx, monkeypatch):
+    sid = _scheme_setup(ctx, monkeypatch)
+    assert screen.run_scheme(ctx, sid)["codes"] == ["000001", "000002"]
+    with ctx.lock:
+        repo.save_scheme(ctx.conn, "高收益", {"ret_1y_min": 25})  # user edits the criteria
+    res = screen.run_scheme(ctx, sid)
+    assert res["ok"] and res["codes"] == ["000001"]
+    assert res["added"] == [] and res["removed"] == []  # a fresh baseline, not a false alert
+    with ctx.lock:
+        assert repo.get_scheme(ctx.conn, sid)["last_codes"] == ["000001"]
+
+
+def test_screen_reports_data_updated_at_and_staleness(ctx, monkeypatch, cn_clock):
+    from datetime import datetime
+
+    cn_clock.now = datetime(2026, 11, 10, 10, 0, 0)
+    res = screen.screen(ctx, {})
+    assert res["data_updated_at"] is None and res["data_stale"] is False
+    _seed(ctx, [_stat("000001", 30.0)])
+    cn_clock.now = datetime(2026, 11, 10, 20, 0, 0)
+    res = screen.screen(ctx, {})
+    assert res["data_updated_at"] == "2026-11-10T10:00:00" and res["data_stale"] is False
+    cn_clock.now = datetime(2026, 11, 11, 10, 0, 1)  # older than one day
+    assert screen.screen(ctx, {})["data_stale"] is True

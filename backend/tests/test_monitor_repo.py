@@ -94,3 +94,39 @@ def test_fund_stats_none_never_overwrites(conn):
     repo.update_fund_detail(conn, "000001", 9.0, None, None)
     got = repo.query_fund_stats(conn, {}, 10)[0]
     assert got["max_dd"] == 9.0 and got["sharpe"] == 1.1 and got["ann_ret_3y"] == 8.0
+
+
+def test_query_fund_types_match_real_type_prefixes(conn):
+    # real fund_types values carry a sub-type after "-" (or a note in full-width brackets)
+    repo.upsert_fund_stats(conn, [
+        _row("A", fund_type="混合型-偏股", ret_1y=50),
+        _row("B", fund_type="债券型-长债", ret_1y=40),
+        _row("C", fund_type="指数型-股票", ret_1y=30),
+        _row("D", fund_type="QDII-普通股票", ret_1y=20),
+        _row("E", fund_type="FOF-稳健型", ret_1y=10),
+        _row("F", fund_type="商品（不含QDII）", ret_1y=5),
+        _row("G", fund_type="股票型", ret_1y=4),
+        _row("H", fund_type="混合型基金", ret_1y=3),  # not the "混合型" family by prefix rule
+    ])
+
+    def codes(types):
+        return [r["code"] for r in repo.query_fund_stats(conn, {"types": types}, 10)]
+
+    assert codes(["混合型"]) == ["A"]
+    assert codes(["债券型", "指数型"]) == ["B", "C"]
+    assert codes(["QDII"]) == ["D"]
+    assert codes(["FOF"]) == ["E"]
+    assert codes(["商品"]) == ["F"]
+    assert codes(["股票型"]) == ["G"]
+    assert codes(["混合型-偏股"]) == ["A"]  # a full value still matches exactly
+
+
+def test_editing_scheme_criteria_resets_last_result(conn):
+    sid = repo.save_scheme(conn, "方案1", {"ret_1y_min": 10})
+    repo.set_scheme_result(conn, sid, ["000001"], "2026-11-10 10:00:00")
+    assert repo.save_scheme(conn, "方案1", {"ret_1y_min": 10}) == sid  # same criteria: kept
+    assert repo.get_scheme(conn, sid)["last_codes"] == ["000001"]
+    repo.save_scheme(conn, "方案1", {"ret_1y_min": 20})  # changed: old result no longer applies
+    s = repo.get_scheme(conn, sid)
+    assert s["criteria"] == {"ret_1y_min": 20}
+    assert s["last_codes"] is None and s["last_run_at"] is None

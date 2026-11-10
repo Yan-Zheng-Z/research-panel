@@ -33,6 +33,12 @@ def add_alert(conn, rule, instrument_id, day, title, body) -> int | None:
     return cur.lastrowid
 
 
+def has_alert(conn, rule: str, instrument_id: int) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM alerts WHERE rule=? AND instrument_id=? LIMIT 1", (rule, instrument_id)
+    ).fetchone() is not None
+
+
 def pending_notifications(conn) -> list[dict]:
     rows = conn.execute(
         "SELECT * FROM alerts WHERE notified_at IS NULL ORDER BY id"
@@ -110,8 +116,12 @@ def _years_ago(years: float) -> str:
 def query_fund_stats(conn, criteria: dict, limit: int) -> list[dict]:
     where, args = [], []
     if criteria.get("types"):
-        where.append(f"fund_type IN ({_marks(criteria['types'])})")
-        args += list(criteria["types"])
+        # stored types carry a sub-type ("混合型-偏股", "商品（不含QDII）"); the UI sends the family
+        parts = []
+        for t in criteria["types"]:
+            parts.append("fund_type = ? OR fund_type LIKE ? || '-%' OR fund_type LIKE ? || '（%'")
+            args += [t, t, t]
+        where.append("(" + " OR ".join(parts) + ")")
     simple = (
         ("scale_min", "scale_yi >= ?"),
         ("scale_max", "scale_yi <= ?"),
@@ -146,11 +156,14 @@ def _scheme(row) -> dict:
 
 
 def save_scheme(conn, name: str, criteria: dict) -> int:
-    """Create a scheme, or overwrite the criteria of the one with the same name."""
+    """Create a scheme, or overwrite the criteria of the one with the same name. Changed
+    criteria drop the stored result, so the next rerun starts a new baseline (no diff)."""
     conn.execute(
         "INSERT INTO screen_schemes (name, criteria_json, created_at) VALUES (?, ?, ?)"
-        " ON CONFLICT(name) DO UPDATE SET criteria_json=excluded.criteria_json",
-        (name, json.dumps(criteria, ensure_ascii=False), clock.stamp()),
+        " ON CONFLICT(name) DO UPDATE SET criteria_json=excluded.criteria_json,"
+        " last_codes_json=CASE WHEN criteria_json=excluded.criteria_json THEN last_codes_json END,"
+        " last_run_at=CASE WHEN criteria_json=excluded.criteria_json THEN last_run_at END",
+        (name, json.dumps(criteria, ensure_ascii=False, sort_keys=True), clock.stamp()),
     )
     conn.commit()
     return conn.execute("SELECT id FROM screen_schemes WHERE name=?", (name,)).fetchone()[0]

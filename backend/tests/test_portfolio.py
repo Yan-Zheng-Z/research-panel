@@ -188,3 +188,47 @@ def test_compact_quote_time_counts_today(conn, stock):
 
 def test_compact_quote_time_prior_day_is_zero(conn, stock):
     assert _quote_time(conn, stock, "20261104150000")["today_pnl"] == 0.0
+
+
+def test_cash_dividend_on_nav_fund_is_not_a_loss(conn):
+    f = _inst(conn, "fund", "000001", "某基金")
+    # ex-dividend on 11-04: unit NAV drops by the 0.1 paid out per unit
+    _nav(conn, "000001", {"2026-11-02": 1.0, "2026-11-03": 1.0, "2026-11-04": 0.9, "2026-11-05": 0.9})
+    _buy(conn, f, 1, "2026-11-02", "100", "1")
+    ledger.add_tx(conn, f, 1, Tx(type="DIVIDEND_CASH", trade_date=date(2026, 11, 4), amount=Decimal("10")))
+    pts = portfolio.daily_series(conn, TODAY)["points"]
+    assert [p["value"] for p in pts] == [100.0, 100.0, 90.0, 90.0]
+    assert [p["index"] for p in pts] == [1.0, 1.0, pytest.approx(1.0), pytest.approx(1.0)]
+    assert portfolio.summary(conn, TODAY)["max_drawdown"] == pytest.approx(0.0)
+
+
+def test_split_on_kline_stock_keeps_index_continuous(conn):
+    i = _inst(conn, "stock", "600519", "某股")
+    # forward-adjusted (qfq) closes: prices before the 2-for-1 split on 11-04 are already halved
+    _kline(conn, "stock", "600519", {"2026-11-02": 5.0, "2026-11-03": 5.5, "2026-11-04": 6.0, "2026-11-05": 6.5})
+    _buy(conn, i, 1, "2026-11-02", "100", "10")
+    ledger.add_tx(conn, i, 1, Tx(type="SPLIT", trade_date=date(2026, 11, 4), ratio=Decimal("2")))
+    pts = portfolio.daily_series(conn, TODAY)["points"]
+    assert [p["value"] for p in pts] == [1000.0, 1100.0, 1200.0, 1300.0]
+    assert [p["index"] for p in pts] == [1.0, pytest.approx(1.1), pytest.approx(1.2), pytest.approx(1.3)]
+
+
+def test_daily_series_builds_date_lists_once_per_instrument(conn, stock, monkeypatch):
+    other = _inst(conn, "stock", "600001", "另一只")
+    _kline(conn, "stock", "600001", {"2026-11-02": 1.0, "2026-11-03": 1.0, "2026-11-04": 1.0, "2026-11-05": 1.0})
+    _buy(conn, stock, 1, "2026-11-02", "100", "10")
+    _buy(conn, other, 1, "2026-11-02", "100", "1")
+    store.put_block(conn, "market", "000300", "index_kline", [
+        {"date": d, "close": 4000.0} for d in ("2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05")
+    ], "test")
+    seen = []
+    real = portfolio.bisect_right
+
+    def spy(a, x, *args, **kw):
+        seen.append(a)  # keep references so ids stay distinct
+        return real(a, x, *args, **kw)
+
+    monkeypatch.setattr(portfolio, "bisect_right", spy)
+    portfolio.daily_series(conn, TODAY)
+    # two instruments (steps + prices each) and the benchmark: not one list per day
+    assert len({id(a) for a in seen}) <= 5

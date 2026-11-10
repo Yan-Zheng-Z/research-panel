@@ -197,3 +197,69 @@ def test_industry_cached_reports_keep_real_fetch_time(client, monkeypatch):
     second = client.get("/api/industry/半导体").json()["reports"]
     assert first["fetched_at"] == second["fetched_at"] == first["last_success_at"]
     assert second["last_success_at"] == first["fetched_at"]
+
+
+def _hang(release, seen=None):
+    def fake(*a, **k):
+        if seen is not None:
+            seen.append(getattr(market_sources._ths_local, "wait", None))
+        release.wait(5)
+        return _flow()
+
+    return fake
+
+
+def test_industry_detail_bounded_when_source_hangs(client, monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+    seen = []
+    monkeypatch.setattr(service, "BLOCK_TIMEOUT", 0.3)
+    monkeypatch.setattr(industry_sources, "fetch_industry_index", lambda n, s, e: _index())
+    monkeypatch.setattr(market_sources, "fetch_ths_fund_flow", _hang(release, seen))
+    monkeypatch.setattr(industry_sources, "fetch_industry_reports", lambda *a, **k: _reports(["半导体"]))
+    try:
+        t0 = time.monotonic()
+        r = client.get("/api/industry/半导体").json()
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+    assert elapsed < 2.0
+    assert r["flow"]["status"] == "error" and r["flow"]["error"] == "数据源响应超时，稍后重试"
+    assert set(r["flow"]) == BLOCK_KEYS
+    assert r["index"]["status"] == "ok" and r["reports"]["status"] == "ok"
+    assert seen == [service.THS_WAIT]  # user-facing calls wait less for the THS lock
+
+
+def test_industry_list_bounded_when_source_hangs(client, monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+    monkeypatch.setattr(service, "BLOCK_TIMEOUT", 0.3)
+    monkeypatch.setattr(market_sources, "fetch_ths_industries", _hang(release))
+    try:
+        t0 = time.monotonic()
+        b = client.get("/api/industry").json()
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+    assert elapsed < 2.0
+    assert set(b) == BLOCK_KEYS and b["status"] == "error" and b["error"] == "数据源响应超时，稍后重试"
+
+
+def test_industry_user_paths_do_not_retry(client, monkeypatch):
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise RuntimeError("连不上")
+
+    monkeypatch.setattr(market_sources, "fetch_ths_industries", boom)
+    monkeypatch.setattr(industry_sources, "fetch_industry_index", boom)
+    monkeypatch.setattr(market_sources, "fetch_ths_fund_flow", boom)
+    monkeypatch.setattr(industry_sources, "fetch_industry_reports", boom)
+    client.get("/api/industry")
+    client.get("/api/industry/半导体")
+    assert len(calls) == 4  # one try per block, no retries

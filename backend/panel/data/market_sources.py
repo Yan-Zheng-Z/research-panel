@@ -36,9 +36,28 @@ _THS_LOCK = threading.Lock()
 _THS_LOCK_TIMEOUT = 60  # seconds; AKShare has no request timeout, so a hung call must not block the rest
 
 
+_ths_local = threading.local()  # .wait: per-thread lock wait set by ths_lock_wait()
+
+
 @contextlib.contextmanager
-def _ths_guard():
-    if not _THS_LOCK.acquire(timeout=_THS_LOCK_TIMEOUT):
+def ths_lock_wait(seconds: float):
+    """Shorter THS lock wait for the calls made in this thread (user-facing pages)."""
+    old = getattr(_ths_local, "wait", None)
+    _ths_local.wait = seconds
+    try:
+        yield
+    finally:
+        _ths_local.wait = old
+
+
+@contextlib.contextmanager
+def _ths_guard(timeout: float | None = None):
+    """timeout: seconds to wait for the lock; default the thread's ths_lock_wait(), else 60."""
+    if timeout is None:
+        timeout = getattr(_ths_local, "wait", None)
+    if timeout is None:
+        timeout = _THS_LOCK_TIMEOUT
+    if not _THS_LOCK.acquire(timeout=timeout):
         raise RuntimeError("同花顺接口繁忙，稍后重试")
     try:
         yield

@@ -29,6 +29,7 @@ RESULT_LIMIT = 500
 FETCH_TIMEOUT = 20.0  # seconds per uncached fetch in a comparison
 COMPARE_BUDGET = 60.0  # seconds for the whole comparison
 FULL_LIMIT = 1_000_000
+STALE_DAYS = 1  # market-wide stats older than this get a hint in the UI
 
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="fund-compare")
 _market: dict[str, dict] = {}
@@ -79,7 +80,8 @@ def start_market_refresh(ctx) -> bool:
         try:
             result = refresh_market(ctx)
             with _ok_lock:
-                rec.update(state="done", result={"count": result.get("count"), "sources": result.get("sources")})
+                rec.update(state="done", finished_at=clock.stamp(),
+                           result={"count": result.get("count"), "sources": result.get("sources")})
         except Exception as e:  # noqa: BLE001
             log.warning("market refresh failed: %s", type(e).__name__)
             with _ok_lock:
@@ -93,6 +95,15 @@ def start_market_refresh(ctx) -> bool:
     return True
 
 
+def market_refreshed(ctx, day) -> bool:
+    """Whether a background market refresh of this workspace finished ok on ``day``."""
+    with ctx.lock:
+        ws = ctx.workspace_id
+    with _ok_lock:
+        rec = _market.get(ws)
+        return bool(rec and rec["state"] == "done" and str(rec.get("finished_at") or "")[:10] == day.isoformat())
+
+
 def universe_failed(ctx) -> bool:
     with ctx.lock:
         ws = ctx.workspace_id
@@ -101,7 +112,8 @@ def universe_failed(ctx) -> bool:
 
 
 def screen(ctx, criteria: dict, *, start: bool = True, limit: int = RESULT_LIMIT) -> dict:
-    """{"rows", "needs_detail", "pending", "status", "empty"} (see module docstring)."""
+    """{"rows", "needs_detail", "pending", "status", "empty", "data_updated_at", "data_stale"}
+    (see module docstring); data_updated_at is the newest ``fund_stats.updated_at``."""
     ctx.ensure_connection()
     detail = needs_detail(criteria)
     pending: list[str] = []
@@ -117,9 +129,12 @@ def screen(ctx, criteria: dict, *, start: bool = True, limit: int = RESULT_LIMIT
             universe.start_refresh(ctx, pending)
     with ctx.lock:
         rows = repo.query_fund_stats(ctx.conn, criteria, limit)
-        empty = ctx.conn.execute("SELECT COUNT(*) FROM fund_stats").fetchone()[0] == 0
+        count, updated_at = ctx.conn.execute("SELECT COUNT(*), MAX(updated_at) FROM fund_stats").fetchone()
+    stale_before = (clock.now_cn() - timedelta(days=STALE_DAYS)).isoformat(timespec="seconds")
     return {"rows": rows, "needs_detail": detail, "pending": pending,
-            "status": universe.refresh_status(ctx), "empty": empty}
+            "status": universe.refresh_status(ctx), "empty": count == 0,
+            "data_updated_at": updated_at,
+            "data_stale": updated_at is not None and updated_at < stale_before}
 
 
 def run_scheme(ctx, scheme_id: int) -> dict:

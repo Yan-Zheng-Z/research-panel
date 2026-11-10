@@ -59,6 +59,8 @@ def runner_at(ctx, calls, monkeypatch):
         runner_mod.report_service, "generate_in_background", lambda ctx, day, kind, reason: False
     )
     monkeypatch.setattr(runner_mod.report_service, "update_nav", lambda ctx, day: False)
+    # The daily market-wide fund refresh must never start a real background pull here.
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda ctx: False)
 
     def make(s, last_post=None):
         if last_post:
@@ -664,6 +666,9 @@ def _scheme_runner(ctx, runner_at, monkeypatch, when, ok=True):
     log = []
     monkeypatch.setattr(runner_mod.alerts, "check_schemes", lambda c, today: log.append(today) or ok)
     monkeypatch.setattr(runner_mod.alerts, "flush", lambda c: 0)
+    # today's market refresh already finished: the scheme job reuses it
+    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day: True, raising=False)
+    monkeypatch.setattr("panel.funds.screen.universe_failed", lambda c: False)
     return runner_at(when), log
 
 
@@ -765,3 +770,47 @@ def test_weekly_time_setting_and_cooldown(ctx, reports, runner_at, monkeypatch):
     r.now.t += timedelta(minutes=6)
     r.tick()
     assert log.count("weekly") == 2
+
+
+# ---- final review: daily market-wide fund refresh ----
+
+
+def test_universe_refresh_daily_after_post_close(ctx, runner_at, monkeypatch):
+    started = []
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda c: started.append(1) or True)
+    r = runner_at("2026-10-30T15:20:00")  # trading day, before the close job time
+    assert "universe" not in r.tick()
+    r.now.t = at("2026-10-30T15:40:00")
+    assert "universe" in r.tick()
+    assert "universe" not in r.tick()  # once per trading day per workspace
+    assert started == [1]
+    r.now.t = at("2026-11-02T15:40:00")
+    r._post_close_done = (ctx.workspace_id, date(2026, 11, 2))
+    assert "universe" in r.tick()
+    assert started == [1, 1]
+
+
+def test_universe_refresh_waits_for_post_close_and_trading_day(ctx, runner_at, monkeypatch):
+    started = []
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda c: started.append(1) or True)
+    monkeypatch.setattr(archive_service, "refresh_block", lambda ctx, inst, name: {"status": "error", "error": "x"})
+    r = runner_at("2026-10-30T15:40:00")
+    r._post_close_done = None  # today's close data not in yet (and it fails)
+    assert "universe" not in r.tick()
+    r2 = runner_at("2026-10-31T16:00:00")  # Saturday
+    assert "universe" not in r2.tick()
+    assert started == []
+
+
+def test_scheme_job_waits_for_todays_market_refresh(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-30T15:40:00")  # Friday
+    started = []
+    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day: False, raising=False)
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda c: started.append(1) or True)
+    r._universe_done = (ctx.workspace_id, date(2026, 10, 30))  # keep the daily job out of this test
+    assert "schemes" in r.tick()
+    assert log == [] and started == [1]  # started (or joined) the refresh; schemes wait for it
+    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day: True)
+    r.now.t = at("2026-10-30T16:20:00")
+    assert "schemes" in r.tick()
+    assert log == [date(2026, 10, 30)]

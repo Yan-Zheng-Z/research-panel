@@ -241,3 +241,28 @@ def test_empty_nav_counts_failed_and_keeps_values(ctx, monkeypatch):
     assert result["failed"] == 1
     assert after["detail_at"] == "2000-01-01T00:00:00"  # not stamped, retried next time
     assert after["max_dd"] == before["max_dd"] and after["sharpe"] == before["sharpe"]
+
+
+def test_detail_fetch_bounded_per_fund(ctx, monkeypatch):
+    import time as _t
+
+    _seed(ctx, "000001", "000002")
+    release = threading.Event()
+    monkeypatch.setattr(universe, "DETAIL_TIMEOUT", 0.3)
+
+    def nav(code):
+        if code == "000001":
+            release.wait(5)  # a hung source
+        return _nav()
+
+    monkeypatch.setattr(akshare_fund, "fetch_fund_nav", nav)
+    try:
+        t0 = _t.monotonic()
+        result = universe.refresh_details(ctx, ["000001", "000002"])
+        elapsed = _t.monotonic() - t0
+    finally:
+        release.set()
+    assert elapsed < 2.0
+    assert result["failed"] == 1 and result["done"] == 2
+    rows = _rows(ctx)
+    assert rows["000001"]["detail_at"] is None and rows["000002"]["detail_at"] is not None

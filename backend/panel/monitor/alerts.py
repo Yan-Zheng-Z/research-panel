@@ -74,14 +74,29 @@ def _check_daily_move(conn, today: date, settings: dict) -> list[int]:
 
 
 def _check_drawdown(conn, today: date, settings: dict) -> list[int]:
+    """Current drawdown of the time-weighted index from its running peak. One alert per
+    episode: the rule is keyed by the peak date, so a portfolio that stays under water
+    alerts once, and only a new peak followed by a new breach alerts again."""
     limit = _num(settings["alerts.drawdown_pct"])
-    dd = _num(portfolio.summary(conn, today).get("max_drawdown"))
-    if dd is None or limit is None or dd * 100 > -limit:
+    points = portfolio.daily_series(conn, today)["points"]
+    if limit is None or not points:
+        return []
+    peak = points[0]
+    for p in points:  # running peak; a return to the old high starts a new episode
+        if p["index"] >= peak["index"]:
+            peak = p
+    if not peak["index"]:
+        return []
+    dd = points[-1]["index"] / peak["index"] - 1
+    if dd * 100 > -limit:
+        return []
+    rule = f"drawdown:{peak['date']}"
+    if repo.has_alert(conn, rule, NO_INSTRUMENT):
         return []
     new = repo.add_alert(
-        conn, "drawdown", NO_INSTRUMENT, today.isoformat(),
-        f"组合最大回撤 {dd * 100:.2f}%",
-        f"组合最大回撤已达 {dd * 100:.2f}%，超过提醒阈值 -{limit:g}%。",
+        conn, rule, NO_INSTRUMENT, today.isoformat(),
+        f"组合回撤 {dd * 100:.2f}%",
+        f"组合较 {peak['date']} 的高点回撤 {dd * 100:.2f}%，超过提醒阈值 -{limit:g}%。",
     )
     return [new] if new is not None else []
 
@@ -241,19 +256,20 @@ def _names(conn, codes: list[str]) -> str:
 
 
 def check_schemes(ctx, today: date) -> bool:
-    """Weekly rerun of every saved scheme (refreshing the market data once first).
+    """Weekly rerun of every saved scheme over the stored market data (the caller makes
+    sure today's market refresh has finished; no network here).
     Each scheme with changes gets its own `scheme:<id>` alert, so a retry after a partial
     failure still reports the schemes that succeeded late. True when every scheme ran ok."""
     ctx.ensure_connection()
     with ctx.lock:
         if ctx.conn is None:
             return True
+        ws = ctx.workspace_id
         cfg = settings_store.get_all(ctx.conn)
         enabled = cfg.get("alerts.enabled") and cfg.get("alert.scheme.enabled")
         schemes = repo.list_schemes(ctx.conn)
     if not enabled or not schemes:
         return True
-    screen.refresh_market(ctx)  # network, outside the lock
     all_ok = True
     for s in schemes:
         res = screen.run_scheme(ctx, s["id"])
@@ -263,8 +279,8 @@ def check_schemes(ctx, today: date) -> bool:
         if not (res["added"] or res["removed"]):
             continue
         with ctx.lock:
-            if ctx.conn is None:
-                continue
+            if ctx.conn is None or ctx.workspace_id != ws:
+                return False  # the workspace changed: never write into another one
             parts = []
             if res["added"]:
                 parts.append(f"新增 {len(res['added'])} 只：{_names(ctx.conn, res['added'])}")

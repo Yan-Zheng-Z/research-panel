@@ -8,6 +8,8 @@ Network calls never run under ``ctx.lock``; every write re-checks the workspace.
 
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import date, timedelta
 
 import pandas as pd
@@ -26,6 +28,9 @@ MAX_CANDIDATES = 200
 DETAIL_FRESH_DAYS = 7
 DETAIL_YEARS = 3
 RETRIES = 1
+DETAIL_TIMEOUT = 30.0  # seconds per fund NAV fetch in the detail run
+
+_nav_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="fund-detail")
 
 _state: dict[str, dict] = {}
 _failed: dict[str, dict[str, str]] = {}  # workspace -> code -> failure stamp
@@ -156,6 +161,16 @@ def _fetch_nav(code: str, settings: dict, etf: bool) -> pd.DataFrame:
     )
 
 
+def _bounded_nav(code: str, settings: dict, etf: bool) -> pd.DataFrame:
+    """_fetch_nav with a per-fund time limit, so one hung source can't stall the run."""
+    future = _nav_pool.submit(_fetch_nav, code, settings, etf)
+    try:
+        return future.result(timeout=DETAIL_TIMEOUT)
+    except FutureTimeout:
+        future.cancel()
+        raise TimeoutError("净值数据源超时") from None
+
+
 def refresh_details(ctx, codes: list[str], *, max_count: int = MAX_CANDIDATES, progress=None, on_failed=None) -> dict:
     ctx.ensure_connection()
     codes = list(dict.fromkeys(codes))[:max_count]
@@ -180,7 +195,7 @@ def refresh_details(ctx, codes: list[str], *, max_count: int = MAX_CANDIDATES, p
             skipped += 1
         else:
             try:
-                detail = compute_detail(_series(_fetch_nav(code, settings, code in etfs)))
+                detail = compute_detail(_series(_bounded_nav(code, settings, code in etfs)))
                 if all(v is None for v in detail):
                     raise ValueError("净值数据不足")
                 with ctx.lock:

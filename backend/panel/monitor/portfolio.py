@@ -26,8 +26,9 @@ def _day(v) -> str:
     return str(v)[:10]
 
 
-def _history(conn, inst: dict) -> list[tuple[str, float]]:
-    """升序的 (日期, 收盘价或单位净值)；缺缓存返回空。"""
+def _priced(conn, inst: dict) -> tuple[list[tuple[str, float]], str | None]:
+    """(升序的 (日期, 收盘价或单位净值), 数据集)；缺缓存返回 ([], None)。
+    kline 是前复权价；nav 用单位净值（分红除权会让它下跌）。"""
     kind, code = inst["kind"], inst["code"]
     datasets_for = ("nav",) if kind == "fund" else ("kline", "nav")
     for ds, col in (("kline", "close"), ("nav", "unit")):
@@ -43,8 +44,13 @@ def _history(conn, inst: dict) -> list[tuple[str, float]]:
             if p is not None:
                 out[_day(r["date"])] = p
         if out:
-            return sorted(out.items())
-    return []
+            return sorted(out.items()), ds
+    return [], None
+
+
+def _history(conn, inst: dict) -> list[tuple[str, float]]:
+    """升序的 (日期, 收盘价或单位净值)；缺缓存返回空。"""
+    return _priced(conn, inst)[0]
 
 
 def _eff_date(row: dict) -> date | None:
@@ -55,8 +61,10 @@ def _eff_date(row: dict) -> date | None:
         return None
 
 
-def _pair_steps(conn, instrument_id: int, account_id: int, today: date):
-    """[(生效日期, 持仓数量, 剩余成本)]：每个流水日期之后的状态。"""
+def _pair_steps(conn, instrument_id: int, account_id: int, today: date, adjusted: bool = False):
+    """[(生效日期, 持仓数量, 剩余成本)]：每个流水日期之后的状态。
+    adjusted=True（前复权价估值）时，数量换算成最新拆分之后的份数：乘以之后各次 SPLIT 的比例，
+    这样拆分前的日子用前复权价估值也不会跳变。"""
     rows = ledger_repo.list_tx(conn, instrument_id, account_id)
     txs = []
     for r in rows:
@@ -65,16 +73,17 @@ def _pair_steps(conn, instrument_id: int, account_id: int, today: date):
             continue
         t = ledger_repo._row_to_tx(r)
         txs.append(Tx(**{**t.__dict__, "trade_date": d}))
+    splits = [(t.trade_date, float(t.ratio)) for t in txs if t.type == "SPLIT" and t.ratio]
     steps = []
     for d in sorted({t.trade_date for t in txs}):
         pos = compute_position([t for t in txs if t.trade_date <= d])
-        steps.append((d.isoformat(), float(pos.quantity), float(pos.avg_total)))
+        qty = float(pos.quantity)
+        if adjusted:
+            for sd, ratio in splits:
+                if sd > d:
+                    qty *= ratio
+        steps.append((d.isoformat(), qty, float(pos.avg_total)))
     return steps
-
-
-def _price_at(hist: list[tuple[str, float]], day: str) -> float | None:
-    i = bisect_right([h[0] for h in hist], day)
-    return hist[i - 1][1] if i else None
 
 
 def _today_move(conn, inst: dict, today: date):
@@ -149,8 +158,10 @@ def current_values(conn, today: date) -> list[dict]:
     return out
 
 
-def _flows(conn, today: date) -> dict[str, float]:
-    """按生效日期汇总的外部资金进出：买入（含费用）为正，卖出（扣费用）为负。"""
+def _flows(conn, today: date, nav_priced: frozenset[int] = frozenset()) -> dict[str, float]:
+    """按生效日期汇总的外部资金进出：买入（含费用）为正，卖出（扣费用）为负。
+    按单位净值估值的品种，现金分红也算流出（钱离开了持仓，单位净值同时除权下跌）；
+    前复权价已经把分红并进价格，所以 kline 估值的品种不算。"""
     out: dict[str, float] = {}
     for r in ledger_repo.list_tx(conn):
         d = _eff_date(r)
@@ -161,6 +172,8 @@ def _flows(conn, today: date) -> dict[str, float]:
             f = t.quantity * t.price + (t.fee if t.type == "BUY" else 0)
         elif t.type == "SELL":
             f = -(t.quantity * t.price - t.fee)
+        elif t.type == "DIVIDEND_CASH" and r["instrument_id"] in nav_priced:
+            f = -t.amount
         else:
             continue
         out[d.isoformat()] = out.get(d.isoformat(), 0.0) + float(f)
@@ -170,45 +183,55 @@ def _flows(conn, today: date) -> dict[str, float]:
 def daily_series(conn, today: date) -> dict:
     """points 的 value/cost/pnl 是市值口径；index 是剔除资金进出的时间加权指数（起点 1.0）。
     start 是 date；benchmark 的 value 与 index 同口径。"""
-    pairs = []  # (instrument, steps, history)
+    pairs = []  # (instrument, steps, step dates, history, history dates)
+    nav_priced: set[int] = set()
     for row in ledger_repo.positions(conn):
-        steps = _pair_steps(conn, row.instrument["id"], row.account["id"], today)
+        hist, ds = _priced(conn, row.instrument)
+        steps = _pair_steps(conn, row.instrument["id"], row.account["id"], today, adjusted=ds == "kline")
         if steps:
-            pairs.append((row.instrument, steps, _history(conn, row.instrument)))
+            if ds == "nav":
+                nav_priced.add(row.instrument["id"])
+            pairs.append((row.instrument, steps, [s[0] for s in steps], hist, [h[0] for h in hist]))
     if not pairs:
         return {"points": [], "benchmark": [], "missing": [], "start": None}
-    start = min(s[0][0] for _, s, _ in pairs)
-    days = sorted({d for _, _, h in pairs for d, _ in h if start <= d <= today.isoformat()})
+    start = min(p[1][0][0] for p in pairs)
+    days = sorted({d for p in pairs for d in p[4] if start <= d <= today.isoformat()})
     if not days:
         days = [start]
     missing: list[str] = []
     points = []
-    flows = _flows(conn, today)
-    flow_dates = sorted(flows)
+    flows = _flows(conn, today, frozenset(nav_priced))
+    flow_items = sorted(flows.items())
+    fi = 0
+    while fi < len(flow_items) and flow_items[fi][0] <= days[0]:
+        fi += 1  # flows up to the first day are part of the starting value
     prev_value = None
     index = 1.0
-    prev_day = None
     for day in days:
         value = cost = 0.0
-        for inst, steps, hist in pairs:
-            i = bisect_right([s[0] for s in steps], day)
+        for inst, steps, step_dates, hist, hist_dates in pairs:
+            i = bisect_right(step_dates, day)
             if not i:
                 continue
             _, qty, remaining = steps[i - 1]
             if qty <= 0:
                 continue
-            price = _price_at(hist, day)
-            if price is None:
+            j = bisect_right(hist_dates, day)
+            if not j:
                 if inst["name"] not in missing:
                     missing.append(inst["name"])
                 value += remaining
             else:
-                value += qty * price
+                value += qty * hist[j - 1][1]
             cost += remaining
-        if prev_value is not None and prev_value > 0:
-            f = sum(flows[d] for d in flow_dates if prev_day < d <= day)
-            index *= (value - f) / prev_value
-        prev_value, prev_day = value, day
+        if prev_value is not None:
+            f = 0.0
+            while fi < len(flow_items) and flow_items[fi][0] <= day:
+                f += flow_items[fi][1]
+                fi += 1
+            if prev_value > 0:
+                index *= (value - f) / prev_value
+        prev_value = value
         points.append(
             {
                 "date": day,
@@ -237,7 +260,11 @@ def _benchmark(conn, points: list[dict]) -> list[dict]:
     hist = [(d, c) for d, c in hist if c]
     if not hist or not points:
         return []
-    aligned = [(p["date"], _price_at(hist, p["date"])) for p in points]
+    hist_dates = [h[0] for h in hist]
+    aligned = []
+    for p in points:
+        i = bisect_right(hist_dates, p["date"])
+        aligned.append((p["date"], hist[i - 1][1] if i else None))
     aligned = [(d, c) for d, c in aligned if c is not None]
     if not aligned:
         return []

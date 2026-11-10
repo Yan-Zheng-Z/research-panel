@@ -78,7 +78,7 @@ def test_drawdown_alert(ctx, conn):
     ], "t")
     assert len(alerts.check(ctx, TODAY)) == 1
     a = repo.list_alerts(conn)[0]
-    assert a["rule"] == "drawdown" and "-25.00%" in a["title"]
+    assert a["rule"] == "drawdown:2026-11-04" and "-25.00%" in a["title"]
     settings_store.set_many(conn, {"alerts.drawdown_pct": 30})
     assert alerts.check(ctx, date(2026, 11, 6)) == []
 
@@ -291,3 +291,48 @@ def test_scheme_alert_per_scheme_survives_partial_failure(ctx, conn, monkeypatch
     state["b_ok"] = True
     assert alerts.check_schemes(ctx, TODAY) is True
     assert sorted(_rules(conn)) == sorted([f"scheme:{a}", f"scheme:{b}"])
+
+
+def test_drawdown_alert_only_on_entering_breach(ctx, conn):
+    i = _inst(conn, "stock", "600000", "浦发")
+    _buy(conn, i, day="2026-11-02")
+    store.put_block(conn, "stock", "600000", "kline", [
+        {"date": "2026-11-02", "close": 10.0}, {"date": "2026-11-03", "close": 12.0},
+        {"date": "2026-11-04", "close": 9.0},   # -25% from the 11-03 peak: breach
+        {"date": "2026-11-05", "close": 9.5},   # still below -15%: no new alert
+        {"date": "2026-11-06", "close": 13.0},  # recovered to a new peak
+        {"date": "2026-11-09", "close": 10.0},  # -23% from the new peak: new breach
+    ], "t")
+    assert alerts.check(ctx, date(2026, 11, 3)) == []  # at the peak
+    assert len(alerts.check(ctx, date(2026, 11, 4))) == 1
+    assert alerts.check(ctx, date(2026, 11, 5)) == []
+    assert alerts.check(ctx, date(2026, 11, 6)) == []
+    assert len(alerts.check(ctx, date(2026, 11, 9))) == 1
+    rows = sorted(repo.list_alerts(conn), key=lambda a: a["id"])
+    assert [a["rule"] for a in rows] == ["drawdown:2026-11-03", "drawdown:2026-11-06"]
+    assert "-25.00%" in rows[0]["title"] and "-23.08%" in rows[1]["title"]
+
+
+def test_check_schemes_does_not_refresh_market_itself(ctx, conn, monkeypatch):
+    repo.save_scheme(conn, "稳健", {"types": ["债券型"]})
+    monkeypatch.setattr(alerts.screen, "refresh_market", lambda c: pytest.fail("不应在这里同步拉全市场"))
+    monkeypatch.setattr(alerts.screen, "run_scheme", lambda c, i: {
+        "codes": [], "added": [], "removed": [], "ok": True})
+    assert alerts.check_schemes(ctx, TODAY) is True
+
+
+def test_check_schemes_skips_write_after_workspace_switch(ctx, conn, monkeypatch):
+    repo.save_scheme(conn, "稳健", {"types": ["债券型"]})
+    monkeypatch.setattr(alerts.screen, "refresh_market", lambda c: {})
+    original = ctx.workspace_id
+
+    def run(c, sid):
+        c.workspace_id = "another"  # the user switched workspace mid-run
+        return {"codes": ["1"], "added": ["1"], "removed": [], "ok": True}
+
+    monkeypatch.setattr(alerts.screen, "run_scheme", run)
+    try:
+        alerts.check_schemes(ctx, TODAY)
+    finally:
+        ctx.workspace_id = original
+    assert repo.list_alerts(conn) == []

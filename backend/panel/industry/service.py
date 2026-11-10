@@ -1,7 +1,12 @@
-"""行业页：列表与详情，每个子块独立成败（数据块格式）。网络请求都在锁外。"""
+"""行业页：列表与详情，每个子块独立成败（数据块格式）。网络请求都在锁外。
+
+用户在页面上等着，所以每块都有时限（BLOCK_TIMEOUT）、不重试，同花顺锁也只等 THS_WAIT；
+超时的块返回错误块，后台那次请求自己结束（研报整表结束后照样进缓存）。"""
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import timedelta
 
 from panel import clock, net
@@ -15,8 +20,14 @@ REPORT_DAYS = 30
 REPORT_PAGE_SIZE = 100
 REPORT_MAX_PAGES = 15
 REPORT_TTL_S = 6 * 3600
+BLOCK_TIMEOUT = 20.0  # seconds per block on the user-facing endpoints
+THS_WAIT = 10.0  # seconds to wait for the shared THS lock on these endpoints
+TIMEOUT_MESSAGE = "数据源响应超时，稍后重试"
 
-_monotonic = time.monotonic
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="industry")
+
+_monotonic = time.monotonic  # cache clock (tests fake it)
+_monotonic_real = time.monotonic  # block deadlines
 _cache_lock = threading.Lock()
 _list_cache: dict = {}  # {"at": float, "block": dict}
 _reports_cache: dict = {}  # {"at": float, "rows": list[dict]}
@@ -76,16 +87,41 @@ def industry_matches(ths_name: str, report_industry: str) -> bool:
     return a == b or a in b or b in a
 
 
+def _submit(fn):
+    """Run fn on the shared pool with the short THS lock wait."""
+
+    def run():
+        with market_sources.ths_lock_wait(THS_WAIT):
+            return fn()
+
+    return _pool.submit(run)
+
+
+def _wait(future, source, deadline):
+    try:
+        return future.result(timeout=max(0.0, deadline - _monotonic_real()))
+    except FutureTimeout:
+        future.cancel()  # still queued: never start it
+        return _block("error", None, source, TIMEOUT_MESSAGE)
+
+
+def _list_fetch(settings):
+    source = "同花顺行业板块"
+    try:
+        df = fetch_frame(source, lambda: market_sources.fetch_ths_industries(), settings=settings, retries=0)
+        return _ok(_records(df), source)
+    except Exception as e:  # noqa: BLE001
+        return _err(source, e)
+
+
 def list_block(ctx) -> dict:
     with _cache_lock:
         if _list_cache and _monotonic() - _list_cache["at"] < LIST_TTL_S:
             return _list_cache["block"]
-    source = "同花顺行业板块"
-    try:
-        df = fetch_frame(source, lambda: market_sources.fetch_ths_industries(), settings=_settings(ctx), retries=1)
-        block = _ok(_records(df), source)
-    except Exception as e:  # noqa: BLE001
-        return _err(source, e)
+    settings = _settings(ctx)
+    block = _wait(_submit(lambda: _list_fetch(settings)), "同花顺行业板块", _monotonic_real() + BLOCK_TIMEOUT)
+    if block["status"] != "ok":
+        return block
     with _cache_lock:
         _list_cache.update(at=_monotonic(), block=block)
     return block
@@ -97,7 +133,7 @@ def _index_block(name, settings):
         end = clock.today_cn()
         start = end - timedelta(days=INDEX_DAYS)
         df = fetch_frame(
-            source, lambda: industry_sources.fetch_industry_index(name, start, end), settings=settings, retries=1
+            source, lambda: industry_sources.fetch_industry_index(name, start, end), settings=settings, retries=0
         )
         return _ok(_records(df), source)
     except Exception as e:  # noqa: BLE001
@@ -107,7 +143,7 @@ def _index_block(name, settings):
 def _flow_block(name, settings):
     source = "同花顺行业资金流"
     try:
-        df = fetch_frame(source, lambda: market_sources.fetch_ths_fund_flow(), settings=settings, retries=1)
+        df = fetch_frame(source, lambda: market_sources.fetch_ths_fund_flow(), settings=settings, retries=0)
         hit = df[df["name"] == name]
         if hit.empty:
             hit = df[[industry_matches(name, n) for n in df["name"]]]
@@ -136,7 +172,7 @@ def _all_reports(settings) -> tuple[list[dict], str]:
                     begin, end, REPORT_PAGE_SIZE, p, client=client
                 ),
                 settings=settings,
-                retries=1,
+                retries=0,
                 allow_empty=True,
             )
             rows.extend(_records(df))
@@ -160,8 +196,10 @@ def _reports_block(name, settings):
 
 def detail(ctx, name: str) -> dict:
     settings = _settings(ctx)
-    return {
-        "index": _index_block(name, settings),
-        "flow": _flow_block(name, settings),
-        "reports": _reports_block(name, settings),
+    futures = {
+        "index": (_submit(lambda: _index_block(name, settings)), "同花顺行业指数"),
+        "flow": (_submit(lambda: _flow_block(name, settings)), "同花顺行业资金流"),
+        "reports": (_submit(lambda: _reports_block(name, settings)), "东方财富行业研报"),
     }
+    deadline = _monotonic_real() + BLOCK_TIMEOUT
+    return {key: _wait(fut, source, deadline) for key, (fut, source) in futures.items()}

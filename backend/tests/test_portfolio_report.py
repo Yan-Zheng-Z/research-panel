@@ -253,3 +253,31 @@ def test_service_generates_weekly_and_saves_cleaned(ctx, monkeypatch, cn_clock, 
     assert record["status"] == "done" and record["window_start"].startswith("2026-11-02")
     assert record["content"]["signal"]["label"] == "持平"
     assert len(record["sources"]) >= 4 and snapshots == 0
+
+
+def test_weekly_record_drops_numbers_missing_from_sources(ctx, monkeypatch, cn_clock, seven):
+    """Hard rule end to end: a number the model made up never reaches the stored weekly record."""
+    cn_clock.now = NOW
+    _gather(monkeypatch, {"600001": _news("600001", "甲")})
+    model = Model(
+        summary={"headline": "本周组合小幅跑赢", "highlights": ["组合本周收益 4729.5%[1]", "要点二", "要点三"],
+                 "watch": ["下周关注"]},
+        mover="分析：甲公司利润增长 8613 亿元[{n}]",
+    )
+    monkeypatch.setattr(llm_service, "call", model)
+    monkeypatch.setattr(rs.secrets, "get_api_key", lambda ws: "k")
+    monkeypatch.setattr(rs, "load_calendar", lambda conn: Calendar({date.fromisoformat(d) for d in DAYS}))
+    assert rs.generate_in_background(ctx, "2026-11-06", "weekly", "manual") is True
+    deadline = _time.monotonic() + 10
+    while _time.monotonic() < deadline and rs.status(ctx, "2026-11-06", "weekly")["state"] == "running":
+        _time.sleep(0.01)
+    with ctx.lock:
+        record = reports_repo.get(ctx.conn, "2026-11-06", "weekly")
+    assert record["status"] == "done"
+    assert model.scenes.count(pr.MOVER_SCENE) == 1 and pr.SUMMARY_SCENE in model.scenes
+    stored = json.dumps(record["content"], ensure_ascii=False)
+    assert "4729" not in stored and "8613" not in stored
+    texts = [i["text"] for i in record["content"]["highlights"]["items"]]
+    assert texts and "要点二" in " ".join(texts)
+    reason = {m["instrument"]["name"]: m for m in record["content"]["movers"]}["甲"]["reason"]
+    assert reason is not None and reason["text"].startswith("分析：")

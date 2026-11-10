@@ -23,7 +23,7 @@ def test_screen_endpoint(client, ctx):
     _seed(ctx)
     body = client.post("/api/funds/screen", json={"ret_1y_min": 20}).json()
     assert [r["code"] for r in body["rows"]] == ["000001"]
-    assert set(body) == {"rows", "needs_detail", "pending", "status"}
+    assert set(body) == {"rows", "needs_detail", "pending", "status", "data_updated_at", "data_stale"}
     assert client.get("/api/funds/refresh/status").json()["state"] == "idle"
 
 

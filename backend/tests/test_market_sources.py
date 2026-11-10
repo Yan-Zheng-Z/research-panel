@@ -145,3 +145,22 @@ def test_ths_lock_timeout_gives_chinese_error(monkeypatch):
     finally:
         market_sources._THS_LOCK.release()
     assert called == []
+
+
+def test_ths_guard_accepts_shorter_wait(monkeypatch):
+    called = []
+    monkeypatch.setattr(akshare, "stock_board_industry_summary_ths", lambda **kw: called.append(1))
+    market_sources._THS_LOCK.acquire()
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(RuntimeError, match="同花顺接口繁忙"):
+            with market_sources._ths_guard(timeout=0.05):
+                pass
+        with market_sources.ths_lock_wait(0.05):
+            with pytest.raises(RuntimeError, match="同花顺接口繁忙"):
+                market_sources.fetch_ths_industries()
+        assert time.monotonic() - t0 < 2.0
+    finally:
+        market_sources._THS_LOCK.release()
+    assert called == []
+    assert getattr(market_sources._ths_local, "wait", None) is None  # restored after the block

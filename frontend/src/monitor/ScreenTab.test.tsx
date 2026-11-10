@@ -234,3 +234,19 @@ it('一键加入关注', async () => {
     expect(st.calls).toContain('POST /api/watchlist {"kind":"fund","code":"000001","name":"基金一"}'),
   )
 })
+
+it('显示全市场数据更新时间，超过一天提示刷新', async () => {
+  st.screens = [res([row(1)], { data_updated_at: '2026-11-09T15:40:00', data_stale: true })]
+  setup()
+  await userEvent.click(screen.getByRole('button', { name: /^筛\s?选$/ }))
+  expect(await screen.findByText(/数据更新于 11-09 15:40/)).toBeInTheDocument()
+  expect(screen.getByText(/数据已超过一天/)).toBeInTheDocument()
+})
+
+it('数据较新时不提示刷新', async () => {
+  st.screens = [res([row(1)], { data_updated_at: '2026-11-10T15:40:00', data_stale: false })]
+  setup()
+  await userEvent.click(screen.getByRole('button', { name: /^筛\s?选$/ }))
+  expect(await screen.findByText(/数据更新于 11-10 15:40/)).toBeInTheDocument()
+  expect(screen.queryByText(/数据已超过一天/)).toBeNull()
+})

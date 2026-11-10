@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react'
-import { Button, Table } from 'antd'
+import { Button, Spin, Table, Typography } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
 import { api } from '../api/client'
 import type { Block, IndustryDetailData, IndustryIndexRow, IndustryReport } from '../api/types'
 import { Chart } from '../charts/Chart'
-import { pnlColor } from '../format'
+import { fixed as fmt, pnlColor } from '../format'
 import { BlockMeta } from '../monitor/AlertsPanel'
 import { openUrl } from '../archive/stock/util'
 
@@ -19,9 +19,6 @@ export function indexOption(rows: IndustryIndexRow[]): EChartsOption {
   }
 }
 
-const fmt = (v: number | null | undefined, d = 2, s = '') =>
-  v == null || !Number.isFinite(v) ? '—' : `${v.toFixed(d)}${s}`
-
 function Section({ title, block, children }: { title: string; block: Block<unknown>; children: ReactNode }) {
   return (
     <section style={{ marginBottom: 16 }}>
@@ -29,9 +26,9 @@ function Section({ title, block, children }: { title: string; block: Block<unkno
         {title} <BlockMeta block={block} />
       </h4>
       {block.status === 'error' ? (
-        <div style={{ color: '#cf1322' }}>
+        <Typography.Text type="warning">
           {title}暂不可用：{block.error ?? '未知错误'}
-        </div>
+        </Typography.Text>
       ) : (
         children
       )}
@@ -58,8 +55,12 @@ export function IndustryDetail({ name, onBack }: { name: string; onBack: () => v
           AI 行业分析将在第 5 阶段提供
         </span>
       </div>
-      {q.isLoading && <div className="g-muted">加载中…</div>}
-      {q.isError && <div style={{ color: '#cf1322' }}>行业详情请求失败</div>}
+      {q.isLoading && (
+        <div className="g-muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Spin size="small" /> 加载中…
+        </div>
+      )}
+      {q.isError && <Typography.Text type="warning">行业详情请求失败</Typography.Text>}
       {d && (
         <>
           <Section title="指数走势" block={d.index}>

@@ -189,7 +189,7 @@ export function PortfolioTab() {
       <section style={{ marginBottom: 20 }}>
         <h3 style={{ margin: '0 0 8px', display: 'flex', alignItems: 'baseline', gap: 8 }}>
           我的组合
-          <BlockMeta block={portfolio.data} />
+          <BlockMeta block={portfolio.data} staleHint="数据已过期，请先刷新持仓行情" />
         </h3>
         {portfolio.isPending && <Skeleton active paragraph={{ rows: 2 }} />}
         {portfolio.isError && <div style={{ color: '#cf1322' }}>组合数据读取失败：{(portfolio.error as Error).message}</div>}

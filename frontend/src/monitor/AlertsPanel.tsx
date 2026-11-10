@@ -1,17 +1,18 @@
-import { Button } from 'antd'
+import { Button, message } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { AlertsData, Block } from '../api/types'
 import { mdHm } from '../format'
 
-export function BlockMeta({ block }: { block: Block<unknown> | undefined }) {
+/** 数据块的“更新于”；过期时附提示（staleHint 默认是通用文字，各页面可换成自己的做法） */
+export function BlockMeta({ block, staleHint = '数据可能过期' }: { block: Block<unknown> | undefined; staleHint?: string }) {
   if (!block) return null
   return (
     <span className="g-muted" style={{ fontSize: 12, fontWeight: 400 }}>
       更新于 {mdHm(block.fetched_at)}
       {block.stale && (
         <span data-testid="stale-hint" style={{ color: '#d48806', marginLeft: 6 }}>
-          数据已过期，请先刷新持仓行情
+          {staleHint}
         </span>
       )}
     </span>
@@ -30,6 +31,7 @@ export function AlertsPanel() {
     mutationFn: (ids?: number[]) =>
       api('/api/monitor/alerts/read', { method: 'POST', body: JSON.stringify(ids ? { ids } : {}) }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['monitor-alerts'] }),
+    onError: (e) => void message.error(`标为已读失败：${e instanceof Error ? e.message : '请求失败'}`),
   })
   const items = query.data?.data?.items ?? []
   const unread = query.data?.data?.unread ?? 0

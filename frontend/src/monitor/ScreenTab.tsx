@@ -56,9 +56,10 @@ export function ScreenTab({ pollMs = 3000 }: { pollMs?: number }) {
     return c
   }
 
-  // 每个轮询周期都从新的状态开始：丢掉上一周期留下的终态缓存，否则会立刻判定“已结束”
+  // 每个轮询周期都从新的状态开始：清掉上一周期留下的终态缓存，否则会立刻判定“已结束”。
+  // 用 reset 而不是 remove：轮询中手动重筛时查询还挂着观察者，reset 会就地清空并重新拉取
   const startWatch = () => {
-    qc.removeQueries({ queryKey: ['funds-refresh-status'] })
+    void qc.resetQueries({ queryKey: ['funds-refresh-status'] })
     setWatching(true)
   }
 
@@ -220,6 +221,12 @@ export function ScreenTab({ pollMs = 3000 }: { pollMs?: number }) {
               <Progress percent={st.total ? Math.round((st.done / st.total) * 100) : 0} size="small" />
             </>
           )}
+        </div>
+      )}
+
+      {!watching && st?.state === 'done' && st.failed > 0 && (
+        <div data-testid="detail-failed" className="g-muted" style={{ marginBottom: 12 }}>
+          详细指标已算完，其中 {st.failed} 只失败：7 天内不再重试，暂不参与回撤 / 夏普 / 年化条件
         </div>
       )}
 

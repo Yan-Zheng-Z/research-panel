@@ -250,3 +250,38 @@ it('数据较新时不提示刷新', async () => {
   expect(await screen.findByText(/数据更新于 11-10 15:40/)).toBeInTheDocument()
   expect(screen.queryByText(/数据已超过一天/)).toBeNull()
 })
+
+it('详算完成但有失败时显示失败只数', async () => {
+  const doneWithFailures = { state: 'done', done: 10, total: 10, failed: 3, universe_state: 'idle', universe_result: { count: 1 } }
+  st.queue = [running, doneWithFailures]
+  st.screens = [
+    res([row(1, { sharpe: null })], { needs_detail: true, pending: ['000001'] }),
+    res([row(1)], { needs_detail: true, pending: [] }),
+  ]
+  setup()
+  await userEvent.click(screen.getByRole('button', { name: /^筛\s?选$/ }))
+  await waitFor(() => expect(screen.getByText('1.20')).toBeInTheDocument())
+  expect(screen.getByTestId('detail-failed')).toHaveTextContent('3 只失败')
+})
+
+it('轮询中手动重筛：继续轮询到新的终态', async () => {
+  st.queue = [running]
+  st.screens = [
+    res([row(1, { sharpe: null })], { needs_detail: true, pending: ['000001'] }),
+    res([row(1, { sharpe: null })], { needs_detail: true, pending: ['000001'] }),
+    res([row(1, { sharpe: 2.5 })], { needs_detail: true, pending: [] }),
+  ]
+  setup()
+  const btn = () => screen.getByRole('button', { name: /^筛\s?选$/ })
+  await userEvent.click(btn())
+  await waitFor(() => expect(statusCalls()).toBeGreaterThanOrEqual(2)) // 第一轮还在轮询
+  await userEvent.click(btn()) // 手动重筛，仍有待算
+  const before = statusCalls()
+  st.queue = [running, idle]
+  await waitFor(() => expect(screen.getByText('2.50')).toBeInTheDocument())
+  expect(statusCalls() - before).toBeGreaterThanOrEqual(2)
+  expect(screenCalls()).toBe(3)
+  const n = statusCalls()
+  await new Promise((r) => setTimeout(r, 100))
+  expect(statusCalls()).toBe(n)
+})

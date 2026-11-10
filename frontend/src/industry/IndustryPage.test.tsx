@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -70,4 +70,51 @@ it('一块数据失败其余照常', async () => {
   expect(await screen.findByText(/资金流表中没有该行业/)).toBeInTheDocument()
   expect(screen.getByText('半导体周报')).toBeInTheDocument()
   expect(screen.getByTestId('chart')).toBeInTheDocument()
+})
+
+
+function mount() {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <IndustryPage />
+    </QueryClientProvider>,
+  )
+}
+
+it('列表加载中显示转圈', async () => {
+  apiMock.mockImplementation(() => new Promise(() => {}))
+  const { container } = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <IndustryPage />
+    </QueryClientProvider>,
+  )
+  await waitFor(() => expect(container.querySelector('.ant-spin')).not.toBeNull())
+})
+
+it('列表失败时提示并可重试，错误文字不用红色', async () => {
+  apiMock.mockImplementation(async () => blk(null, { status: 'error', error: '连不上', fetched_at: null }))
+  mount()
+  const msg = await screen.findByText(/行业数据暂不可用：连不上/)
+  expect(msg.closest('[style*="207, 19, 34"], [style*="#cf1322"]')).toBeNull()
+  expect(screen.getByText('重试')).toBeInTheDocument()
+})
+
+it('列表为空时提示暂无', async () => {
+  apiMock.mockImplementation(async () => blk([]))
+  mount()
+  expect(await screen.findByText('暂无行业数据')).toBeInTheDocument()
+})
+
+it('过期提示用通用文字', async () => {
+  apiMock.mockImplementation(async () => blk([row('银行', 0.5, 3)], { stale: true }))
+  mount()
+  expect(await screen.findByTestId('stale-hint')).toHaveTextContent('数据可能过期')
+})
+
+it('详情中某块失败的文字不用红色', async () => {
+  detail.flow = blk(null, { status: 'error', error: '资金流表中没有该行业' })
+  setup()
+  await userEvent.click(await screen.findByText('半导体'))
+  const msg = await screen.findByText(/资金流表中没有该行业/)
+  expect(msg.closest('[style*="207, 19, 34"], [style*="#cf1322"]')).toBeNull()
 })

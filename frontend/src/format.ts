@@ -31,6 +31,11 @@ export function mdHm(v: string | null | undefined): string {
   return iso[4] ? `${iso[2]}-${iso[3]} ${iso[4]}:${iso[5]}` : `${iso[2]}-${iso[3]}`
 }
 
+/** 数值保留 d 位小数并加后缀；空值 / 非有限数显示 "—" */
+export function fixed(v: number | null | undefined, d = 2, suffix = ''): string {
+  return v == null || !Number.isFinite(v) ? '—' : `${v.toFixed(d)}${suffix}`
+}
+
 /** 涨跌颜色：红涨绿跌（A 股惯例） */
 export function pnlColor(v: number | string | null | undefined): string | undefined {
   const n = Number(v)

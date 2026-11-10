@@ -1,14 +1,11 @@
 import { useState } from 'react'
-import { Table } from 'antd'
+import { Spin, Table, Typography } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { Block, IndustryRow } from '../api/types'
-import { pnlColor } from '../format'
+import { fixed as fmt, pnlColor } from '../format'
 import { BlockMeta } from '../monitor/AlertsPanel'
 import { IndustryDetail } from './IndustryDetail'
-
-const fmt = (v: number | null | undefined, d = 2, suffix = '') =>
-  v == null || !Number.isFinite(v) ? '—' : `${v.toFixed(d)}${suffix}`
 
 const sorter = (k: 'pct' | 'net_inflow_yi') => (a: IndustryRow, b: IndustryRow) =>
   (a[k] ?? -Infinity) - (b[k] ?? -Infinity)
@@ -34,13 +31,20 @@ export function IndustryPage() {
           AI 行业分析将在第 5 阶段提供
         </span>
       </div>
-      {query.isLoading && <div className="g-muted">加载中…</div>}
-      {(query.isError || block?.status === 'error') && (
-        <div style={{ color: '#cf1322' }}>
-          行业数据暂不可用：{block?.error ?? '请求失败'} <a onClick={() => void query.refetch()}>重试</a>
+      {query.isLoading && (
+        <div className="g-muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Spin size="small" /> 加载中…
         </div>
       )}
-      {block?.status === 'ok' && block.data && (
+      {(query.isError || block?.status === 'error') && (
+        <div>
+          {/* 红色表示上涨，错误提示用警示色 */}
+          <Typography.Text type="warning">行业数据暂不可用：{block?.error ?? '请求失败'}</Typography.Text>{' '}
+          <a onClick={() => void query.refetch()}>重试</a>
+        </div>
+      )}
+      {block?.status === 'ok' && block.data && block.data.length === 0 && <div className="g-muted">暂无行业数据</div>}
+      {block?.status === 'ok' && block.data && block.data.length > 0 && (
         <Table<IndustryRow>
           size="small"
           rowKey="name"

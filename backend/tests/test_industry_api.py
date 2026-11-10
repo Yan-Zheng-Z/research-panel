@@ -263,3 +263,90 @@ def test_industry_user_paths_do_not_retry(client, monkeypatch):
     client.get("/api/industry")
     client.get("/api/industry/半导体")
     assert len(calls) == 4  # one try per block, no retries
+
+
+def _detail_sources(monkeypatch, reports):
+    monkeypatch.setattr(industry_sources, "fetch_industry_index", lambda n, s, e: _index())
+    monkeypatch.setattr(market_sources, "fetch_ths_fund_flow", lambda: _flow())
+    monkeypatch.setattr(industry_sources, "fetch_industry_reports", reports)
+
+
+def test_industry_reports_prefer_exact_over_sibling(client, monkeypatch):
+    _detail_sources(monkeypatch, lambda *a, **k: _reports(["电力", "电力设备", "电力Ⅱ", "电网设备"]))
+    r = client.get("/api/industry/电力").json()
+    assert [x["industry"] for x in r["reports"]["data"]] == ["电力", "电力Ⅱ"]
+    service.clear_caches()
+    _detail_sources(monkeypatch, lambda *a, **k: _reports(["电力设备及新能源", "新能源电力设备综合", "银行"]))
+    r = client.get("/api/industry/电力设备").json()  # no same name: the closest containing name
+    assert [x["industry"] for x in r["reports"]["data"]] == ["电力设备及新能源"]
+
+
+def test_best_industry_matches():
+    m = service.best_matches
+    assert m("半导体", ["半导体", "半导体Ⅱ", "数字芯片设计"]) == {"半导体", "半导体Ⅱ"}
+    assert m("电力", ["电力设备", "电力设备及新能源", "银行"]) == {"电力设备"}
+    assert m("银行", ["电力"]) == set()
+
+
+def test_industry_reports_concurrent_misses_fetch_once(client, monkeypatch):
+    import threading
+
+    gate = threading.Event()
+    pages = []
+
+    def slow(begin, end, page_size=50, page_no=1, client=None):
+        pages.append(page_no)
+        gate.wait(5)
+        return _reports(["半导体"])
+
+    _detail_sources(monkeypatch, slow)
+    settings = {}
+    out = []
+    threads = [threading.Thread(target=lambda: out.append(service._all_reports(settings))) for _ in range(3)]
+    for t in threads:
+        t.start()
+    import time
+
+    time.sleep(0.2)
+    gate.set()
+    for t in threads:
+        t.join(5)
+    assert pages == [1] and len(out) == 3
+
+
+def test_industry_reports_failure_cached_for_a_while(client, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(service, "_monotonic", lambda: now[0])
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(1)
+        raise RuntimeError("连不上")
+
+    _detail_sources(monkeypatch, boom)
+    assert client.get("/api/industry/半导体").json()["reports"]["status"] == "error"
+    assert client.get("/api/industry/银行").json()["reports"]["status"] == "error"
+    assert len(calls) == 1  # the failure is remembered for a few minutes
+    now[0] += service.REPORT_FAIL_TTL_S + 1
+    client.get("/api/industry/半导体")
+    assert len(calls) == 2
+
+
+def test_industry_reports_later_page_failure_keeps_earlier_pages(client, monkeypatch):
+    def fake(begin, end, page_size=50, page_no=1, client=None):
+        if page_no == 3:
+            raise RuntimeError("第三页挂了")
+        return _reports(["半导体"] * page_size)
+
+    _detail_sources(monkeypatch, fake)
+    b = client.get("/api/industry/半导体").json()["reports"]
+    assert b["status"] == "ok" and len(b["data"]) == 200
+    assert b["error"] == "研报只取到前 2 页，其余稍后重试"
+
+
+def test_industry_name_with_slash(client, monkeypatch):
+    seen = []
+    monkeypatch.setattr(service, "detail", lambda ctx, name: seen.append(name) or {})
+    assert client.get("/api/industry/电力%2F新能源").status_code == 200
+    assert client.get("/api/industry/电力/新能源").status_code == 200
+    assert seen == ["电力/新能源", "电力/新能源"]

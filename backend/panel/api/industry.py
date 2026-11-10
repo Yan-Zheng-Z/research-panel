@@ -12,6 +12,6 @@ def industry_list(request: Request):
     return service.list_block(request.app.state.ctx)
 
 
-@router.get("/api/industry/{name}")
+@router.get("/api/industry/{name:path}")  # 行业名可能带 “/”
 def industry_detail(name: str, request: Request):
     return service.detail(request.app.state.ctx, name)

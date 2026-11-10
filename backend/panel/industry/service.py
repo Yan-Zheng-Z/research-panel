@@ -20,6 +20,8 @@ REPORT_DAYS = 30
 REPORT_PAGE_SIZE = 100
 REPORT_MAX_PAGES = 15
 REPORT_TTL_S = 6 * 3600
+REPORT_FAIL_TTL_S = 5 * 60  # a failed / partial report pull is retried after this
+REPORT_SOURCE = "东方财富行业研报"
 BLOCK_TIMEOUT = 20.0  # seconds per block on the user-facing endpoints
 THS_WAIT = 10.0  # seconds to wait for the shared THS lock on these endpoints
 TIMEOUT_MESSAGE = "数据源响应超时，稍后重试"
@@ -30,7 +32,8 @@ _monotonic = time.monotonic  # cache clock (tests fake it)
 _monotonic_real = time.monotonic  # block deadlines
 _cache_lock = threading.Lock()
 _list_cache: dict = {}  # {"at": float, "block": dict}
-_reports_cache: dict = {}  # {"at": float, "rows": list[dict]}
+_reports_cache: dict = {}  # {"at", "rows", "fetched_at", "partial", "failure"}
+_reports_fetch_lock = threading.Lock()  # one report pull at a time; waiters reuse its result
 
 
 def clear_caches() -> None:
@@ -85,6 +88,21 @@ def industry_matches(ths_name: str, report_industry: str) -> bool:
     if not a or not b:
         return False
     return a == b or a in b or b in a
+
+
+def best_matches(name: str, candidates) -> set[str]:
+    """来源里哪些行业名算 ``name``：同名（去掉 Ⅱ/Ⅲ/空白后相同）优先；没有同名时，
+    只取互相包含的名字里长度最接近的，不会把“电力”配到“电力设备”这样的兄弟行业上。"""
+    names = {str(c) for c in candidates if c}
+    target = _norm(name)
+    exact = {c for c in names if c == name or (target and _norm(c) == target)}
+    if exact:
+        return exact
+    near = [c for c in names if industry_matches(name, c)]
+    if not near:
+        return set()
+    gap = min(abs(len(_norm(c)) - len(target)) for c in near)
+    return {c for c in near if abs(len(_norm(c)) - len(target)) == gap}
 
 
 def _submit(fn):
@@ -146,7 +164,7 @@ def _flow_block(name, settings):
         df = fetch_frame(source, lambda: market_sources.fetch_ths_fund_flow(), settings=settings, retries=0)
         hit = df[df["name"] == name]
         if hit.empty:
-            hit = df[[industry_matches(name, n) for n in df["name"]]]
+            hit = df[df["name"].astype(str).isin(best_matches(name, df["name"]))]
             hit = hit.loc[hit["name"].astype(str).str.len().sort_values(kind="stable").index]
         if hit.empty:
             return _block("error", None, source, "资金流表中没有该行业")
@@ -155,43 +173,76 @@ def _flow_block(name, settings):
         return _err(source, e)
 
 
-def _all_reports(settings) -> tuple[list[dict], str]:
-    """近 30 天全部行业研报（整表缓存 6 小时，不在锁内联网）。"""
+def _cached_reports() -> dict | None:
+    """The cached report pull while it is fresh: a complete one for REPORT_TTL_S, a failed
+    or partial one only for REPORT_FAIL_TTL_S (then it is fetched again)."""
     with _cache_lock:
-        if _reports_cache and _monotonic() - _reports_cache["at"] < REPORT_TTL_S:
-            return _reports_cache["rows"], _reports_cache["fetched_at"]
-    source = "东方财富行业研报"
+        if not _reports_cache:
+            return None
+        complete = _reports_cache["failure"] is None and _reports_cache["partial"] is None
+        ttl = REPORT_TTL_S if complete else REPORT_FAIL_TTL_S
+        if _monotonic() - _reports_cache["at"] < ttl:
+            return dict(_reports_cache)
+    return None
+
+
+def _fetch_reports(settings) -> dict:
     end = clock.today_cn()
     begin = end - timedelta(days=REPORT_DAYS)
     rows: list[dict] = []
-    with net.httpx_client(settings) as client:
-        for page in range(1, REPORT_MAX_PAGES + 1):
-            df = fetch_frame(
-                source,
-                lambda p=page: industry_sources.fetch_industry_reports(
-                    begin, end, REPORT_PAGE_SIZE, p, client=client
-                ),
-                settings=settings,
-                retries=0,
-                allow_empty=True,
-            )
-            rows.extend(_records(df))
-            if len(df) < REPORT_PAGE_SIZE:
-                break
-    fetched_at = clock.stamp()
-    with _cache_lock:
-        _reports_cache.update(at=_monotonic(), rows=rows, fetched_at=fetched_at)
-    return rows, fetched_at
+    partial = None
+    try:
+        with net.httpx_client(settings) as client:
+            for page in range(1, REPORT_MAX_PAGES + 1):
+                try:
+                    df = fetch_frame(
+                        REPORT_SOURCE,
+                        lambda p=page: industry_sources.fetch_industry_reports(
+                            begin, end, REPORT_PAGE_SIZE, p, client=client
+                        ),
+                        settings=settings,
+                        retries=0,
+                        allow_empty=True,
+                    )
+                except Exception:  # noqa: BLE001 - later pages: keep what arrived
+                    if page == 1:
+                        raise
+                    partial = f"研报只取到前 {page - 1} 页，其余稍后重试"
+                    break
+                rows.extend(_records(df))
+                if len(df) < REPORT_PAGE_SIZE:
+                    break
+    except Exception as e:  # noqa: BLE001
+        reason = e.reason if isinstance(e, DataUnavailable) else f"{type(e).__name__}: {e}"
+        return {"at": _monotonic(), "rows": [], "fetched_at": None, "partial": None, "failure": reason}
+    return {"at": _monotonic(), "rows": rows, "fetched_at": clock.stamp(), "partial": partial, "failure": None}
+
+
+def _all_reports(settings) -> dict:
+    """近 30 天全部行业研报（整表缓存 6 小时，不在锁内联网）。同时没命中缓存的请求只拉一次；
+    失败（或只取到部分页）记 REPORT_FAIL_TTL_S，期间不再联网。"""
+    hit = _cached_reports()
+    if hit is None:
+        with _reports_fetch_lock:
+            hit = _cached_reports()  # another request may have just filled it
+            if hit is None:
+                hit = _fetch_reports(settings)
+                with _cache_lock:
+                    _reports_cache.clear()
+                    _reports_cache.update(hit)
+    if hit["failure"] is not None:
+        raise DataUnavailable(REPORT_SOURCE, hit["failure"])
+    return hit
 
 
 def _reports_block(name, settings):
-    source = "东方财富行业研报"
     try:
-        rows, fetched_at = _all_reports(settings)
-        data = [r for r in rows if industry_matches(name, r["industry"])]
-        return _block("ok", data, source, None, fetched_at)
+        hit = _all_reports(settings)
+        wanted = best_matches(name, {r["industry"] for r in hit["rows"]})
+        data = [r for r in hit["rows"] if r["industry"] in wanted]
+        return _block("ok", data, REPORT_SOURCE, hit["partial"], hit["fetched_at"])
     except Exception as e:  # noqa: BLE001
-        return _err(source, e)
+        return _err(REPORT_SOURCE, e)
 
 
 def detail(ctx, name: str) -> dict:

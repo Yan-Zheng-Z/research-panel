@@ -17,6 +17,7 @@ from panel.api import instruments as instruments_api
 from panel.api import ledger as ledger_api
 from panel.api import llm as llm_api
 from panel.api import market as market_api
+from panel.api import industry as industry_api
 from panel.api import monitor as monitor_api
 from panel.api import quotes as quotes_api
 from panel.api import reports as reports_api
@@ -41,6 +42,7 @@ def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
     app.include_router(ledger_api.router)
     app.include_router(market_api.router)
     app.include_router(monitor_api.router)
+    app.include_router(industry_api.router)
     app.include_router(funds_api.router)
     app.include_router(archive_api.router)
     app.include_router(briefing_api.router)

@@ -1,0 +1,137 @@
+"""行业页：列表与详情，每个子块独立成败（数据块格式）。网络请求都在锁外。"""
+
+import time
+from datetime import timedelta
+
+from panel import clock, net
+from panel.data import industry_sources, market_sources
+from panel.data.source import DataUnavailable, fetch_frame
+from panel.settings_store import get_all
+
+LIST_TTL_S = 60
+INDEX_DAYS = 365
+REPORT_DAYS = 30
+REPORT_PAGE_SIZE = 100
+REPORT_MAX_PAGES = 3
+
+
+def _block(status, data, source, error=None, fetched_at=None):
+    return {
+        "status": status,
+        "data": data,
+        "fetched_at": fetched_at,
+        "source": source,
+        "error": error,
+        "last_success_at": fetched_at,
+        "stale": False,
+    }
+
+
+def _ok(data, source):
+    return _block("ok", data, source, None, clock.stamp())
+
+
+def _err(source, e):
+    reason = e.reason if isinstance(e, DataUnavailable) else f"{type(e).__name__}: {e}"
+    return _block("error", None, source, reason)
+
+
+def _records(df):
+    out = df.astype(object).where(df.notna(), None)
+    return out.to_dict("records")
+
+
+def _settings(ctx):
+    with ctx.lock:
+        return get_all(ctx.conn)
+
+
+def _norm(name: str) -> str:
+    out = str(name)
+    for ch in ("Ⅰ", "Ⅱ", "Ⅲ", " ", "　"):
+        out = out.replace(ch, "")
+    return out
+
+
+def industry_matches(ths_name: str, report_industry: str) -> bool:
+    """同名优先；其次去掉 Ⅱ/Ⅲ/空白后互相包含。"""
+    if ths_name == report_industry:
+        return True
+    a, b = _norm(ths_name), _norm(report_industry)
+    if not a or not b:
+        return False
+    return a == b or a in b or b in a
+
+
+def list_block(ctx) -> dict:
+    cached = getattr(ctx, "_industry_list_cache", None)
+    if cached and time.monotonic() - cached[0] < LIST_TTL_S:
+        return cached[1]
+    source = "同花顺行业板块"
+    try:
+        df = fetch_frame(source, lambda: market_sources.fetch_ths_industries(), settings=_settings(ctx), retries=1)
+        block = _ok(_records(df), source)
+    except Exception as e:  # noqa: BLE001
+        return _err(source, e)
+    ctx._industry_list_cache = (time.monotonic(), block)
+    return block
+
+
+def _index_block(name, settings):
+    source = "同花顺行业指数"
+    try:
+        end = clock.today_cn()
+        start = end - timedelta(days=INDEX_DAYS)
+        df = fetch_frame(
+            source, lambda: industry_sources.fetch_industry_index(name, start, end), settings=settings, retries=1
+        )
+        return _ok(_records(df), source)
+    except Exception as e:  # noqa: BLE001
+        return _err(source, e)
+
+
+def _flow_block(name, settings):
+    source = "同花顺行业资金流"
+    try:
+        df = fetch_frame(source, lambda: market_sources.fetch_ths_fund_flow(), settings=settings, retries=1)
+        hit = df[df["name"] == name]
+        if hit.empty:
+            hit = df[[industry_matches(name, n) for n in df["name"]]]
+        if hit.empty:
+            return _block("error", None, source, "资金流表中没有该行业")
+        return _ok(_records(hit.head(1))[0], source)
+    except Exception as e:  # noqa: BLE001
+        return _err(source, e)
+
+
+def _reports_block(name, settings):
+    source = "东方财富行业研报"
+    try:
+        end = clock.today_cn()
+        begin = end - timedelta(days=REPORT_DAYS)
+        rows = []
+        for page in range(1, REPORT_MAX_PAGES + 1):
+            df = fetch_frame(
+                source,
+                lambda p=page: industry_sources.fetch_industry_reports(
+                    begin, end, REPORT_PAGE_SIZE, p, client=net.httpx_client(settings)
+                ),
+                settings=settings,
+                retries=1,
+                allow_empty=True,
+            )
+            rows.extend(_records(df))
+            if len(df) < REPORT_PAGE_SIZE:
+                break
+        return _ok([r for r in rows if industry_matches(name, r["industry"])], source)
+    except Exception as e:  # noqa: BLE001
+        return _err(source, e)
+
+
+def detail(ctx, name: str) -> dict:
+    settings = _settings(ctx)
+    return {
+        "index": _index_block(name, settings),
+        "flow": _flow_block(name, settings),
+        "reports": _reports_block(name, settings),
+    }

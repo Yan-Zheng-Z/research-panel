@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Empty, Segmented, Select, Skeleton } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
@@ -13,22 +13,8 @@ import type {
 } from '../api/types'
 import { Chart } from '../charts/Chart'
 import { mdHm, pnlColor } from '../format'
-import { AlertsPanel } from './AlertsPanel'
+import { AlertsPanel, BlockMeta } from './AlertsPanel'
 import { PortfolioReportView } from './PortfolioReportView'
-
-function Meta({ block }: { block: Block<unknown> | undefined }) {
-  if (!block) return null
-  return (
-    <span className="g-muted" style={{ fontSize: 12, fontWeight: 400 }}>
-      更新于 {mdHm(block.fetched_at)}
-      {block.stale && (
-        <span data-testid="stale-hint" style={{ color: '#d48806', marginLeft: 6 }}>
-          数据已过期，请先刷新持仓行情
-        </span>
-      )}
-    </span>
-  )
-}
 
 const wan = (v: number) => (Math.abs(v) >= 10000 ? `${(v / 10000).toFixed(2)} 万` : v.toFixed(2))
 const signed = (v: number) => `${v > 0 ? '+' : ''}${wan(v)}`
@@ -51,15 +37,17 @@ function Card({ label, value, sub, color }: { label: string; value: string; sub?
 
 export function curveOption(series: PortfolioData['series']): EChartsOption {
   const rate = (v: number) => Number(((v - 1) * 100).toFixed(2))
+  const dates = series.points.map((p) => p.date)
+  const bench = new Map(series.benchmark.map((p) => [p.date, p.value]))
   return {
     tooltip: { trigger: 'axis', valueFormatter: (v) => `${v}%` },
     legend: { data: ['组合', '沪深300'], top: 0 },
     grid: { left: 48, right: 16, top: 32, bottom: 28 },
-    xAxis: { type: 'category', data: series.points.map((p) => p.date) },
+    xAxis: { type: 'category', data: dates },
     yAxis: { type: 'value', axisLabel: { formatter: '{value}%' } },
     series: [
       { name: '组合', type: 'line', showSymbol: false, data: series.points.map((p) => rate(p.index)) },
-      { name: '沪深300', type: 'line', showSymbol: false, data: series.benchmark.map((p) => rate(p.value)) },
+      { name: '沪深300', type: 'line', showSymbol: false, data: dates.map((d) => (bench.has(d) ? rate(bench.get(d) as number) : null)) },
     ],
   }
 }
@@ -86,10 +74,12 @@ function exposureOption(rows: ExposureData['rows']): EChartsOption {
 type Kind = 'weekly' | 'monthly'
 type GenStatus = { state: 'idle' | 'running' | 'done' | 'error'; message: string | null }
 
-function PortfolioReports() {
+export function PortfolioReports({ pollMs = 3000 }: { pollMs?: number }) {
   const qc = useQueryClient()
   const [kind, setKind] = useState<Kind>('weekly')
   const [picked, setPicked] = useState<string | null>(null)
+  // 一次生成尝试只属于某个 kind + 日期
+  const [attempt, setAttempt] = useState<{ kind: Kind; day: string } | null>(null)
   const list = useQuery({
     queryKey: ['reports', kind],
     queryFn: () => api<{ days: BriefingDay[] }>(`/api/reports?kind=${kind}`),
@@ -102,20 +92,32 @@ function PortfolioReports() {
     queryFn: () => api<PortfolioReportRecord>(`/api/reports/${kind}/${day}`),
     enabled: Boolean(day),
     retry: false,
-    refetchInterval: (q) => (q.state.data?.status === 'running' ? 4000 : false),
+    refetchInterval: (q) => (q.state.data?.status === 'running' ? pollMs : false),
   })
   const generate = useMutation({
-    mutationFn: () => api<{ started: boolean }>(`/api/reports/${kind}/${day}/generate`, { method: 'POST' }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['report', kind, day] }),
+    mutationFn: ({ k, d }: { k: Kind; d: string }) =>
+      api<{ started: boolean }>(`/api/reports/${k}/${d}/generate`, { method: 'POST' }),
+    onSuccess: (_r, { k, d }) => {
+      qc.removeQueries({ queryKey: ['report-status', k, d] })
+      setAttempt({ kind: k, day: d })
+    },
   })
+  const attemptMatches = attempt !== null && attempt.kind === kind && attempt.day === day
   const status = useQuery({
     queryKey: ['report-status', kind, day],
     queryFn: () => api<GenStatus>(`/api/reports/${kind}/${day}/status`),
-    enabled: Boolean(day) && (generate.isSuccess || record.data?.status === 'running'),
-    refetchInterval: 3000,
+    enabled: Boolean(day) && (attemptMatches || record.data?.status === 'running'),
+    refetchInterval: (q) => (q.state.data && q.state.data.state !== 'running' ? false : pollMs),
     retry: false,
   })
-  const running = record.data?.status === 'running' || status.data?.state === 'running'
+  const finished = status.data !== undefined && status.data.state !== 'running'
+  useEffect(() => {
+    if (!finished) return
+    setAttempt(null)
+    void qc.invalidateQueries({ queryKey: ["report", kind, day] })
+    void qc.invalidateQueries({ queryKey: ["reports", kind] })
+  }, [finished, status.dataUpdatedAt, qc, kind, day])
+  const running = record.data?.status === 'running' || attemptMatches || status.data?.state === 'running'
   const data = record.data
   return (
     <section data-section="reports" style={{ marginBottom: 20 }}>
@@ -156,7 +158,7 @@ function PortfolioReports() {
           generating={running}
           canRegenerate
           generateError={generate.error ? generate.error.message : null}
-          onRegenerate={() => generate.mutate()}
+          onRegenerate={() => day && generate.mutate({ k: kind, d: day })}
         />
       ) : record.isError ? (
         <div style={{ color: '#cf1322' }}>报告读取失败：{(record.error as Error).message}</div>
@@ -187,7 +189,7 @@ export function PortfolioTab() {
       <section style={{ marginBottom: 20 }}>
         <h3 style={{ margin: '0 0 8px', display: 'flex', alignItems: 'baseline', gap: 8 }}>
           我的组合
-          <Meta block={portfolio.data} />
+          <BlockMeta block={portfolio.data} />
         </h3>
         {portfolio.isPending && <Skeleton active paragraph={{ rows: 2 }} />}
         {portfolio.isError && <div style={{ color: '#cf1322' }}>组合数据读取失败：{(portfolio.error as Error).message}</div>}
@@ -229,7 +231,7 @@ export function PortfolioTab() {
       <section style={{ marginBottom: 20 }}>
         <h3 style={{ margin: '0 0 8px', display: 'flex', alignItems: 'baseline', gap: 8 }}>
           行业暴露
-          <Meta block={exposure.data} />
+          <BlockMeta block={exposure.data} />
           {e?.as_of && (
             <span className="g-muted" style={{ fontSize: 12, fontWeight: 400 }}>
               披露日 {e.as_of}

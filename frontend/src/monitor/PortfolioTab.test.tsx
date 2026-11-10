@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { EChartsOption } from 'echarts'
-import { PortfolioTab } from './PortfolioTab'
+import { PortfolioTab, curveOption } from './PortfolioTab'
 import type { ExposureData, PortfolioData } from '../api/types'
 
 const state = vi.hoisted(() => ({
@@ -134,4 +134,23 @@ it('行业暴露列出持仓暂缺的基金', async () => {
   })
   expect(await screen.findByTestId('no-data-hint')).toHaveTextContent('持仓暂缺：某某混合A')
   expect(screen.getByText(/披露日 2026-09-30/)).toBeInTheDocument()
+})
+
+it('基准按日期对齐：缺的日期留空，多出的日期丢弃', () => {
+  const option = curveOption({
+    points: [
+      { date: '2026-11-09', value: 100, cost: 100, pnl: 0, index: 1 },
+      { date: '2026-11-10', value: 105, cost: 100, pnl: 5, index: 1.05 },
+      { date: '2026-11-11', value: 106, cost: 100, pnl: 6, index: 1.06 },
+    ],
+    benchmark: [
+      { date: '2026-11-06', value: 0.9 },
+      { date: '2026-11-10', value: 1.02 },
+    ],
+    missing: [],
+    start: '2026-11-09',
+  })
+  expect((option.xAxis as { data: string[] }).data).toEqual(['2026-11-09', '2026-11-10', '2026-11-11'])
+  const series = option.series as { name: string; data: (number | null)[] }[]
+  expect(series[1].data).toEqual([null, 2, null])
 })

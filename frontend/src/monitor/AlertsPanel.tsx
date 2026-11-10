@@ -9,7 +9,11 @@ export function BlockMeta({ block }: { block: Block<unknown> | undefined }) {
   return (
     <span className="g-muted" style={{ fontSize: 12, fontWeight: 400 }}>
       更新于 {mdHm(block.fetched_at)}
-      {block.stale && <span style={{ color: '#d48806', marginLeft: 6 }}>数据已过期</span>}
+      {block.stale && (
+        <span data-testid="stale-hint" style={{ color: '#d48806', marginLeft: 6 }}>
+          数据已过期，请先刷新持仓行情
+        </span>
+      )}
     </span>
   )
 }

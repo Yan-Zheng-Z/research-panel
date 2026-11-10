@@ -26,6 +26,7 @@ KINDS = ("weekly", "monthly")
 FLAT_PP = 0.5  # 与沪深 300 相差不超过 0.5 个百分点算持平
 MOVERS_EACH = 3
 NO_MENTION = "资料中未提及"
+NO_HOLDINGS = "本期无持仓"
 DEFAULT_COUNT = 3
 DIGEST_LIMIT = 40
 MOVER_NEWS_LIMIT = 8
@@ -215,6 +216,12 @@ def run(
             raise WorkspaceChanged()
         numbers = _series_numbers(ctx.conn, period_start, period_end)
         ranked = _movers(ctx.conn, period_start, period_end)
+        held = any(r.position.quantity > 0 for r in ledger_repo.positions(ctx.conn))
+    if not held and numbers["end_value"] is None:
+        # 本期从头到尾都没有持仓：不取新闻、不调用模型
+        content = empty_content(kind, NO_HOLDINGS)
+        content["period"] = {"start": period_start.isoformat(), "end": period_end.isoformat()}
+        return content
 
     # holdings' news / announcements inside the period (network; never under the lock)
     window = (datetime.combine(period_start, time.min), datetime.combine(period_end, time(23, 59, 59)))

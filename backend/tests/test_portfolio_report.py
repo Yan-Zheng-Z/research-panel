@@ -281,3 +281,50 @@ def test_weekly_record_drops_numbers_missing_from_sources(ctx, monkeypatch, cn_c
     assert texts and "要点二" in " ".join(texts)
     reason = {m["instrument"]["name"]: m for m in record["content"]["movers"]}["甲"]["reason"]
     assert reason is not None and reason["text"].startswith("分析：")
+
+
+def test_holding_without_cached_prices_not_a_mover(ctx, monkeypatch, seven):
+    with ctx.lock:
+        iid = _inst(ctx.conn, "600099", "无价格")
+        ledger.add_tx(ctx.conn, iid, 1, Tx(type="BUY", trade_date=date(2026, 10, 1),
+                                           quantity=Decimal("100"), price=Decimal("10")))
+    _gather(monkeypatch, {})
+    content, _ = _run(ctx, monkeypatch)
+    assert "无价格" not in [m["instrument"]["name"] for m in content["movers"]]
+    assert len(content["movers"]) == 6
+
+
+def test_period_on_holiday_friday_and_weekend_month_end():
+    holiday_friday = Calendar({date(2026, 11, 2), date(2026, 11, 3), date(2026, 11, 4), date(2026, 11, 5)})
+    assert pr.period(holiday_friday, "weekly", date(2026, 11, 5)) == (date(2026, 11, 2), date(2026, 11, 5))
+    assert pr.period(holiday_friday, "weekly", date(2026, 11, 6)) == (date(2026, 11, 2), date(2026, 11, 5))
+    # October 2026 ends on a Saturday: the month closes on Friday the 30th
+    october = Calendar({date(2026, 10, 9), date(2026, 10, 29), date(2026, 10, 30), date(2026, 11, 2)})
+    assert pr.is_period_end(october, "monthly", date(2026, 10, 30))
+    assert not pr.is_period_end(october, "monthly", date(2026, 10, 29))
+    assert pr.period(october, "monthly", date(2026, 10, 31)) == (date(2026, 10, 9), date(2026, 10, 30))
+
+
+def test_empty_portfolio_skips_generation(ctx, monkeypatch):
+    ctx.ensure_connection()
+    monkeypatch.setattr(collect, "gather", lambda *a, **k: pytest.fail("无持仓不取新闻"))
+    content, model = _run(ctx, monkeypatch)
+    assert model.scenes == []
+    assert content["highlights"]["error"] == pr.NO_HOLDINGS
+    assert content["watch"]["error"] == pr.NO_HOLDINGS
+    assert content["movers"] == [] and content["bubbles"] == []
+    assert content["period"] == {"start": "2026-11-02", "end": "2026-11-06"}
+
+
+def test_verification_counts_each_number_once(ctx, monkeypatch, seven):
+    _gather(monkeypatch, {"600001": _news("600001", "甲"), "600007": _news("600007", "庚")})
+    model = Model(summary={"headline": "本周组合收益见[1]", "highlights": ["要点一"], "watch": []},
+                  mover="分析：区间涨跌幅 +10.00%[{n}]")
+    content, _ = _run(ctx, monkeypatch, model=model)
+    reasons = [m["reason"] for m in content["movers"] if m["reason"] and m["reason"]["checks"]]
+    assert reasons  # the mover reasons cite a number
+    per_part = sum(len(r["checks"]) for r in reasons)
+    per_part += sum(len(i.get("checks") or []) for i in content["highlights"]["items"])
+    per_part += sum(len(i.get("checks") or []) for i in content["watch"]["items"])
+    per_part += len((content["headline"] or {}).get("checks") or [])
+    assert content["verification"]["total"] == per_part

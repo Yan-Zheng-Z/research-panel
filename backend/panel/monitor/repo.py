@@ -1,10 +1,15 @@
 """Persistence for monitor alerts, fund screening stats and saved screening schemes."""
 
 import json
+import logging
 import sqlite3
 from datetime import timedelta
 
 from panel import clock
+
+log = logging.getLogger("panel.monitor")
+
+STATS_KEEP_DAYS = 7  # a fund not seen by any refresh this long before the latest one no longer matches
 
 _STAT_FIELDS = (
     "name", "fund_type", "scale_yi", "inception", "managers", "tenure_years",
@@ -51,7 +56,7 @@ def mark_notified(conn, ids) -> None:
     if not ids:
         return
     conn.execute(
-        f"UPDATE alerts SET notified_at=? WHERE id IN ({_marks(ids)})",
+        f"UPDATE alerts SET notified_at=? WHERE id IN ({_marks(ids)}) AND notified_at IS NULL",
         (clock.stamp(), *ids),
     )
     conn.commit()
@@ -93,13 +98,18 @@ def upsert_fund_stats(conn, rows: list[dict]) -> None:
     conn.commit()
 
 
-def update_fund_detail(conn, code, max_dd, sharpe, ann_ret_3y) -> None:
-    conn.execute(
+def update_fund_detail(conn, code, max_dd, sharpe, ann_ret_3y) -> bool:
+    """False (nothing written) when ``code`` has no fund_stats row."""
+    cur = conn.execute(
         "UPDATE fund_stats SET max_dd=COALESCE(?, max_dd), sharpe=COALESCE(?, sharpe),"
         " ann_ret_3y=COALESCE(?, ann_ret_3y), detail_at=? WHERE code=?",
         (max_dd, sharpe, ann_ret_3y, clock.stamp(), code),
     )
     conn.commit()
+    if cur.rowcount == 0:
+        log.info("fund detail for unknown code=%s ignored", code)
+        return False
+    return True
 
 
 def _years_ago(years: float) -> str:
@@ -114,7 +124,13 @@ def _years_ago(years: float) -> str:
 
 
 def query_fund_stats(conn, criteria: dict, limit: int) -> list[dict]:
-    where, args = [], []
+    """Funds matching every given criterion (AND). A missing / None criterion and an empty
+    ``types`` list mean "no filter". Rows whose ``updated_at`` is more than STATS_KEEP_DAYS
+    older than the latest refresh (funds gone from every source) are kept but never match."""
+    where = [
+        "updated_at >= strftime('%Y-%m-%dT%H:%M:%S', (SELECT MAX(updated_at) FROM fund_stats), ?)"
+    ]
+    args: list = [f"-{STATS_KEEP_DAYS} days"]
     if criteria.get("types"):
         # stored types carry a sub-type ("混合型-偏股", "商品（不含QDII）"); the UI sends the family
         parts = []
@@ -138,9 +154,7 @@ def query_fund_stats(conn, criteria: dict, limit: int) -> list[dict]:
     if criteria.get("inception_years_min") is not None:
         where.append("inception <= ?")
         args.append(_years_ago(criteria["inception_years_min"]))
-    sql = "SELECT * FROM fund_stats"
-    if where:
-        sql += " WHERE " + " AND ".join(where)
+    sql = "SELECT * FROM fund_stats WHERE " + " AND ".join(where)
     sql += " ORDER BY ret_1y DESC, code LIMIT ?"
     return [dict(r) for r in conn.execute(sql, (*args, limit)).fetchall()]
 
@@ -157,14 +171,22 @@ def _scheme(row) -> dict:
 
 def save_scheme(conn, name: str, criteria: dict) -> int:
     """Create a scheme, or overwrite the criteria of the one with the same name. Changed
-    criteria drop the stored result, so the next rerun starts a new baseline (no diff)."""
-    conn.execute(
-        "INSERT INTO screen_schemes (name, criteria_json, created_at) VALUES (?, ?, ?)"
-        " ON CONFLICT(name) DO UPDATE SET criteria_json=excluded.criteria_json,"
-        " last_codes_json=CASE WHEN criteria_json=excluded.criteria_json THEN last_codes_json END,"
-        " last_run_at=CASE WHEN criteria_json=excluded.criteria_json THEN last_run_at END",
-        (name, json.dumps(criteria, ensure_ascii=False, sort_keys=True), clock.stamp()),
-    )
+    criteria drop the stored result, so the next rerun starts a new baseline (no diff).
+    Criteria are compared as parsed JSON, so key order of older rows does not matter."""
+    text = json.dumps(criteria, ensure_ascii=False, sort_keys=True)
+    row = conn.execute("SELECT criteria_json FROM screen_schemes WHERE name=?", (name,)).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO screen_schemes (name, criteria_json, created_at) VALUES (?, ?, ?)",
+            (name, text, clock.stamp()),
+        )
+    elif json.loads(row[0]) == json.loads(text):
+        conn.execute("UPDATE screen_schemes SET criteria_json=? WHERE name=?", (text, name))
+    else:
+        conn.execute(
+            "UPDATE screen_schemes SET criteria_json=?, last_codes_json=NULL, last_run_at=NULL WHERE name=?",
+            (text, name),
+        )
     conn.commit()
     return conn.execute("SELECT id FROM screen_schemes WHERE name=?", (name,)).fetchone()[0]
 

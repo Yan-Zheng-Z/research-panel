@@ -30,8 +30,9 @@ _TENURE = re.compile(r"^\s*(?:(\d+)\s*年)?\s*(?:(\d+)\s*天)?\s*$")
 
 
 def _num(series: pd.Series) -> pd.Series:
-    """去掉百分号后转数值；空串/横线变 NaN。"""
-    return pd.to_numeric(series.astype(str).str.strip().str.rstrip("%"), errors="coerce")
+    """去掉百分号和千分位逗号后转数值（"1,234.5" → 1234.5）；空串/横线变 NaN。"""
+    text = series.astype(str).str.strip().str.rstrip("%").str.replace(",", "", regex=False)
+    return pd.to_numeric(text, errors="coerce")
 
 
 def _code(series: pd.Series) -> pd.Series:
@@ -147,8 +148,8 @@ def fetch_scale() -> pd.DataFrame:
         {
             "code": _code(raw["基金代码"]),
             "name": raw["基金简称"].astype(str).str.strip(),
-            "nav": pd.to_numeric(raw["单位净值"], errors="coerce"),
-            "shares": pd.to_numeric(raw["最近总份额"], errors="coerce"),
+            "nav": _num(raw["单位净值"]),
+            "shares": _num(raw["最近总份额"]),
             "inception": inception.astype(object).where(inception.notna(), None),
             "managers": raw["基金经理"].fillna("").astype(str).str.strip(),
         }

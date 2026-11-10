@@ -5,7 +5,7 @@ None values skipped). Returns are fractions (0.1 = 10 %), dates ISO strings.
 """
 
 from bisect import bisect_right
-from datetime import date
+from datetime import date, datetime
 
 import numpy as np
 
@@ -14,12 +14,16 @@ from panel.archive.metrics import TRADING_DAYS, _minus_months
 STYLE_MIN_WEEKS = 26
 STYLE_WEEKS_PER_YEAR = 52
 STYLE_YEARS = 3
+MAX_WEEK_GAP_DAYS = 10
 START_TOLERANCE_DAYS = 7
 SCALE_MIN_DAYS = 20
 SCALE_NAMES = ("小规模", "中规模", "大规模")
 
 
 def _d(x) -> date:
+    """Plain ``date`` (datetime / pandas Timestamp lose their time part)."""
+    if isinstance(x, datetime):
+        return x.date()
     return x if isinstance(x, date) else date.fromisoformat(str(x)[:10])
 
 
@@ -119,7 +123,8 @@ def _weekly(pts) -> dict[tuple[int, int], float]:
 def style_exposure(series, indices: dict) -> dict | None:
     """OLS of weekly fund return on weekly index returns (+ intercept), Q69.
 
-    Uses the last 3 years of aligned weeks; fewer than 26 weekly returns -> None.
+    Uses the last 3 years of aligned weeks; only pairs of consecutive weeks (Mondays at most
+    MAX_WEEK_GAP_DAYS apart) count as weekly returns; fewer than 26 of them -> None.
     """
     fpts = _pts(series)
     if not fpts or not indices:
@@ -127,12 +132,15 @@ def style_exposure(series, indices: dict) -> dict | None:
     weeks = [_weekly(fpts)] + [_weekly(_pts(s)) for s in indices.values()]
     common = sorted(set.intersection(*(set(w) for w in weeks)))
     common = common[-(STYLE_YEARS * STYLE_WEEKS_PER_YEAR + 1):]
-    if len(common) - 1 < STYLE_MIN_WEEKS:
+    mondays = [date.fromisocalendar(y, w, 1) for y, w in common]
+    pairs = [i for i in range(len(common) - 1) if (mondays[i + 1] - mondays[i]).days <= MAX_WEEK_GAP_DAYS]
+    if len(pairs) < STYLE_MIN_WEEKS:
         return None
     mat = np.array([[w[k] for k in common] for w in weeks], dtype=float)
     if (mat <= 0).any():
         return None
-    rets = mat[:, 1:] / mat[:, :-1] - 1
+    idx = np.array(pairs)
+    rets = mat[:, idx + 1] / mat[:, idx] - 1
     y, x = rets[0], rets[1:].T
     n = len(y)
     design = np.column_stack([np.ones(n), x])
@@ -229,7 +237,15 @@ def excess_by_scale(series, benchmark, scale_points: list[dict]) -> list[dict] |
 
 
 def holding_overlap(a: list[dict], b: list[dict]) -> float:
-    """Sum of min(weight) over common codes; weights and result in percent."""
-    wb = {r["code"]: float(r["weight"]) for r in b if r.get("weight") is not None}
-    return sum(min(float(r["weight"]), wb[r["code"]])
-               for r in a if r.get("weight") is not None and r["code"] in wb)
+    """Sum of min(weight) over common codes; weights and result in percent.
+    A code listed twice counts once (its first weight)."""
+
+    def weights(rows):
+        out: dict[str, float] = {}
+        for r in rows:
+            if r.get("weight") is not None:
+                out.setdefault(r["code"], float(r["weight"]))
+        return out
+
+    wa, wb = weights(a), weights(b)
+    return sum(min(v, wb[c]) for c, v in wa.items() if c in wb)

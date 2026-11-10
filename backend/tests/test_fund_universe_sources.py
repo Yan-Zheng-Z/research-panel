@@ -157,3 +157,86 @@ def test_missing_codes_dropped_and_inception_none(monkeypatch):
     ranks.loc[0, "基金代码"] = None
     monkeypatch.setattr(akshare, "fund_open_fund_rank_em", lambda **kw: ranks)
     assert list(src.fetch_open_rank()["code"]) == ["021179"]
+
+
+def test_comma_formatted_numbers_parse(monkeypatch):
+    raw = _frame("fund_open_rank.csv").head(1)
+    raw.loc[0, "单位净值"] = "1,234.5"
+    raw.loc[0, "近1年"] = "1,050.25%"
+    monkeypatch.setattr(akshare, "fund_open_fund_rank_em", lambda **kw: raw)
+    df = src.fetch_open_rank()
+    assert df.loc[0, "nav"] == 1234.5 and df.loc[0, "ret_1y"] == 1050.25
+
+    scale = pd.DataFrame({"基金代码": ["000001"], "基金简称": ["甲"], "单位净值": ["1,000.5"],
+                          "最近总份额": ["200,000,000"], "成立日期": ["2020-01-01"], "基金经理": ["A"]})
+    monkeypatch.setattr(akshare, "fund_scale_open_sina", lambda symbol: scale.copy())
+    out = src.fetch_scale()
+    assert out.iloc[0]["nav"] == 1000.5 and out.iloc[0]["shares"] == 2e8
+    assert out.iloc[0]["scale_yi"] == pytest.approx(2001.0)
+
+
+def test_scale_empty_or_missing_columns_raise(monkeypatch):
+    monkeypatch.setattr(akshare, "fund_scale_open_sina", lambda symbol: pd.DataFrame())
+    with pytest.raises(ValueError):
+        src.fetch_scale()
+    monkeypatch.setattr(akshare, "fund_scale_open_sina",
+                        lambda symbol: _frame("fund_scale_sina.csv").drop(columns=["最近总份额"]))
+    with pytest.raises(ValueError):
+        src.fetch_scale()
+
+
+def test_manager_empty_or_missing_columns_raise(monkeypatch):
+    monkeypatch.setattr(akshare, "fund_manager_em", lambda **kw: pd.DataFrame())
+    with pytest.raises(ValueError):
+        src.fetch_manager_tenure()
+    monkeypatch.setattr(akshare, "fund_manager_em",
+                        lambda **kw: _frame("fund_manager_table.csv").drop(columns=["累计从业时间"]))
+    with pytest.raises(ValueError):
+        src.fetch_manager_tenure()
+
+
+class _Resp:
+    def __init__(self, text):
+        self.text = text
+
+    def raise_for_status(self):
+        pass
+
+
+def _stub_get(monkeypatch, text):
+    calls = []
+
+    def fake_get(url, params=None, timeout=None):
+        calls.append({"url": url, "params": params, "timeout": timeout})
+        return _Resp(text)
+
+    monkeypatch.setattr(src.requests, "get", fake_get)
+    return calls
+
+
+def test_sina_page_params_and_jsonp(monkeypatch):
+    body = (  # Sina wraps the object as callback(({...})) behind a script comment
+        "/*<script>location.href='//sina.com';</script>*/\n"
+        "IO.XSRV2.CallbackList['J2cW8KXheoWKdSHc'](({total_num:\"2\",data:["
+        "{symbol:\"000001\",sname:\"甲\",dwjz:\"1.5\",zmjgm:\"9\",zjzfe:\"100\",clrq:\"2020-01-01\","
+        "jjjl:\"A\",jzrq:\"2026-11-10\",extra:\"x\"}]}))"
+    )
+    calls = _stub_get(monkeypatch, body)
+    df = src._sina_page("1", 3)
+    assert calls[0]["url"] == src._SINA_URL and calls[0]["timeout"] == 60
+    assert calls[0]["params"] == {"page": "3", "num": str(src._SINA_PAGE_SIZE), "sort": "zmjgm", "asc": "0",
+                                  "ccode": "", "type2": "1", "type3": ""}
+    assert list(df.columns) == list(src._SINA_RENAME.values())
+    assert df.iloc[0]["基金代码"] == "000001" and df.iloc[0]["基金经理"] == "A"
+
+
+def test_sina_page_empty_page(monkeypatch):
+    _stub_get(monkeypatch, "IO.XSRV2.CallbackList['J2cW8KXheoWKdSHc'](({total_num:\"0\",data:[]}))")
+    df = src._sina_page("1", 2)
+    assert df.empty and list(df.columns) == list(src._SINA_RENAME.values())
+
+
+def test_sina_page_missing_columns_raise(monkeypatch):
+    _stub_get(monkeypatch, "IO.XSRV2.CallbackList['J2cW8KXheoWKdSHc'](({data:[{symbol:\"000001\"}]}))")
+    with pytest.raises(ValueError):
+        src._sina_page("1", 2)

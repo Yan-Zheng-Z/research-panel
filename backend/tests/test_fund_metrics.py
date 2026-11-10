@@ -144,3 +144,54 @@ def test_holding_overlap():
     b = [{"code": "600519", "weight": 6.0}, {"code": "000001", "weight": 8.0}, {"code": "000858", "weight": 4.0}]
     assert m.holding_overlap(a, b) == pytest.approx(11.0)
     assert m.holding_overlap(a, []) == 0.0
+
+
+def test_style_exposure_ignores_returns_across_gaps():
+    rng = np.random.default_rng(3)
+    n = 30
+    ds = _weekly_dates(n)
+    idx = S(zip(ds, _price(rng.normal(0, 0.02, n))))
+    fund_all = list(zip(ds, _price(rng.normal(0, 0.02, n))))
+    fund = S(fund_all[:10] + fund_all[13:])  # three weeks missing: 27 common weeks
+    # 26 pairs, but the one spanning the gap is a 4-week return, not a weekly one -> 25 < 26
+    assert m.style_exposure(fund, {"A": idx}) is None
+    full = m.style_exposure(S(fund_all), {"A": idx})
+    assert full is not None and full["weeks"] == n - 1
+
+
+def test_flat_series_has_zero_drawdown():
+    r = m.drawdown_recovery(S([("2024-01-01", 1.0), ("2024-01-02", 1.0), ("2024-01-03", 1.0)]))
+    assert r["max_dd"] == 0.0
+    assert r["recover_date"] is None and r["recover_days"] is None
+
+
+def test_holding_overlap_dedupes_codes():
+    a = [{"code": "X", "weight": 5.0}, {"code": "X", "weight": 5.0}, {"code": "Y", "weight": 3.0}]
+    b = [{"code": "X", "weight": 10.0}, {"code": "Y", "weight": None}]
+    assert m.holding_overlap(a, b) == pytest.approx(5.0)
+    assert m.holding_overlap([], b) == 0
+
+
+def test_dates_normalised_to_date():
+    from datetime import datetime
+
+    import pandas as pd
+
+    assert type(m._d(datetime(2024, 1, 2, 15, 0))) is date
+    assert type(m._d(pd.Timestamp("2024-01-02"))) is date
+    assert m._d("2024-01-02 00:00:00") == date(2024, 1, 2)
+    mixed = [{"date": date(2024, 1, 1), "value": 2.0}, {"date": datetime(2024, 1, 2, 15), "value": 1.0},
+             {"date": pd.Timestamp("2024-01-03"), "value": 2.0}]
+    r = m.drawdown_recovery(mixed)
+    assert r["max_dd"] == pytest.approx(-0.5) and r["recover_date"] == "2024-01-03"
+
+
+def test_metric_edge_cases():
+    assert m.drawdown_recovery(S([("2024-01-01", 1.0)]))["max_dd"] is None
+    assert m.annualized(S([(date(2023, 1, 1), 0.0), (date(2026, 1, 1), 1.0)]), years=3) is None
+    assert m.crash_periods([]) == []
+    assert m.yearly_excess([], []) == []
+    assert m.style_exposure([], {"A": []}) is None
+    assert m.period_performance(S([("2024-01-05", 1.0)]), [{"start": "2024-01-01", "trough": "2024-01-03"}]) == [
+        {"start": "2024-01-01", "trough": "2024-01-03", "fund_ret": None, "bench_ret": None}
+    ]

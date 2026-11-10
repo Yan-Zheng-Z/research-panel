@@ -4,8 +4,8 @@ import json
 
 from panel import clock
 
-KINDS = ("midday", "close")
-NAMES = {"midday": "午报", "close": "复盘"}
+KINDS = ("midday", "close", "weekly", "monthly")
+NAMES = {"midday": "午报", "close": "复盘", "weekly": "周报", "monthly": "月报"}
 
 
 def _dumps(value) -> str:

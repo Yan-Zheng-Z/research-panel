@@ -76,3 +76,8 @@ def test_snapshots_since_one_per_day_desc(conn):
         ("2026-11-04", {"v": 4}),
         ("2026-11-03", {"v": 33}),
     ]
+
+
+def test_reports_kinds_include_weekly_monthly():
+    assert "weekly" in rr.KINDS and "monthly" in rr.KINDS
+    assert rr.NAMES["weekly"] == "周报" and rr.NAMES["monthly"] == "月报"

@@ -1,4 +1,4 @@
-﻿import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -6,6 +6,8 @@ import { ScreenTab } from './ScreenTab'
 
 const st = vi.hoisted(() => ({
   screens: [] as unknown[],
+  queue: [] as unknown[],
+  search: null as unknown,
   status: { state: 'idle', done: 0, total: 0, failed: 0, universe_state: 'idle', universe_result: { count: 1 } } as unknown,
   schemes: [] as unknown[],
   run: { codes: [], added: [], removed: [], ok: true } as unknown,
@@ -18,7 +20,7 @@ vi.mock('../api/client', () => ({
   api: vi.fn(async (path: string, init?: RequestInit) => {
     st.calls.push(`${init?.method ?? 'GET'} ${path} ${init?.body ?? ''}`.trim())
     if (path === '/api/funds/screen') return st.screens.length > 1 ? st.screens.shift() : st.screens[0]
-    if (path === '/api/funds/refresh/status') return st.status
+    if (path === '/api/funds/refresh/status') return st.queue.length > 1 ? st.queue.shift() : (st.queue[0] ?? st.status)
     if (path === '/api/funds/schemes' && !init?.method) return st.schemes
     if (path === '/api/funds/schemes') {
       const s = { id: 9, name: '高夏普', criteria: { sharpe_min: 1 }, last_run_at: null, last_codes: null }
@@ -27,7 +29,7 @@ vi.mock('../api/client', () => ({
     }
     if (path.endsWith('/run')) return st.run
     if (path.startsWith('/api/instruments/search'))
-      return { items: [{ kind: 'fund', code: '000001', name: '基金一', exchange: null }], source_status: 'ok', message: null }
+      return st.search ?? { items: [{ kind: 'fund', code: '000001', name: '基金一', exchange: null }], source_status: 'ok', message: null }
     if (path === '/api/watchlist') return { ok: true }
     if (path === '/api/funds/compare')
       return {
@@ -63,6 +65,8 @@ function setup() {
 
 beforeEach(() => {
   st.calls = []
+  st.queue = []
+  st.search = null
   st.schemes = []
   st.screens = [res([row(1), row(2)])]
   st.status = { state: 'idle', done: 0, total: 0, failed: 0, universe_state: 'idle', universe_result: { count: 1 } }
@@ -86,8 +90,13 @@ it('详算中显示进度', async () => {
   expect(await screen.findByText(/3 \/ 10/)).toBeInTheDocument()
 })
 
-it('详算结束后自动重筛并停止轮询', async () => {
-  st.status = { state: 'idle', done: 10, total: 10, failed: 0, universe_state: 'idle', universe_result: { count: 1 } }
+const idle = { state: 'idle', done: 10, total: 10, failed: 0, universe_state: 'idle', universe_result: { count: 1 } }
+const running = { state: 'running', done: 3, total: 10, failed: 0, universe_state: 'idle', universe_result: { count: 1 } }
+const statusCalls = () => st.calls.filter((c) => c.includes('refresh/status')).length
+const screenCalls = () => st.calls.filter((c) => c.startsWith('POST /api/funds/screen')).length
+
+it('详算结束后自动重筛一次并停止轮询', async () => {
+  st.queue = [running, idle]
   st.screens = [
     res([row(1, { sharpe: null })], { needs_detail: true, pending: ['000001'] }),
     res([row(1)], { needs_detail: true, pending: [] }),
@@ -95,9 +104,64 @@ it('详算结束后自动重筛并停止轮询', async () => {
   setup()
   await userEvent.click(screen.getByRole('button', { name: /^筛\s?选$/ }))
   await waitFor(() => expect(screen.getByText('1.20')).toBeInTheDocument())
-  const n = st.calls.filter((c) => c.includes('refresh/status')).length
-  await new Promise((r) => setTimeout(r, 120))
-  expect(st.calls.filter((c) => c.includes('refresh/status')).length).toBe(n)
+  const n = statusCalls()
+  await new Promise((r) => setTimeout(r, 100)) // 反向断言：之后不应再有请求
+  expect(statusCalls()).toBe(n)
+  expect(screenCalls()).toBe(2)
+})
+
+it('连续两个详算周期各自轮询到自己的终态并各重筛一次', async () => {
+  st.queue = [running, idle]
+  st.screens = [
+    res([row(1, { sharpe: null })], { needs_detail: true, pending: ['000001'] }),
+    res([row(1)], { needs_detail: true, pending: [] }),
+    res([row(1, { sharpe: null })], { needs_detail: true, pending: ['000001'] }),
+    res([row(1, { sharpe: 2.5 })], { needs_detail: true, pending: [] }),
+  ]
+  setup()
+  const btn = () => screen.getByRole('button', { name: /^筛\s?选$/ })
+  await userEvent.click(btn())
+  await waitFor(() => expect(screen.getByText('1.20')).toBeInTheDocument())
+  const before = statusCalls()
+  st.queue = [running, running, idle]
+  await userEvent.click(btn())
+  await waitFor(() => expect(screen.getByText('2.50')).toBeInTheDocument())
+  expect(statusCalls() - before).toBeGreaterThanOrEqual(3) // 第二周期真的轮询了新状态
+  expect(screenCalls()).toBe(4)
+})
+
+it('卸载后停止轮询', async () => {
+  st.queue = [running]
+  st.screens = [res([row(1, { sharpe: null })], { needs_detail: true, pending: ['000001'] })]
+  const { unmount } = setup()
+  await userEvent.click(screen.getByRole('button', { name: /^筛\s?选$/ }))
+  await waitFor(() => expect(statusCalls()).toBeGreaterThanOrEqual(2))
+  unmount()
+  const n = statusCalls()
+  await new Promise((r) => setTimeout(r, 100))
+  expect(statusCalls()).toBe(n)
+})
+
+it('空值排序永远在最后', async () => {
+  st.screens = [res([row(1, { sharpe: null }), row(2, { sharpe: 1.5 }), row(3, { sharpe: 0.5 })])]
+  setup()
+  await userEvent.click(screen.getByRole('button', { name: /^筛\s?选$/ }))
+  await screen.findByText('基金1')
+  const order = () => screen.getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell')[2].textContent)
+  const head = screen.getByRole('columnheader', { name: /夏普/ })
+  await userEvent.click(head) // 升序
+  expect(order()).toEqual(['基金3', '基金2', '基金1'])
+  await userEvent.click(head) // 降序
+  expect(order()).toEqual(['基金2', '基金3', '基金1'])
+})
+
+it('搜索源不可用时提示原因而不是未找到', async () => {
+  st.search = { items: [], source_status: 'unavailable', message: '搜索源暂不可用' }
+  st.screens = [res([row(1)])]
+  setup()
+  await userEvent.click(screen.getByRole('button', { name: /^筛\s?选$/ }))
+  await userEvent.click(await screen.findByRole('button', { name: '加入关注' }))
+  expect(await screen.findByText('搜索源暂不可用')).toBeInTheDocument()
 })
 
 it('首次为空时提示拉取全市场数据', async () => {
@@ -170,6 +234,3 @@ it('一键加入关注', async () => {
     expect(st.calls).toContain('POST /api/watchlist {"kind":"fund","code":"000001","name":"基金一"}'),
   )
 })
-
-
-

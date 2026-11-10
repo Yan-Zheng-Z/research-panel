@@ -56,7 +56,7 @@ export function CompareView({ codes }: { codes: string[] }) {
           {
             title: '最大回撤',
             dataIndex: 'max_dd',
-            render: (v, r) => (r.error ? <span className="g-muted">{r.error}</span> : num(v, '%')),
+            render: (v, r) => (r.error ? <span className="g-muted">{r.error}</span> : <span style={{ color: pnlColor(v) }}>{num(v, '%')}</span>),
           },
           { title: '修复天数', dataIndex: 'recover_days', render: (v) => (v == null ? '—' : `${v} 天`) },
           { title: '近1年年化', dataIndex: 'ann_1y', render: (v) => <span style={{ color: pnlColor(v) }}>{num(v, '%')}</span> },

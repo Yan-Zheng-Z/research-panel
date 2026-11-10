@@ -56,6 +56,12 @@ export function ScreenTab({ pollMs = 3000 }: { pollMs?: number }) {
     return c
   }
 
+  // 每个轮询周期都从新的状态开始：丢掉上一周期留下的终态缓存，否则会立刻判定“已结束”
+  const startWatch = () => {
+    qc.removeQueries({ queryKey: ['funds-refresh-status'] })
+    setWatching(true)
+  }
+
   const screen = useMutation({
     mutationFn: (c: FundCriteria) => api<FundScreenResult>('/api/funds/screen', { method: 'POST', body: JSON.stringify(c) }),
     onSuccess: (r) => {
@@ -63,7 +69,7 @@ export function ScreenTab({ pollMs = 3000 }: { pollMs?: number }) {
       setChecked((cur) => cur.filter((c) => r.rows.some((x) => x.code === c)))
       if (r.pending.length > 0 && !rerun.current) {
         rerun.current = true
-        setWatching(true)
+        startWatch()
       }
     },
   })
@@ -94,7 +100,7 @@ export function ScreenTab({ pollMs = 3000 }: { pollMs?: number }) {
     mutationFn: () => api<{ started: boolean }>('/api/funds/refresh', { method: 'POST' }),
     onSuccess: () => {
       rerun.current = false
-      setWatching(true)
+      startWatch()
     },
     onError: (e) => void message.error(e instanceof ApiError ? e.message : '启动失败'),
   })
@@ -126,7 +132,7 @@ export function ScreenTab({ pollMs = 3000 }: { pollMs?: number }) {
     mutationFn: async (row: FundStatRow) => {
       const found = await api<SearchResult>('/api/instruments/search?q=' + encodeURIComponent(row.code))
       const hit = found.items.find((h) => h.code === row.code && (h.kind === 'fund' || h.kind === 'etf'))
-      if (!hit) throw new Error('未找到该基金')
+      if (!hit) throw new Error(found.source_status === 'unavailable' ? found.message || '搜索源暂不可用，稍后再试' : '未找到该基金')
       return api('/api/watchlist', { method: 'POST', body: JSON.stringify({ kind: hit.kind, code: hit.code, name: hit.name }) })
     },
     onSuccess: () => {
@@ -144,7 +150,15 @@ export function ScreenTab({ pollMs = 3000 }: { pollMs?: number }) {
     result !== null && result.rows.length === 0 && result.status.universe_state === 'idle' && !result.status.universe_result && !watching
   const detailCell = (fmt: (v: number | null) => ReactNode) => (v: number | null, r: FundStatRow) =>
     v == null && pending.has(r.code) ? <span className="g-muted">计算中</span> : fmt(v)
-  const cmp = (k: keyof FundStatRow) => (a: FundStatRow, b: FundStatRow) => (Number(a[k]) || 0) - (Number(b[k]) || 0)
+  // 空值永远排在最后（升序、降序都是）；antd 降序时会把比较结果取反，所以这里按方向反着给
+  const cmp = (k: keyof FundStatRow) => (a: FundStatRow, b: FundStatRow, order?: string | null) => {
+    const x = a[k] as number | null
+    const y = b[k] as number | null
+    if (x == null && y == null) return 0
+    if (x == null) return order === 'descend' ? -1 : 1
+    if (y == null) return order === 'descend' ? 1 : -1
+    return x - y
+  }
 
   return (
     <div data-testid="screen-tab" style={{ height: '100%', overflow: 'auto', padding: 16, boxSizing: 'border-box' }}>
@@ -253,7 +267,7 @@ export function ScreenTab({ pollMs = 3000 }: { pollMs?: number }) {
               { title: '近1年', dataIndex: 'ret_1y', sorter: cmp('ret_1y'), render: colored },
               { title: '近3年', dataIndex: 'ret_3y', sorter: cmp('ret_3y'), render: colored },
               { title: '3年年化', dataIndex: 'ann_ret_3y', sorter: cmp('ann_ret_3y'), render: detailCell(colored) },
-              { title: '最大回撤', dataIndex: 'max_dd', sorter: cmp('max_dd'), render: detailCell((v) => pct(v)) },
+              { title: '最大回撤', dataIndex: 'max_dd', sorter: cmp('max_dd'), render: detailCell((v) => (v == null ? '—' : <span style={{ color: pnlColor(-v) }}>{`-${v.toFixed(2)}%`}</span>)) },
               { title: '夏普', dataIndex: 'sharpe', sorter: cmp('sharpe'), render: detailCell((v) => plain(v)) },
               { title: '任职(年)', dataIndex: 'tenure_years', sorter: cmp('tenure_years'), render: (v) => plain(v, 1) },
               {

@@ -76,8 +76,8 @@ def _validate_one(key: str, value: Any) -> None:
 
     if key == "refresh.intraday_seconds" and value < 15:
         raise SettingsError(key, "盘中刷新间隔不能小于 15 秒")
-    if key in ("alerts.daily_move_pct", "alerts.drawdown_pct") and value <= 0:
-        raise SettingsError(key, "预警阈值必须大于 0")
+    if key in ("alerts.daily_move_pct", "alerts.drawdown_pct") and not 0 < value <= 100:
+        raise SettingsError(key, "预警阈值必须大于 0 且不超过 100")
     if key in (
         "briefing.time", "report.midday.time", "report.close.time", "report.weekly.time"
     ) and not _TIME_RE.match(value):

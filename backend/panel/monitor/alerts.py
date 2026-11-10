@@ -208,13 +208,16 @@ def flush(ctx) -> int:
     """Hand not-yet-notified alerts to the notifier (outside the lock) and mark them.
     One pending alert -> its own toast; several -> one summary toast. A failed toast stays
     pending and is retried; after MAX_NOTIFY_ATTEMPTS failures it is marked notified.
-    Without a notifier nothing is marked, so alerts stay pending for a later one."""
+    Without a notifier, or with the ``alerts.enabled`` master switch off, nothing is shown
+    or marked, so alerts stay pending for later."""
     notify = _notifier
     if notify is None:
         return 0
     with ctx.lock:
         if ctx.conn is None:
             return 0
+        if not settings_store.get_all(ctx.conn).get("alerts.enabled"):
+            return 0  # master switch off: no toasts; pending ones wait until it is back on
         ws = ctx.workspace_id
         pending = repo.pending_notifications(ctx.conn)
     if not pending:

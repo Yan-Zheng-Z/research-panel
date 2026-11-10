@@ -336,3 +336,68 @@ def test_check_schemes_skips_write_after_workspace_switch(ctx, conn, monkeypatch
     finally:
         ctx.workspace_id = original
     assert repo.list_alerts(conn) == []
+
+
+def test_flush_calls_notifier_outside_lock(ctx, conn):
+    import threading
+
+    repo.add_alert(conn, "a", alerts.NO_INSTRUMENT, DAY, "t1", "b")
+    free = []
+
+    def notify(t, b):  # another thread must be able to take the lock while the toast shows
+        def probe():
+            got = ctx.lock.acquire(timeout=1)
+            free.append(got)
+            if got:
+                ctx.lock.release()
+
+        th = threading.Thread(target=probe)
+        th.start()
+        th.join(2)
+
+    alerts.set_notifier(notify)
+    assert alerts.flush(ctx) == 1
+    assert free == [True]
+
+
+def test_flush_skips_marking_after_workspace_switch(ctx, conn):
+    repo.add_alert(conn, "a", alerts.NO_INSTRUMENT, DAY, "t1", "b")
+    original = ctx.workspace_id
+
+    def notify(t, b):
+        ctx.workspace_id = "another"  # the user switched while the toast was showing
+
+    alerts.set_notifier(notify)
+    try:
+        assert alerts.flush(ctx) == 1
+    finally:
+        ctx.workspace_id = original
+    assert len(repo.pending_notifications(conn)) == 1  # nothing written into the other workspace
+
+
+def test_flush_with_master_switch_off_shows_nothing(ctx, conn):
+    repo.add_alert(conn, "a", alerts.NO_INSTRUMENT, DAY, "t1", "b")
+    settings_store.set_many(conn, {"alerts.enabled": False})
+    got = []
+    alerts.set_notifier(lambda t, b: got.append(t))
+    assert alerts.flush(ctx) == 0 and got == []
+    settings_store.set_many(conn, {"alerts.enabled": True})
+    assert alerts.flush(ctx) == 1 and got == ["t1"]
+
+
+def test_daily_move_for_fund_estimate_and_etf(ctx, conn):
+    f = _inst(conn, "fund", "000001", "某基金")
+    e = _inst(conn, "etf", "510300", "某ETF")
+    _buy(conn, f, price="1")
+    _buy(conn, e, price="4")
+    store.put_block(conn, "fund", "000001", "estimate",
+                    {"estimate": 1.06, "estimate_pct": 6.0, "as_of": f"{DAY} 14:30"}, "t")
+    store.put_block(conn, "etf", "510300", "quote", {"price": 3.8, "change": -0.2, "time": f"{DAY} 10:00:00"}, "t")
+    alerts.check(ctx, TODAY)
+    titles = sorted(a["title"] for a in repo.list_alerts(conn))
+    assert any("某基金" in t and "上涨 6.00%" in t for t in titles)
+    assert any("某ETF" in t and "下跌 5.00%" in t for t in titles)
+
+
+def test_attempts_reset_between_tests():
+    assert alerts._attempts == {}

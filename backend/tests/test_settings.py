@@ -204,5 +204,8 @@ def test_alert_settings_defaults_and_validation(conn):
     for key in ("alerts.daily_move_pct", "alerts.drawdown_pct"):
         with pytest.raises(SettingsError):
             set_many(conn, {key: 0})
+        with pytest.raises(SettingsError):
+            set_many(conn, {key: 100.5})
+        assert set_many(conn, {key: 100})[key] == 100
     with pytest.raises(SettingsError):
         set_many(conn, {"alert.notice.enabled": "yes"})

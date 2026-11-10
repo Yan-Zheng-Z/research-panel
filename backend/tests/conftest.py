@@ -194,6 +194,16 @@ def _clear_deleted_briefings():
 
 
 @pytest.fixture(autouse=True)
+def _reset_alert_attempts():
+    """alerts 的失败重试次数记在模块里；测试之间不能串。"""
+    from panel.monitor import alerts
+
+    alerts._attempts.clear()
+    yield
+    alerts._attempts.clear()
+
+
+@pytest.fixture(autouse=True)
 def _clear_deleted_reports():
     yield
     from panel.briefing import report_service

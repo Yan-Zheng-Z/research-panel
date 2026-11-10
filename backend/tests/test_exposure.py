@@ -95,3 +95,15 @@ def test_merge_same_industry_from_stock_and_fund(conn):
     assert by["食品饮料"]["value"] == 1500.0
     assert by["其他/未披露"]["value"] == 500.0
     assert res["as_of"] == "2026-06-30"
+
+
+def test_weights_over_100_are_scaled_down(conn):
+    _hold(conn, "fund", "000001", "基金A", "1000", "1")
+    _industry(conn, "fund", "000001", [
+        {"industry": "制造业", "weight_pct": 90.0, "as_of": "2026-09-30"},
+        {"industry": "金融业", "weight_pct": 30.0, "as_of": "2026-09-30"},
+    ])
+    res = exposure.industry_exposure(conn, TODAY)
+    assert round(sum(r["value"] for r in res["rows"]), 2) == 1000.0
+    assert "其他/未披露" not in _by(res)
+    assert _by(res)["制造业"]["value"] == 750.0

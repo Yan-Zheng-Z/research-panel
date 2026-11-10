@@ -60,10 +60,10 @@ def industry_exposure(conn, today: date) -> dict:
         else:
             weights, as_of = _fund_weights(conn, inst["kind"], inst["code"])
             if weights:
-                used = 0.0
+                used = sum(w for _, w in weights)
+                scale = 100.0 / used if used > 100 else 1.0  # 合计超过 100% 时等比缩到 100%
                 for name, w in weights:
-                    add(name, value * w / 100)
-                    used += w
+                    add(name, value * w * scale / 100)
                 rest = max(0.0, 100.0 - used)
                 if rest:
                     add(OTHER, value * rest / 100)

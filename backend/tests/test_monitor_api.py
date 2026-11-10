@@ -48,3 +48,20 @@ def test_exposure_endpoint(client, ctx):
     assert set(b) == BLOCK_KEYS and b["status"] == "ok"
     assert b["data"]["rows"][0]["industry"] == "食品饮料"
     assert b["data"]["rows"][0]["pct"] == 1.0
+
+
+def test_block_times_come_from_cache(client, ctx):
+    _setup(ctx)
+    ctx.conn.execute("UPDATE datasets SET fetched_at='2026-01-01T09:00:00' WHERE dataset='kline'")
+    ctx.conn.execute("UPDATE datasets SET fetched_at='2026-02-02T09:00:00' WHERE dataset='profile'")
+    ctx.conn.commit()
+    p = client.get("/api/monitor/portfolio").json()
+    assert p["fetched_at"] == "2026-01-01T09:00:00" == p["last_success_at"]
+    assert p["stale"] is True
+    e = client.get("/api/monitor/exposure").json()
+    assert e["fetched_at"] == "2026-02-02T09:00:00" and e["stale"] is False
+
+
+def test_block_fresh_not_stale(client, ctx):
+    _setup(ctx)
+    assert client.get("/api/monitor/portfolio").json()["stale"] is False

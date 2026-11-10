@@ -2,7 +2,10 @@
 
 from fastapi import APIRouter, Request
 
-from panel.clock import stamp, today_cn
+from datetime import datetime, timedelta
+
+from panel.clock import now_cn, today_cn
+from panel.data import store
 from panel.monitor import exposure, portfolio
 
 router = APIRouter()
@@ -16,16 +19,37 @@ def _iso(o):
     return o.isoformat() if hasattr(o, "isoformat") else o
 
 
-def _block(data) -> dict:
-    now = stamp()
+_PRICE_SETS = {"stock": ("quote", "kline"), "etf": ("quote", "kline"), "fund": ("nav", "estimate")}
+_STALE_DAYS = 3
+
+
+def _oldest(conn, datasets_for) -> str | None:
+    """持仓用到的缓存数据块里最早的 fetched_at；datasets_for(kind) 给出该类标的用到的数据集。"""
+    times = []
+    for c in portfolio.current_values(conn, today_cn()):
+        inst = c["instrument"]
+        for ds in datasets_for(inst["kind"]):
+            blk = store.get_block(conn, inst["kind"], inst["code"], ds)
+            if blk and blk.fetched_at:
+                times.append(blk.fetched_at)
+    return min(times) if times else None
+
+
+def _block(data, fetched_at: str | None, check_stale: bool) -> dict:
+    stale = False
+    if check_stale and fetched_at:
+        try:
+            stale = now_cn() - datetime.fromisoformat(fetched_at) > timedelta(days=_STALE_DAYS)
+        except ValueError:
+            pass
     return {
         "status": "ok",
         "data": _iso(data),
-        "fetched_at": now,
+        "fetched_at": fetched_at,
         "source": "本地缓存",
         "error": None,
-        "last_success_at": now,
-        "stale": False,
+        "last_success_at": fetched_at,
+        "stale": stale,
     }
 
 
@@ -39,7 +63,8 @@ def get_portfolio(request: Request):
             "series": portfolio.daily_series(ctx.conn, today),
             "allocation": portfolio.allocation(ctx.conn, today),
         }
-    return _block(data)
+        fetched = _oldest(ctx.conn, lambda k: _PRICE_SETS.get(k, ()))
+    return _block(data, fetched, True)
 
 
 @router.get("/api/monitor/exposure")
@@ -47,4 +72,5 @@ def get_exposure(request: Request):
     ctx = request.app.state.ctx
     with ctx.lock:
         data = exposure.industry_exposure(ctx.conn, today_cn())
-    return _block(data)
+        fetched = _oldest(ctx.conn, lambda k: ("profile",) if k == "stock" else ("industry",))
+    return _block(data, fetched, False)

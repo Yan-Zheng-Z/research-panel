@@ -119,11 +119,11 @@ def _flow_block(name, settings):
         return _err(source, e)
 
 
-def _all_reports(settings) -> list[dict]:
+def _all_reports(settings) -> tuple[list[dict], str]:
     """近 30 天全部行业研报（整表缓存 6 小时，不在锁内联网）。"""
     with _cache_lock:
         if _reports_cache and _monotonic() - _reports_cache["at"] < REPORT_TTL_S:
-            return _reports_cache["rows"]
+            return _reports_cache["rows"], _reports_cache["fetched_at"]
     source = "东方财富行业研报"
     end = clock.today_cn()
     begin = end - timedelta(days=REPORT_DAYS)
@@ -142,16 +142,18 @@ def _all_reports(settings) -> list[dict]:
             rows.extend(_records(df))
             if len(df) < REPORT_PAGE_SIZE:
                 break
+    fetched_at = clock.stamp()
     with _cache_lock:
-        _reports_cache.update(at=_monotonic(), rows=rows)
-    return rows
+        _reports_cache.update(at=_monotonic(), rows=rows, fetched_at=fetched_at)
+    return rows, fetched_at
 
 
 def _reports_block(name, settings):
     source = "东方财富行业研报"
     try:
-        rows = _all_reports(settings)
-        return _ok([r for r in rows if industry_matches(name, r["industry"])], source)
+        rows, fetched_at = _all_reports(settings)
+        data = [r for r in rows if industry_matches(name, r["industry"])]
+        return _block("ok", data, source, None, fetched_at)
     except Exception as e:  # noqa: BLE001
         return _err(source, e)
 

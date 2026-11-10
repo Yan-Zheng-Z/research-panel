@@ -184,3 +184,16 @@ def test_industry_reports_page_cap_and_cache(client, monkeypatch):
     now[0] += 6 * 3600 + 1
     client.get("/api/industry/银行")
     assert len(pages) == 30
+
+
+def test_industry_cached_reports_keep_real_fetch_time(client, monkeypatch):
+    stamps = iter(["2026-11-10 09:00:00", "2026-11-10 09:00:01", "2026-11-10 09:00:02",
+                   "2026-11-10 09:00:03", "2026-11-10 09:00:04", "2026-11-10 09:00:05"])
+    monkeypatch.setattr(service.clock, "stamp", lambda: next(stamps))
+    monkeypatch.setattr(industry_sources, "fetch_industry_index", lambda n, s, e: _index())
+    monkeypatch.setattr(market_sources, "fetch_ths_fund_flow", lambda: _flow())
+    monkeypatch.setattr(industry_sources, "fetch_industry_reports", lambda *a, **k: _reports(["半导体"]))
+    first = client.get("/api/industry/半导体").json()["reports"]
+    second = client.get("/api/industry/半导体").json()["reports"]
+    assert first["fetched_at"] == second["fetched_at"] == first["last_success_at"]
+    assert second["last_success_at"] == first["fetched_at"]

@@ -121,7 +121,8 @@ def test_same_pdf_from_upload_and_research_is_one_item(ctx, conn):
     # already an attachment: the item references the document, no second copy is stored
     files_dir = _ws_dir(ctx) / "files"
     other = _pdf_text(["Another report about margins and cash flow this year."])
-    doc = docs_repo.save_file(conn, files_dir, iid, "attachment", "附件", "c.pdf", other)
+    with ctx.lock:  # the worker shares ctx.conn; touch it only under the lock
+        doc = docs_repo.save_file(conn, files_dir, iid, "attachment", "附件", "c.pdf", other)
     c = ingest.add_file(ctx, "c.pdf", other, instrument_id=iid, kind="research")
     assert c["duplicate"] is False
     item = lib.get_item(conn, c["item_id"])
@@ -267,3 +268,70 @@ def test_retry_failed_item(ctx, conn, monkeypatch):
     with pytest.raises(ApiError) as e:
         ingest.retry(ctx, 9999)
     assert e.value.status == 404
+
+
+def test_vectors_stored_under_producing_model_not_setting(ctx, conn, monkeypatch):
+    from panel import settings_store
+
+    monkeypatch.setitem(settings_store.DEFAULTS, "library.index_model", "")
+    conn.execute("INSERT INTO settings (key, value_json) VALUES ('library.index_model', '\"other-model\"')")
+    conn.commit()
+    res = ingest.add_file(ctx, "a.txt", TEXT.encode("utf-8"), instrument_id=None)
+    ingest.join_all()
+    assert lib.get_item(conn, res["item_id"])["status"] == "indexed"
+    assert lib.vectors(conn, "other-model")[0] == []
+    ids, _ = lib.vectors(conn, "fake-trigram")
+    assert ids == [c["id"] for c in _chunks(conn, res["item_id"])]
+
+
+def test_bad_dataset_item_fails_and_queue_continues(ctx, conn):
+    _inst(conn)
+    conn.execute(
+        "INSERT INTO datasets (kind, code, dataset, payload_json, fetched_at, source) "
+        "VALUES ('stock','600519','news','{not json','2026-11-11T00:00:00','t')"
+    )
+    conn.commit()
+    bad1, _ = lib.upsert_item(conn, kind="news", title="坏", origin="dataset", origin_ref="malformed")
+    bad2, _ = lib.upsert_item(conn, kind="news", title="坏二", origin="dataset",
+                              origin_ref="stock:600519:news:abcdefabcdef")
+    good = ingest.add_file(ctx, "好.txt", TEXT.encode("utf-8"), instrument_id=None)["item_id"]
+    ingest.enqueue(ctx, bad1)
+    ingest.enqueue(ctx, bad2)
+    ingest.enqueue(ctx, good)
+    ingest.join_all()
+    for b in (bad1, bad2):
+        item = lib.get_item(conn, b)
+        assert item["status"] == "failed" and item["error"]
+        assert "not json" not in item["error"]
+    assert lib.get_item(conn, good)["status"] == "indexed"
+    later = ingest.add_file(ctx, "后.txt", ("后来的" + TEXT).encode("utf-8"), instrument_id=None)
+    ingest.join_all()
+    assert lib.get_item(conn, later["item_id"])["status"] == "indexed"
+
+
+def _encrypted_pdf() -> bytes:
+    from pypdf import PdfReader, PdfWriter
+
+    w = PdfWriter()
+    for p in PdfReader(io.BytesIO(_pdf_text(["Secret page with enough text to count."]))).pages:
+        w.add_page(p)
+    w.encrypt("pw")
+    b = io.BytesIO()
+    w.write(b)
+    return b.getvalue()
+
+
+def test_bad_files_in_batch_fail_with_reason(ctx, conn):
+    bad = {
+        "加密.pdf": _encrypted_pdf(),
+        "空.pdf": b"",
+        "网页.pdf": "<html><body><p>不是PDF</p></body></html>".encode("utf-8"),
+    }
+    ids = {n: ingest.add_file(ctx, n, d, instrument_id=None)["item_id"] for n, d in bad.items()}
+    good = ingest.add_file(ctx, "好.txt", TEXT.encode("utf-8"), instrument_id=None)["item_id"]
+    ingest.join_all()
+    reasons = {n: lib.get_item(conn, i) for n, i in ids.items()}
+    assert reasons["加密.pdf"]["status"] == "failed" and reasons["加密.pdf"]["error"] == "PDF 已加密"
+    assert reasons["空.pdf"]["status"] == "failed" and reasons["空.pdf"]["error"] == "不支持的文件类型"
+    assert reasons["网页.pdf"]["status"] == "failed" and reasons["网页.pdf"]["error"] == "不支持的文件类型"
+    assert lib.get_item(conn, good)["status"] == "indexed"

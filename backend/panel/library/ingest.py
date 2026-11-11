@@ -14,9 +14,7 @@ import threading
 import time
 from collections import deque
 
-from panel import settings_store
 from panel.clock import stamp
-from panel.data import store
 from panel.docs import repo as docs_repo
 from panel.errors import ApiError
 from panel.library import chunk as chunk_mod
@@ -111,12 +109,6 @@ def _strip_ai_sections(html: str) -> str:
         sec.decompose()
     return str(soup)
 
-
-def _index_model(settings: dict, embedder) -> str:
-    name = settings.get("library.index_model")
-    if isinstance(name, str) and name.strip():
-        return name.strip()
-    return embedder.model_id
 
 
 def _reason(e: Exception) -> str:
@@ -415,10 +407,16 @@ def _loader(ctx, ws: str, item: dict):
         path = docs_repo.file_path(_ws_dir(ctx, ws) / "files", doc)
         return lambda: _parse_file(doc["filename"], path.read_bytes())
     if origin == "dataset":
-        kind, code, dataset, digest = item["origin_ref"].split(":", 3)
-        block = store.get_block(ctx.conn, kind, code, dataset)
-        rows = block.data if block is not None and isinstance(block.data, list) else []
-        return lambda: _dataset_blocks(rows, digest)
+        parts = item["origin_ref"].split(":", 3)
+        if len(parts) != 4:
+            raise ParseError("来源记录无效")
+        kind, code, dataset, digest = parts
+        row = ctx.conn.execute(
+            "SELECT payload_json FROM datasets WHERE kind=? AND code=? AND dataset=?",
+            (kind, code, dataset),
+        ).fetchone()
+        payload = row[0] if row else "[]"  # decoded outside the lock
+        return lambda: _dataset_blocks(payload, digest)
     if origin == "note":
         note = docs_repo.get_note(ctx.conn, int(item["origin_ref"]))
         html = note["html"] if note else ""
@@ -433,8 +431,12 @@ def _parse_file(filename: str, data: bytes) -> list:
     return parse_mod.parse(parse_mod.detect_type(filename, data), data)
 
 
-def _dataset_blocks(rows: list, digest: str) -> list:
-    for row in rows:
+def _dataset_blocks(payload: str, digest: str) -> list:
+    try:
+        rows = json.loads(payload)
+    except ValueError:
+        raise ParseError("缓存数据无法解析") from None
+    for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
             continue
         title, when = _row_key(row)
@@ -462,15 +464,17 @@ def _process(ctx, ws: str, item_id: int) -> str:
         item = lib.get_item(ctx.conn, item_id)
         if item is None or item["status"] != "pending":
             return "skipped"
-        settings = settings_store.get_all(ctx.conn)
-        load = _loader(ctx, ws, item)
     try:
+        with ctx.lock:
+            if not _same(ctx, ws):
+                return "stopped"
+            load = _loader(ctx, ws, item)
         blocks = load()
         chunks = chunk_mod.chunk(blocks, title=item["title"])
         if not chunks:
             raise ParseError("未提取到文字")
         embedder = embed.get_embedder()
-        model = _index_model(settings, embedder)
+        model = embedder.model_id  # vectors are labelled with the model that produced them
         vecs = []
         for i in range(0, len(chunks), EMBED_SLICE):
             with ctx.lock:

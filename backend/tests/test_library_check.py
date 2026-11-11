@@ -6,6 +6,7 @@ from panel.library import repo as lib
 from panel.workspaces import workspace_dir
 
 M = "fake-trigram"
+NEW_TEXT = "文档" + chr(10) + "全新内容"  # header + newline + body of the re-ingested chunk
 
 
 def _add(conn, bodies, *, ref, vec=True, model=M, **kw):
@@ -116,3 +117,66 @@ def test_rebuild_rejects_model_without_embedder(ctx, conn):
 
     with pytest.raises(ApiError):
         check.rebuild_vectors(ctx, "some-other-model")
+
+
+def test_rebuild_never_writes_stale_vector_over_reingested_chunk(ctx, conn, monkeypatch):
+    iid, ids = _setup_old(conn)
+    real = embed.get_embedder()
+
+    class Reingest:
+        model_id = real.model_id
+        done = False
+
+        def embed(self, texts):
+            out = real.embed(texts)
+            if not Reingest.done:  # between embedding and writing, the item is re-ingested
+                Reingest.done = True
+                with ctx.lock:
+                    new = lib.replace_chunks(
+                        conn, iid, [{"header": "文档", "body": "全新内容", "block_kind": "text"}])
+                    lib.put_vectors(conn, M, [(new[0], embed.to_blob(real.embed([NEW_TEXT])[0]))])
+            return out
+
+    monkeypatch.setattr(embed, "get_embedder", lambda: Reingest())
+    check.rebuild_vectors(ctx)
+    check.join_rebuild()
+    assert check.rebuild_status(ctx)["state"] == "done"
+    got, mat = lib.vectors(conn, M)
+    assert len(got) == 1
+    want = real.embed([NEW_TEXT])[0]
+    assert abs(float(mat[0] @ want) - 1.0) < 1e-5
+
+
+def test_check_reports_empty_items_and_repair_requeues(ctx, conn, monkeypatch):
+    from panel.library import ingest
+
+    settings_store.set_many(conn, {"library.index_model": M})
+    ok, _ = _add(conn, ["正常"], ref="ok")
+    empty, _ = _add(conn, [], ref="e1")  # indexed, zero chunks, source present
+    gone, _ = _add(conn, [], ref="e2")  # indexed, zero chunks, source missing
+    _touch_raw(ctx, conn, ok)
+    _touch_raw(ctx, conn, empty)
+    rep = check.check(conn, _ws(ctx), M)
+    assert rep["empty_items"] == [empty, gone]
+    queued = []
+    monkeypatch.setattr(ingest, "enqueue", lambda c, i: queued.append(i))
+    out = check.repair(ctx)
+    assert out["requeued"] == [empty] and out["failed_items"] == [gone]
+    assert queued == [empty]
+    assert lib.get_item(conn, empty)["status"] == "pending"
+    assert lib.get_item(conn, gone)["status"] == "failed"
+
+
+def test_repair_reports_model_missing_instead_of_raising(ctx, conn, monkeypatch):
+    _add(conn, ["内容"], ref="a", vec=False)
+    settings_store.set_many(conn, {"library.index_model": M})
+
+    class Missing:
+        model_id = M
+
+        def embed(self, texts):
+            raise embed.ModelMissing("向量模型文件缺失，请重新安装")
+
+    monkeypatch.setattr(embed, "get_embedder", lambda: Missing())
+    out = check.repair(ctx)
+    assert out["vectors_added"] == 0 and out["vectors_error"] == "向量模型文件缺失，请重新安装"

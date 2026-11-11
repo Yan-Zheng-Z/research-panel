@@ -13,7 +13,7 @@ import time
 from panel import settings_store
 from panel.docs import repo as docs_repo
 from panel.errors import ApiError
-from panel.library import embed
+from panel.library import embed, ingest
 from panel.library import repo as lib
 from panel.library.search import index_model
 from panel.workspaces import workspace_dir
@@ -61,6 +61,13 @@ def _missing_files(conn, ws_dir) -> list[int]:
     return out
 
 
+def _empty_items(conn) -> list[int]:
+    """Items marked indexed that hold no chunks at all."""
+    return [r[0] for r in conn.execute(
+        "SELECT id FROM library_items WHERE status='indexed' AND NOT EXISTS "
+        "(SELECT 1 FROM library_chunks c WHERE c.item_id=library_items.id) ORDER BY id")]
+
+
 def _count(conn, sql: str, *args) -> int:
     return conn.execute(sql, args).fetchone()[0]
 
@@ -79,6 +86,7 @@ def check(conn, ws_dir, model: str) -> dict:
             conn, "SELECT COUNT(*) FROM library_fts "
                   "WHERE rowid NOT IN (SELECT id FROM library_chunks)"),
         "missing_files": _missing_files(conn, ws_dir),
+        "empty_items": _empty_items(conn),
     }
 
 
@@ -94,23 +102,28 @@ def _fill_missing(ctx, ws: str, model: str, progress=None) -> int:
     embedder = embed.get_embedder()
     if progress is not None:
         progress["total"] = progress.get("total", 0) + len(rows)
-    pairs: list[tuple[int, bytes]] = []
+    pairs: list[tuple[int, str, bytes]] = []
     for i in range(0, len(rows), SLICE):
         part = rows[i:i + SLICE]
         with ctx.lock:
             if not _same(ctx, ws):
                 raise _WorkspaceChanged
         vecs = embedder.embed([t for _, t in part])
-        pairs.extend((cid, embed.to_blob(v)) for (cid, _), v in zip(part, vecs))
+        pairs.extend((cid, t, embed.to_blob(v)) for (cid, t), v in zip(part, vecs))
         if progress is not None:
             progress["done"] = progress.get("done", 0) + len(part)
     with ctx.lock:
         if not _same(ctx, ws):
             raise _WorkspaceChanged
-        alive = {r[0] for r in ctx.conn.execute("SELECT id FROM library_chunks")}
-        pairs = [p for p in pairs if p[0] in alive]  # a chunk replaced meanwhile is gone
-        lib.put_vectors(ctx.conn, model, pairs)
-    return len(pairs)
+        # chunk ids are reused after a re-ingest: keep a vector only if the chunk still has
+        # the text that was embedded and nothing has stored a vector for it meanwhile
+        current = {r[0]: r[1] + chr(10) + r[2] for r in ctx.conn.execute(
+            "SELECT id, header, body FROM library_chunks "
+            "WHERE NOT EXISTS (SELECT 1 FROM library_vectors v "
+            "WHERE v.chunk_id=library_chunks.id AND v.model=?)", (model,))}
+        keep = [(cid, blob) for cid, text, blob in pairs if current.get(cid) == text]
+        lib.put_vectors(ctx.conn, model, keep)
+    return len(keep)
 
 
 def repair(ctx) -> dict:
@@ -129,8 +142,13 @@ def repair(ctx) -> dict:
         failed = _missing_files(conn, workspace_dir(ctx.data_root, ws))
         for iid in failed:
             lib.set_status(conn, iid, "failed", _MISSING_FILE_REASON)
+        requeued = _empty_items(conn)  # items whose source is gone were just marked failed
+        for iid in requeued:
+            lib.set_status(conn, iid, "pending")
         missing = len(_missing_rows(conn, model))
-    added, skipped = 0, 0
+    for iid in requeued:
+        ingest.enqueue(ctx, iid)
+    added, skipped, error = 0, 0, None
     if missing:
         if model != embed.get_embedder().model_id:
             skipped = missing  # cannot produce vectors for a model that is not installed
@@ -139,8 +157,10 @@ def repair(ctx) -> dict:
                 added = _fill_missing(ctx, ws, model)
             except _WorkspaceChanged:
                 raise ApiError(409, "工作空间已切换，修复已中止") from None
+            except embed.ModelMissing as e:
+                error = str(e)[:100] or "向量模型文件缺失，请重新安装"
     return {"orphans_removed": v + f, "vectors_added": added, "vectors_skipped": skipped,
-            "failed_items": failed}
+            "vectors_error": error, "failed_items": failed, "requeued": requeued}
 
 
 # ---- rebuild ----------------------------------------------------------------------

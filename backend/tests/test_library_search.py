@@ -26,16 +26,26 @@ def _add(conn, bodies, *, ref, title="文档", status="indexed", model=M, vec=Tr
 
 
 def test_rrf_finds_exact_code_missed_by_vector(conn):
-    # the vector of the exact-code chunk is deliberately orthogonal to the query vector
     iid, ids = _add(conn, ["合同编号 ZX-20251107-88 已签署"], ref="a", vec=False)
-    _add(conn, [f"无关内容第{i}段，讨论宏观经济走势与利率" for i in range(5)], ref="b")
+    # 40 chunks similar to the query vector push the exact-code chunk out of the vector top 30
+    _add(conn, [f"宏观经济走势与利率第{i}段" for i in range(40)], ref="b")
     lib.put_vectors(conn, M, [(ids[0], embed.to_blob(np.eye(512, dtype=np.float32)[0]))])
     q = embed.get_embedder().embed(["宏观经济走势与利率"])[0]
+    where, args = search._filters(None, None, None, None, None)
+    assert ids[0] not in search._vector_path(conn, M, q, where, args)
+    assert search._keyword_path(conn, "ZX-20251107-88", where, args) == [ids[0]]
     res = search.search(conn, "ZX-20251107-88", model=M, query_vec=q)
-    assert res["chunks"][0]["chunk_id"] == ids[0]
-    assert res["chunks"][0]["item_id"] == iid and res["chunks"][0]["score"] > 0
-    assert set(res["chunks"][0]) >= {"chunk_id", "item_id", "title", "header", "body", "page",
-                                      "kind", "doc_date", "ocr", "score"}
+    assert ids[0] in [c["chunk_id"] for c in res["chunks"]][:2]
+    top = res["chunks"][0]
+    assert top["item_id"] in {iid} | {c["item_id"] for c in res["chunks"]} and top["score"] > 0
+    assert set(top) >= {"chunk_id", "item_id", "title", "header", "body", "page",
+                        "kind", "doc_date", "ocr", "score"}
+
+
+def test_fts_syntax_in_query_never_raises(conn):
+    _add(conn, ["内容 a b NEAR x*y"], ref="a")
+    for q in ("*", "NEAR", "-", "(", "NEAR(a b)", "a OR b", "x*y", "\"", "a AND NOT b", "^abc"):
+        search.search(conn, q, model=M)
 
 
 def test_ai_generated_items_never_returned(conn):

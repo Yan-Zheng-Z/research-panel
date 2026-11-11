@@ -10,7 +10,7 @@ import type { Instrument } from '../../api/types'
 const loading = { status: 'loading', data: null, fetched_at: null, source: null, error: null, last_success_at: null, stale: false }
 const ok = (data: unknown) => ({ ...loading, status: 'ok', data, fetched_at: '2026-10-30T15:31:00' })
 
-const state = vi.hoisted(() => ({ files: [] as unknown[], downloadError: null as string | null, indexError: false }))
+const state = vi.hoisted(() => ({ files: [] as unknown[], downloadError: null as string | null, indexError: false, libraryDuplicate: false }))
 
 vi.mock('../../api/client', () => {
   class ApiError extends Error {}
@@ -38,6 +38,10 @@ vi.mock('../../api/client', () => {
       if (path.includes('/blocks/profile')) return ok([{ company: 'X', industry: '白酒', market: '主板', listed_date: '2001-08-27', main_business: '酿酒', indices: '' }])
       if (path.includes('/blocks/research'))
         return ok([{ title: '深度报告', rating: '买入', org: '某券商', date: '2026-10-20', pdf_url: 'http://x/a.pdf', industry: '白酒' }])
+      if (path === '/api/library/research') {
+        if (state.libraryDuplicate) return { item_id: 3, duplicate: true }
+        return { item_id: 3, duplicate: false }
+      }
       if (path.endsWith('/research/download')) {
         if (opts?.method === 'POST' && state.downloadError) throw new ApiError(state.downloadError)
         state.files = [{ id: 1, title: '深度报告', source_url: 'http://x/a.pdf' }]
@@ -194,4 +198,21 @@ it('沪深 300 获取失败时显示错误而不是一直等待', async () => {
   expect(await screen.findByText(/沪深 300 获取失败/)).toBeInTheDocument()
   expect(screen.getByText(/指数源超时/)).toBeInTheDocument()
   expect(screen.queryByText('正在获取沪深 300…')).toBeNull()
+})
+
+it('研报行存入资料库', async () => {
+  renderIt(<ResearchTab instrument={stock} />)
+  fireEvent.click(await screen.findByRole('button', { name: '存入资料库' }))
+  expect(await screen.findByText('已存入')).toBeInTheDocument()
+  const call = vi.mocked(api).mock.calls.find((c) => c[0] === '/api/library/research')!
+  expect(JSON.parse((call[1] as { body: string }).body)).toEqual({
+    pdf_url: 'http://x/a.pdf', title: '深度报告', date: '2026-10-20', instrument_id: 1,
+  })
+})
+
+it('研报已在资料库中时提示重复', async () => {
+  state.libraryDuplicate = true
+  renderIt(<ResearchTab instrument={stock} />)
+  fireEvent.click(await screen.findByRole('button', { name: '存入资料库' }))
+  expect(await screen.findByText('已在资料库中')).toBeInTheDocument()
 })

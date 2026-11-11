@@ -56,3 +56,8 @@ async function throwIfNotOk(res: Response): Promise<void> {
     throw new ApiError(res.status, message, field)
   }
 }
+
+/** 上传文件（multipart）；令牌头与 api 相同，Content-Type 交给浏览器生成 boundary */
+export function apiUpload<T>(path: string, form: FormData): Promise<T> {
+  return api<T>(path, { method: 'POST', body: form })
+}

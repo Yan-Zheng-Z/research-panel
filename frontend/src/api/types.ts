@@ -520,3 +520,64 @@ export type IndustryDetailData = {
   flow: Block<IndustryFlow>
   reports: Block<IndustryReport[]>
 }
+
+// ---- 资料库（第 5a 阶段） ----
+
+export type LibraryItem = {
+  id: number
+  kind: string
+  title: string
+  instrument_id: number | null
+  industry: string | null
+  doc_date: string | null
+  source_url: string | null
+  origin: string
+  origin_ref: string
+  ext: string | null
+  size: number | null
+  status: 'pending' | 'indexed' | 'failed'
+  error: string | null
+  ai_generated: number
+  added_at: string
+  indexed_at: string | null
+}
+
+export type LibraryStatus = { state: 'idle' | 'running'; queue: number; current: number | null; done: number; failed: number }
+
+export type LibraryChunk = {
+  chunk_id: number
+  item_id: number
+  title: string
+  header: string
+  body: string
+  page: number | null
+  kind: string
+  doc_date: string | null
+  ocr: boolean
+  score: number
+}
+
+export type LibrarySearchResult = { facts: unknown[]; chunks: LibraryChunk[] }
+
+export type LibraryCheck = {
+  items: number
+  chunks: number
+  vectors: number
+  fts: number
+  missing_vectors: number[]
+  orphan_vectors: number
+  orphan_fts: number
+  missing_files: unknown[]
+  empty_items: number[]
+}
+
+export type LibraryRepair = {
+  orphans_removed: number
+  vectors_added: number
+  vectors_skipped: number
+  vectors_error: string | null
+  failed_items: number[]
+  requeued: number[]
+}
+
+export type LibraryRebuild = { state: 'idle' | 'running' | 'done' | 'error'; done: number; total: number; error: string | null; model: string | null }

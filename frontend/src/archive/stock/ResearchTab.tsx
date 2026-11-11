@@ -6,6 +6,7 @@ import { DataBlock } from '../DataBlock'
 import { useBlock } from '../useBlock'
 import type { Instrument } from '../../api/types'
 import { openUrl } from './util'
+import { SaveToLibraryButton } from '../../library/SaveToLibraryButton'
 
 type Report = { title: string; rating: string; org: string; date: string; pdf_url: string; industry: string }
 type FileItem = { id: number; title: string; source_url: string | null }
@@ -69,6 +70,7 @@ export function ResearchTab({ instrument }: { instrument: Instrument }) {
                           保存到资料
                         </Button>
                       )}
+                      <SaveToLibraryButton pdfUrl={r.pdf_url} title={r.title} date={r.date} instrumentId={id} />
                       {err && <div style={{ color: '#cf1322', fontSize: 12 }}>{err}</div>}
                     </div>
                   )

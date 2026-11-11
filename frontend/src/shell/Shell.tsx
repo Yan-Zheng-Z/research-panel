@@ -14,6 +14,7 @@ import { ArchivePage } from '../archive/ArchivePage'
 import { BriefingPage } from '../briefing/BriefingPage'
 import { MonitorPage } from '../monitor/MonitorPage'
 import { IndustryPage } from '../industry/IndustryPage'
+import { LibraryPage } from '../library/LibraryPage'
 import { useSelection } from '../state/selection'
 import { loadLayout, saveLayout, type Layout } from './layout'
 
@@ -40,8 +41,13 @@ function Splitter({ onDrag }: { onDrag: (dx: number) => void }) {
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
 export function Shell() {
-  const { selected } = useSelection()
-  const [module, setModule] = useState<ModuleId>('archive')
+  const { selected, select } = useSelection()
+  const [module, setModuleRaw] = useState<ModuleId>('archive')
+  const [archiveTab, setArchiveTab] = useState<string | undefined>()
+  const setModule = (m: ModuleId) => {
+    setArchiveTab(undefined)
+    setModuleRaw(m)
+  }
   const [layout, setLayout] = useState<Layout>(loadLayout)
   // 与 WorkspaceSwitcher 共用缓存；切换工作空间时让设置页重新挂载，丢弃未保存的修改
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: () => api<WorkspaceList>('/api/workspaces') })
@@ -82,7 +88,7 @@ export function Shell() {
             <SettingsPage key={currentWs} />
           ) : module === 'archive' ? (
             selected ? (
-              <ArchivePage />
+              <ArchivePage tab={archiveTab} />
             ) : (
               <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}>
                 <Empty description="请在左侧选择一个标的" />
@@ -94,8 +100,16 @@ export function Shell() {
             <IndustryPage />
           ) : module === 'monitor' ? (
             <MonitorPage />
+          ) : module === 'library' ? (
+            <LibraryPage
+              onOpenArchive={(inst, tab) => {
+                select(inst)
+                setArchiveTab(tab)
+                setModuleRaw('archive')
+              }}
+            />
           ) : (
-            <Placeholder phase={active.phase} />
+            <Placeholder phase={active.phase ?? ''} />
           )}
         </main>
         {layout.sidebarCollapsed ? <div className="g-gap" /> : <Splitter onDrag={(dx) => update({ sidebarWidth: clamp(layout.sidebarWidth - dx, 240, 560) })} />}

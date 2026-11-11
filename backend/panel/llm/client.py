@@ -136,7 +136,11 @@ def _parse_non_stream(response: httpx.Response, model: str) -> ChatResult:
     )
 
 
-def _parse_stream(response: httpx.Response, model: str) -> tuple[ChatResult, list[str]]:
+def _parse_stream(
+    response: httpx.Response,
+    model: str,
+    on_live: Callable[[str | None], None] | None = None,
+) -> tuple[ChatResult, list[str]]:
     parts: list[str] = []
     deltas: list[str] = []
     served = model
@@ -160,6 +164,8 @@ def _parse_stream(response: httpx.Response, model: str) -> tuple[ChatResult, lis
                 if isinstance(delta, str) and delta:
                     parts.append(delta)
                     deltas.append(delta)
+                    if on_live is not None:
+                        on_live(delta)
                 if choice.get("finish_reason"):
                     finish_reason = choice["finish_reason"]
             if isinstance(chunk.get("usage"), dict):
@@ -185,12 +191,13 @@ def _request_once(
     model: str,
     timeout_s: float,
     stream: bool,
+    on_live: Callable[[str | None], None] | None = None,
 ) -> tuple[ChatResult, list[str]]:
     if stream:
         with client.stream("POST", url, headers=headers, json=body, timeout=timeout_s) as response:
             if response.status_code >= 400:
                 raise _error_for_status(response.status_code)
-            return _parse_stream(response, model)
+            return _parse_stream(response, model, on_live)
     response = client.post(url, headers=headers, json=body, timeout=timeout_s)
     if response.status_code >= 400:
         raise _error_for_status(response.status_code)
@@ -209,6 +216,7 @@ def chat(
     on_delta: Callable[[str], None] | None = None,
     client: httpx.Client | None = None,
     reasoning_effort: str | None = None,
+    on_live: Callable[[str | None], None] | None = None,
 ) -> ChatResult:
     """Call the configured model, retrying transient failures at most twice.
 
@@ -217,6 +225,10 @@ def chat(
     accepted, so a retried stream never repeats text. Callers must render
     ``ChatResult.text``; the callback may be skipped entirely (for example on a cache
     hit in ``panel.llm.service``).
+
+    ``on_live`` is the real-time feed (Q94): it receives each delta the moment it
+    arrives, and ``None`` when that attempt is void (before a network retry), so a
+    live view can clear what it showed and start over.
     """
     if not net.llm_allowed(settings):
         raise LlmError("disabled")
@@ -225,11 +237,12 @@ def chat(
 
     effective = model or settings.get("llm.default_model") or "deepseek-flash"
     url = f"{str(settings['llm.base_url']).rstrip('/')}/chat/completions"
+    stream = on_delta is not None or on_live is not None
     body: dict = {
         "model": effective,
         "messages": messages,
         "temperature": temperature,
-        "stream": on_delta is not None,
+        "stream": stream,
     }
     if max_tokens is not None:
         body["max_tokens"] = max_tokens
@@ -244,7 +257,7 @@ def chat(
         for attempt in range(MAX_RETRIES + 1):
             try:
                 result, deltas = _request_once(
-                    http, url, headers, body, effective, timeout_s, on_delta is not None
+                    http, url, headers, body, effective, timeout_s, stream, on_live
                 )
             except httpx.TimeoutException:
                 error = LlmError("timeout")
@@ -259,7 +272,7 @@ def chat(
                     " prompt_tokens=%s completion_tokens=%s truncated=%s",
                     effective,
                     result.served_model,
-                    on_delta is not None,
+                    stream,
                     elapsed,
                     result.prompt_tokens,
                     result.completion_tokens,
@@ -284,6 +297,8 @@ def chat(
                 error.kind,
                 RETRY_DELAYS[attempt],
             )
+            if on_live is not None:
+                on_live(None)
             _sleep(RETRY_DELAYS[attempt])
     finally:
         if owns_client:

@@ -102,3 +102,16 @@ def test_unhandled_exception_returns_json_500(ctx):
     with TestClient(app, headers={"X-Panel-Token": "t"}, raise_server_exceptions=False) as c:
         r = c.get("/api/boom")
     assert r.status_code == 500 and r.json() == {"message": "内部错误"}
+
+
+def test_pyproject_lists_every_panel_package():
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    listed = set(tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+                 ["tool"]["setuptools"]["packages"])
+    base = root / "backend"
+    found = {".".join(p.parent.relative_to(base).parts)
+             for p in (base / "panel").rglob("__init__.py") if "__pycache__" not in p.parts}
+    assert found - listed == set()

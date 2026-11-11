@@ -186,6 +186,31 @@ def _smoke_library_models() -> str | None:
     return None
 
 
+def _smoke_library_files() -> str | None:
+    """Render a tiny docx / pdf (fonts, python-docx, fpdf2) and parse them back
+    (python-docx, pypdf); return a failure message naming the check, or None."""
+    from panel.library import export, parse
+
+    want = "营业收入 120 亿元"
+    rendered = {}
+    for kind, render, magic in (("docx", export.to_docx, b"PK"), ("pdf", export.to_pdf, b"%PDF")):
+        try:
+            data = render("资料自检", want, [])
+        except Exception as e:  # noqa: BLE001
+            return f"SMOKE FAIL: export {kind} ({type(e).__name__}: {e})"
+        if not data.startswith(magic):
+            return f"SMOKE FAIL: export {kind} (bad header)"
+        rendered[kind] = data
+    for kind, data in rendered.items():
+        try:
+            text = "\n".join(b.text for b in parse.parse(kind, data, ocr=lambda _img: []))
+        except Exception as e:  # noqa: BLE001
+            return f"SMOKE FAIL: parse {kind} ({type(e).__name__}: {e})"
+        if "120" not in text:
+            return f"SMOKE FAIL: parse {kind} (text mismatch)"
+    return None
+
+
 def smoke() -> int:
     """Start only the backend on a throw-away data root and probe the main APIs."""
     import os
@@ -214,7 +239,7 @@ def smoke() -> int:
                 import akshare  # noqa: F401  (packaged build must bundle it fully)
             except Exception as e:  # noqa: BLE001
                 return _smoke_report(False, f"SMOKE FAIL: akshare import ({e!r})")
-            failed = _smoke_library_models()
+            failed = _smoke_library_models() or _smoke_library_files()
             if failed:
                 return _smoke_report(False, failed)
             root = load_data_root()

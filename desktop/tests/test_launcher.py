@@ -163,3 +163,33 @@ def test_smoke_fails_when_akshare_cannot_import(monkeypatch, capsys):
     monkeypatch.setattr(builtins, "__import__", fake_import)
     assert launcher.main(["--smoke"]) == 1
     assert "SMOKE FAIL: akshare import" in capsys.readouterr().out
+
+
+def test_smoke_checks_export_and_parse(monkeypatch, capsys):
+    from panel.library import export, parse
+
+    calls = []
+    real_parse = parse.parse
+    monkeypatch.setattr(parse, "parse", lambda kind, data, **k: calls.append(kind) or real_parse(kind, data, **k))
+    assert launcher._smoke_library_files() is None
+    assert calls == ["docx", "pdf"]
+
+    def broken(*a, **k):
+        raise RuntimeError("no font")
+
+    monkeypatch.setattr(export, "to_pdf", broken)
+    assert launcher._smoke_library_files().startswith("SMOKE FAIL: export pdf")
+    monkeypatch.undo()
+    monkeypatch.setattr(parse, "parse", lambda kind, data, **k: [])
+    assert launcher._smoke_library_files().startswith("SMOKE FAIL: parse docx")
+
+
+def test_smoke_fails_when_library_files_check_fails(monkeypatch, capsys):
+    def fake_get(url, headers=None, timeout=None):
+        return httpx.Response(200, request=httpx.Request("GET", url))
+
+    handle = _patch_smoke_deps(monkeypatch, fake_get)
+    monkeypatch.setattr(launcher, "_smoke_library_models", lambda: None)
+    monkeypatch.setattr(launcher, "_smoke_library_files", lambda: "SMOKE FAIL: export docx (x)")
+    assert launcher.smoke() == 1
+    assert "SMOKE FAIL: export docx" in capsys.readouterr().out

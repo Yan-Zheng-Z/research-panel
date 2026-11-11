@@ -166,6 +166,7 @@ def call(
                 "（调用方应先用 guard.select_sources 裁剪资料）"
             )
 
+        cached: ChatResult | None = None
         if use_cache:
             row = conn.execute(
                 "SELECT model, text, prompt_tokens, completion_tokens FROM llm_cache WHERE key=?",
@@ -179,9 +180,7 @@ def call(
                     (clock.stamp(), scene, row["model"]),
                 )
                 conn.commit()
-                if on_live is not None:
-                    on_live(row["text"])
-                return ChatResult(
+                cached = ChatResult(
                     text=row["text"],
                     model=effective,
                     served_model=row["model"],
@@ -192,10 +191,15 @@ def call(
                 )
 
         cap = int(settings.get("llm.daily_token_cap", 0))
-        if cap > 0:
+        if cached is None and cap > 0:
             used = usage_totals(conn, clock.today_cn().isoformat())["tokens"]
             if used >= cap:
                 raise LlmError("quota")
+
+    if cached is not None:
+        if on_live is not None:
+            on_live(cached.text)  # 回调可能很慢（推给前端）：放在锁外
+        return cached
 
     def attempt(limit: int) -> tuple[ChatResult, list[str]]:
         deltas: list[str] = []

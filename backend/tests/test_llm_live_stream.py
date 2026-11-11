@@ -140,3 +140,32 @@ def test_no_on_live_kwarg_when_not_requested(monkeypatch, llm_ctx):
     llm_service.call(llm_ctx, "s", [{"role": "user", "content": "a"}], max_tokens=10,
                      input_budget=1000)
     assert "on_live" not in seen
+
+
+def test_cache_hit_live_callback_runs_outside_lock(monkeypatch, llm_ctx):
+    import threading
+
+    monkeypatch.setattr(llm_client, "chat", lambda *a, **k: _result("缓存的回答"))
+    messages = [{"role": "user", "content": "锁外回调"}]
+    llm_service.call(llm_ctx, "s", messages, max_tokens=100, input_budget=1000)
+
+    free: list[bool] = []
+
+    def on_live(text):
+        got = []
+
+        def probe():
+            ok = llm_ctx.lock.acquire(timeout=1)
+            got.append(ok)
+            if ok:
+                llm_ctx.lock.release()
+
+        t = threading.Thread(target=probe)
+        t.start()
+        t.join()
+        free.append(got[0])
+
+    out = llm_service.call(llm_ctx, "s", messages, max_tokens=100, input_budget=1000,
+                           on_live=on_live)
+    assert out.cached is True
+    assert free == [True]

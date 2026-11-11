@@ -87,7 +87,8 @@ def test_unverified_numbers_removed_after_stream(keyed, monkeypatch):
     assert msgs[1]["content"] == done["text"] and msgs[1]["deleted_count"] == 1
     assert msgs[1]["id"] == done["message_id"]
     # the stored sources carry enough to re-check the message later
-    assert any("120 亿元" in (s.get("text") or "") for s in msgs[1]["sources"])
+    assert any("120 亿元" in (s.get("text") or "") for s in msgs[1]["sources"]["sources"])
+    assert msgs[1]["sources"]["omitted"] == 0 and done["omitted"] == 0
 
 
 def test_no_hits_answer_says_insufficient(keyed, monkeypatch):
@@ -173,3 +174,37 @@ def test_ocr_source_flagged_in_citations(keyed, monkeypatch):
     [cite] = out["citations"]
     assert cite["id"] == 1 and cite["ocr"] is True
     assert cite["page"] == 7 and cite["item_id"] == iid and cite["title"] == "扫描年报"
+
+
+def test_omitted_sources_reported(keyed, monkeypatch):
+    with keyed.lock:
+        big = _item(keyed.conn, [f"第{i}段：光伏组件价格" + "很长的资料内容" * 150 for i in range(40)],
+                    ref="big")
+    monkeypatch.setattr(llm_client, "chat", FakeModel("好的。"))
+    cid = _conv(keyed, items=[big])  # 40 chunks, about 28k tokens: more than CHAT_BUDGET
+    out, _ = _ask(keyed, cid, "光伏组件价格")
+    assert out["type"] == "done"
+    assert out["omitted"] > 0
+    with keyed.lock:
+        stored = chat_repo.messages(keyed.conn, cid)[-1]["sources"]
+    assert stored["omitted"] == out["omitted"]
+    assert len(stored["sources"]) + out["omitted"] == 40
+
+
+def test_internal_error_becomes_event(keyed, monkeypatch, caplog):
+    with keyed.lock:
+        _item(keyed.conn, ["营业收入为 120 亿元。"], ref="a")
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("秘密的内部细节")
+
+    monkeypatch.setattr(search, "search_ctx", broken)
+    monkeypatch.setattr(llm_client, "chat", FakeModel())
+    cid = _conv(keyed)
+    with caplog.at_level("DEBUG"):
+        out, events = _ask(keyed, cid, "营业收入")
+    assert events == [out]
+    assert out == {"type": "error", "message": "生成回答时出错，请稍后重试"}
+    assert "秘密的内部细节" not in caplog.text and "营业收入" not in caplog.text
+    with keyed.lock:
+        assert [m["role"] for m in chat_repo.messages(keyed.conn, cid)] == ["user"]

@@ -61,6 +61,7 @@ INSUFFICIENT_TEXT = (
 )
 
 _TURN_ROLES = ("user", "assistant")
+INTERNAL_ERROR = "生成回答时出错，请稍后重试"
 
 
 # ------------------------------------------------------------------ history (Q95)
@@ -213,14 +214,22 @@ def ask(ctx, cid: int, question: str, emit: Callable[[dict], None]) -> dict:
         rows = chat_repo.messages(ctx.conn, cid)
         chat_repo.add_message(ctx.conn, cid, "user", question)
 
+    try:
+        return _answer(ctx, workspace_id, cid, conversation, rows, question, emit)
+    except Exception as exc:  # noqa: BLE001 - 不报 500（Review Focus 5）；只记异常类型
+        log.warning("chat ask error cid=%s type=%s", cid, type(exc).__name__)
+        return fail(INTERNAL_ERROR)
+
+
+def _answer(ctx, workspace_id, cid, conversation, rows, question, emit) -> dict:
     history = _history(ctx, workspace_id, cid, rows)
     budget = CHAT_BUDGET - estimate_tokens(question) - _QUESTION_RESERVE
-    sources, block = chat_context.build(ctx, conversation, question, budget=budget)
+    sources, block, omitted = chat_context.build(ctx, conversation, question, budget=budget)
 
     if not sources and not history:
         # 没有任何资料可依据：不调用模型，直接说明（不编数字）
         emit({"type": "delta", "text": INSUFFICIENT_TEXT})
-        return _finish(ctx, workspace_id, cid, emit, INSUFFICIENT_TEXT, [], 0, None)
+        return _finish(ctx, workspace_id, cid, emit, INSUFFICIENT_TEXT, [], 0, None, omitted)
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -239,13 +248,15 @@ def ask(ctx, cid: int, question: str, emit: Callable[[dict], None]) -> dict:
         )
     except LlmError as exc:
         log.warning("chat ask failed cid=%s kind=%s", cid, exc.kind)
-        return fail(exc.message)
+        event = {"type": "error", "message": exc.message}
+        emit(event)
+        return event
 
     text, deleted = _verified(result.text, sources)
-    return _finish(ctx, workspace_id, cid, emit, text, sources, deleted, result)
+    return _finish(ctx, workspace_id, cid, emit, text, sources, deleted, result, omitted)
 
 
-def _finish(ctx, workspace_id, cid, emit, text, sources, deleted, result) -> dict:
+def _finish(ctx, workspace_id, cid, emit, text, sources, deleted, result, omitted) -> dict:
     cited = {i for i in cited_ids(text) if any(s.id == i for s in sources)}
     citations = [_citation(s) for s in sources if s.id in cited]
     prompt_tokens = result.prompt_tokens if result else None
@@ -261,20 +272,21 @@ def _finish(ctx, workspace_id, cid, emit, text, sources, deleted, result) -> dic
             return event
         message_id = chat_repo.add_message(
             ctx.conn, cid, "assistant", text,
-            sources=_stored_sources(sources, cited),
+            sources={"sources": _stored_sources(sources, cited), "omitted": omitted},
             deleted_count=deleted,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
         )
     log.info(
-        "chat answer cid=%s sources=%d cited=%d deleted=%d cached=%s",
-        cid, len(sources), len(cited), deleted, bool(result and result.cached),
+        "chat answer cid=%s sources=%d omitted=%d cited=%d deleted=%d cached=%s",
+        cid, len(sources), omitted, len(cited), deleted, bool(result and result.cached),
     )
     event = {
         "type": "done",
         "message_id": message_id,
         "text": text,
         "deleted": deleted,
+        "omitted": omitted,
         "citations": citations,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,

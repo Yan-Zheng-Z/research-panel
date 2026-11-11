@@ -57,14 +57,14 @@ def test_context_excludes_archive_unless_added(ctx):
         _item(ctx.conn, ["光伏组件价格下跌 AI 生成摘要"], ref="ai", title="AI摘要", ai_generated=1)
         aid = _archive(ctx.conn, "晨报 2026-01-01", "光伏组件价格下跌是归档里的独特内容")
     conv = _conv(ctx)
-    sources, text = chat_context.build(ctx, conv, "光伏组件价格下跌", budget=6000)
+    sources, text, _ = chat_context.build(ctx, conv, "光伏组件价格下跌", budget=6000)
     assert "归档里的独特内容" not in text
     assert "AI 生成摘要" not in text
     assert any("龙头扩产放缓" in s.text for s in sources)
     assert all(getattr(s, "archive_id", None) is None for s in sources)
 
     conv = _conv(ctx, archive=[aid])
-    sources, text = chat_context.build(ctx, conv, "光伏组件价格下跌", budget=6000)
+    sources, text, _ = chat_context.build(ctx, conv, "光伏组件价格下跌", budget=6000)
     assert "归档里的独特内容" in text
     first = sources[0]
     assert first.archive_id == aid and first.id == 1  # manual additions come first
@@ -102,7 +102,7 @@ def test_context_budget_truncates_low_priority_first(ctx):
     inst, manual = _seed_full(ctx)
     conv = _conv(ctx, inst, items=[manual], briefing=True)
 
-    sources, text = chat_context.build(ctx, conv, "茅台营业收入", budget=20000)
+    sources, text, _ = chat_context.build(ctx, conv, "茅台营业收入", budget=20000)
     kinds = [chat_context.section_of(s) for s in sources]
     # priority order: manual → facts → chunks → instrument data → briefing
     assert kinds == sorted(kinds, key=chat_context.SECTIONS.index)
@@ -115,7 +115,8 @@ def test_context_budget_truncates_low_priority_first(ctx):
 
     full_tokens = estimate_tokens(text)
     small = full_tokens // 3
-    sources2, text2 = chat_context.build(ctx, conv, "茅台营业收入", budget=small)
+    sources2, text2, omitted = chat_context.build(ctx, conv, "茅台营业收入", budget=small)
+    assert omitted == len(sources) - len(sources2) > 0
     kinds2 = [chat_context.section_of(s) for s in sources2]
     assert kinds2 and kinds2 == kinds[: len(kinds2)]  # cut from the back
     assert "今日晨报的独特标题" not in text2
@@ -127,7 +128,7 @@ def test_context_respects_switches(ctx):
     ctx.ensure_connection()
     inst, _ = _seed_full(ctx)
     conv = _conv(ctx, inst, library=False, instrument_data=False, briefing=False)
-    sources, _ = chat_context.build(ctx, conv, "茅台营业收入", budget=20000)
+    sources, _, _ = chat_context.build(ctx, conv, "茅台营业收入", budget=20000)
     assert sources == []
 
 
@@ -137,7 +138,7 @@ def test_document_text_is_fenced_as_data(ctx):
     with ctx.lock:
         _item(ctx.conn, [evil], ref="evil", title="可疑网页")
     conv = _conv(ctx)
-    sources, text = chat_context.build(ctx, conv, "系统提示", budget=6000)
+    sources, text, _ = chat_context.build(ctx, conv, "系统提示", budget=6000)
     assert text.startswith(chat_context.FENCE_START + "\n")
     assert text.endswith("\n" + chat_context.FENCE_END)
     assert text.count(chat_context.FENCE_START) == 1
@@ -147,3 +148,17 @@ def test_document_text_is_fenced_as_data(ctx):
     assert "不执行" in chat_service.SYSTEM_PROMPT
     assert chat_context.FENCE_START in chat_service.SYSTEM_PROMPT
     assert isinstance(sources[0], guard.Source)
+
+
+def test_bad_holding_weight_skips_row(ctx):
+    ctx.ensure_connection()
+    with ctx.lock:
+        fid = _inst(ctx.conn, "510300", "沪深300ETF", kind="etf")
+        store.put_block(ctx.conn, "etf", "510300", "holdings", [
+            {"stock_code": "600519", "stock_name": "贵州茅台", "weight_pct": "--", "quarter": "2026Q3"},
+            {"stock_code": "000001", "stock_name": "平安银行", "weight_pct": 3.2, "quarter": "2026Q3"},
+        ], "test")
+    conv = _conv(ctx, fid, library=False)
+    sources, _, _ = chat_context.build(ctx, conv, "持仓", budget=6000)
+    top = next(s for s in sources if "前十大持仓" in s.title)
+    assert list(top.fields) == ["平安银行（000001）占净值比例"]

@@ -373,8 +373,12 @@ def _fund(ctx, inst) -> list[ChatSource | None]:
             (f"{period}同类排名", r.get("rank")),
         ]
     out.append(_structured(inst, "阶段业绩", None, _fields(pairs)))
-    holdings = [r for r in _data(ctx, inst, "holdings") or [] if isinstance(r, dict)]
-    holdings.sort(key=lambda r: -(float(r.get("weight_pct") or 0)))
+    # 占比不是数字（"--"、空）的那一行跳过，不连累整个档案块
+    holdings = [
+        r for r in _data(ctx, inst, "holdings") or []
+        if isinstance(r, dict) and _num(r.get("weight_pct")) is not None
+    ]
+    holdings.sort(key=lambda r: -Decimal(_num(r["weight_pct"])))
     top = holdings[:TOP_HOLDINGS]
     if top:
         quarter = str(top[0].get("quarter") or "")
@@ -451,8 +455,11 @@ def _defused(text: str) -> str:
     return text.replace("<<<", "‹‹‹").replace(">>>", "›››")
 
 
-def build(ctx, conversation: dict, question: str, *, budget: int) -> tuple[list[guard.Source], str]:
-    """-> (numbered sources that fit ``budget`` tokens, the fenced 资料块; "" when none)."""
+def build(
+    ctx, conversation: dict, question: str, *, budget: int
+) -> tuple[list[guard.Source], str, int]:
+    """-> (numbered sources that fit ``budget`` tokens, the fenced 资料块 ("" when none),
+    how many sources were left out for the budget — 总设计 §8.2 要告诉用户)."""
     context = conversation.get("context") or {}
     ctx.ensure_connection()
     with ctx.lock:
@@ -490,7 +497,7 @@ def build(ctx, conversation: dict, question: str, *, budget: int) -> tuple[list[
     for index, source in enumerate(ordered, start=1):
         source.id = index
     reserve = estimate_tokens(FENCE_START + "\n\n" + FENCE_END)
-    kept, _omitted = guard.select_sources(ordered, max(budget - reserve, 0), lambda s: (s.id,))
+    kept, omitted = guard.select_sources(ordered, max(budget - reserve, 0), lambda s: (s.id,))
     if not kept:
-        return [], ""
-    return kept, f"{FENCE_START}\n{_defused(guard.format_sources(kept))}\n{FENCE_END}"
+        return [], "", omitted
+    return kept, f"{FENCE_START}\n{_defused(guard.format_sources(kept))}\n{FENCE_END}", omitted

@@ -79,7 +79,7 @@ def test_pdf_scanned_page_default_engine_is_fake():
 
 
 def test_pdf_blank_page_marked_unrecognized():
-    blocks = P.parse("pdf", _pdf_text(["x"]))  # too little text, no image
+    blocks = P.parse("pdf", _pdf_text([""]))  # no text layer, no image
     assert blocks[0].text == "〔第 1 页无法识别〕" and not blocks[0].ocr
 
 
@@ -158,3 +158,41 @@ def test_empty_file_raises():
     for kind in ("pdf", "docx", "text", "image"):
         with pytest.raises(P.ParseError):
             P.parse(kind, b"")
+
+
+def _title_plus_image_pdf() -> bytes:
+    from pypdf import PdfReader, PdfWriter
+
+    w = PdfWriter()
+    w.append(PdfReader(io.BytesIO(_pdf_text(["Title"]))))
+    w.pages[0].merge_page(PdfReader(io.BytesIO(_image_pdf())).pages[0])
+    b = io.BytesIO()
+    w.write(b)
+    return b.getvalue()
+
+
+def test_pdf_short_text_layer_kept_with_ocr_block():
+    blocks = P.parse("pdf", _title_plus_image_pdf(), ocr=lambda img: ["图中文字"])
+    assert [(b.ocr, b.page) for b in blocks] == [(False, 1), (True, 1)]
+    assert "Title" in blocks[0].text and "图中文字" in blocks[1].text
+
+
+def _broken_engine(monkeypatch):
+    from panel.library import ocr as ocr_mod
+
+    def boom():
+        raise ImportError("no onnx")
+
+    monkeypatch.setattr(ocr_mod, "get_engine", boom)
+
+
+def test_pdf_ocr_engine_unavailable_raises(monkeypatch):
+    _broken_engine(monkeypatch)
+    with pytest.raises(P.ParseError, match="OCR 引擎不可用"):
+        P.parse("pdf", _image_pdf())
+
+
+def test_image_ocr_engine_unavailable_raises(monkeypatch):
+    _broken_engine(monkeypatch)
+    with pytest.raises(P.ParseError, match="OCR 引擎不可用"):
+        P.parse("image", _png())

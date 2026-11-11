@@ -47,7 +47,12 @@ def detect_type(filename: str, data: bytes) -> str:
 
 def _engine(ocr):
     # looked up on the module at call time so tests can swap get_engine
-    return ocr if ocr is not None else ocr_mod.get_engine()
+    if ocr is not None:
+        return ocr
+    try:
+        return ocr_mod.get_engine()
+    except Exception:
+        raise ParseError("OCR 引擎不可用") from None
 
 
 def _parse_pdf(data: bytes, ocr) -> list[Block]:
@@ -68,23 +73,27 @@ def _parse_pdf(data: bytes, ocr) -> list[Block]:
             text = page.extract_text() or ""
         except Exception:
             text = ""
+        native = text.strip()
         if len("".join(text.split())) >= _MIN_PAGE_CHARS:
-            blocks.append(Block(text.strip(), n, None, "text", False))
+            blocks.append(Block(native, n, None, "text", False))
             continue
-        lines: list[str] = []
+        if native:
+            blocks.append(Block(native, n, None, "text", False))
         try:
             images = [im.data for im in page.images]
         except Exception:
             images = []
+        lines: list[str] = []
+        engine = _engine(ocr) if images else None  # engine failure surfaces as ParseError
         for img in images:
             try:
-                lines += _engine(ocr)(img)
+                lines += engine(img)
             except Exception:
-                continue
+                continue  # one undecodable image does not fail the page
         joined = "\n".join(s for s in lines if s.strip())
         if joined:
             blocks.append(Block(joined, n, None, "text", True))
-        else:
+        elif not native:
             blocks.append(Block(f"〔第 {n} 页无法识别〕", n, None, "text", False))
     return blocks
 
@@ -191,8 +200,9 @@ def parse(kind: str, data: bytes, *, ocr=None) -> list[Block]:
     if kind == "xlsx":
         return _parse_xlsx(data)
     if kind == "image":
+        engine = _engine(ocr)
         try:
-            lines = _engine(ocr)(data)
+            lines = engine(data)
         except Exception:
             raise ParseError("图片无法识别") from None
         text = "\n".join(s for s in lines if s.strip())

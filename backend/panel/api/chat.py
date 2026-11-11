@@ -8,6 +8,7 @@ answer. Logs carry ids and counts only — never questions, answers or sources.
 
 import json
 import logging
+import os
 import queue
 import threading
 from pathlib import Path
@@ -32,12 +33,14 @@ log = logging.getLogger("panel.chat")
 
 MAX_TITLE = 100
 MAX_MESSAGE_CHARS = 20000
+MAX_QUESTION_CHARS = 4000
 HEARTBEAT_SECONDS = 15.0
 _CITATION_KEYS = ("id", "kind", "title", "time", "url", "page", "item_id", "chunk_id",
                   "archive_id", "instrument_id", "ocr")
 
 _threads: set[threading.Thread] = set()
 _threads_lock = threading.Lock()
+_running: set[tuple[str, int]] = set()  # (workspace id, conversation id) with an answer in progress
 
 
 class ConversationBody(BaseModel):
@@ -70,6 +73,7 @@ class ExportBody(BaseModel):
     format: str
     dest: str
     confirm_user_numbers: bool = False
+    overwrite: bool = False
 
 
 # ------------------------------------------------------------------ helpers
@@ -236,6 +240,11 @@ def _start_ask(ctx, cid: int, question: str) -> "queue.Queue[dict | None]":
     """Run ``chat.service.ask`` in a worker thread; events go to the returned queue
     (``None`` ends it). The thread outlives a disconnected client."""
     events: queue.Queue = queue.Queue()
+    key = (ctx.workspace_id, cid)
+    with _threads_lock:
+        if key in _running:
+            raise ApiError(409, "上一个问题还在回答中，请稍候")
+        _running.add(key)
 
     def run() -> None:
         try:
@@ -246,6 +255,7 @@ def _start_ask(ctx, cid: int, question: str) -> "queue.Queue[dict | None]":
         finally:
             events.put(None)
             with _threads_lock:
+                _running.discard(key)
                 _threads.discard(threading.current_thread())
 
     thread = threading.Thread(target=run, name=f"chat-ask-{cid}", daemon=True)
@@ -280,7 +290,12 @@ def _sse(events: "queue.Queue[dict | None]"):
 def ask(cid: int, body: AskBody, request: Request):
     ctx = request.app.state.ctx
     _conversation(ctx, cid)
-    events = _start_ask(ctx, cid, body.question)
+    question = body.question.strip()
+    if not question:
+        raise ApiError(422, "问题不能为空", field="question")
+    if len(question) > MAX_QUESTION_CHARS:
+        raise ApiError(422, f"问题最多 {MAX_QUESTION_CHARS} 个字", field="question")
+    events = _start_ask(ctx, cid, question)
     return StreamingResponse(
         _sse(events), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -366,20 +381,27 @@ def export_message(mid: int, body: ExportBody, request: Request):
     if fmt not in ("docx", "pdf"):
         raise ApiError(422, "导出格式只能是 docx 或 pdf", field="format")
     dest = Path(body.dest.strip()) if body.dest.strip() else None
+    if dest is not None and (str(dest).startswith(("\\\\", "//")) or dest.drive.startswith(("\\\\", "//"))):
+        raise ApiError(422, "不能保存到网络路径，请选择本机文件夹", field="dest")
     if dest is None or not dest.is_absolute():
         raise ApiError(422, "请选择导出文件的保存位置", field="dest")
     if dest.suffix.lower() != f".{fmt}":
         raise ApiError(422, f"文件扩展名应为 .{fmt}", field="dest")
     if not dest.parent.is_dir():
         raise ApiError(422, "保存位置不存在", field="dest")
+    if dest.exists() and not body.overwrite:
+        raise ApiError(409, "文件已存在，确认后覆盖", field="dest")
     message, conversation = _answer_message(ctx, mid)
     _confirmed(message, message["content"], body.confirm_user_numbers)
     title = _question_title(ctx, message, conversation)
     render = export.to_docx if fmt == "docx" else export.to_pdf
     data = render(title, message["content"], _citations(message))  # raises 422 without a CJK font
+    part = dest.with_name(f"{dest.name}.{os.getpid()}.part")
     try:
-        dest.write_bytes(data)
+        part.write_bytes(data)
+        os.replace(part, dest)
     except OSError as e:
+        part.unlink(missing_ok=True)
         raise ApiError(422, f"无法写入文件：{e.strerror or e}", field="dest") from None
     log.info("chat message exported mid=%s format=%s", mid, fmt)
     return {"path": str(dest)}

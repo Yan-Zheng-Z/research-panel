@@ -290,3 +290,69 @@ def test_upload_into_conversation_adds_to_context(client, ctx):
     assert bad.status_code == 422 and bad.json()["message"] == "不支持的文件类型"
     files = {"file": ("年报.txt", io.BytesIO(b"x"))}
     assert client.post("/api/chat/conversations/999/upload", files=files).status_code == 404
+
+
+def test_export_rejects_unc_path(client, ctx):
+    cid = _conv(ctx)
+    mid = _answer(ctx, cid)
+    r = client.post(f"/api/chat/messages/{mid}/export",
+                    json={"format": "docx", "dest": "\\\\host\\share\\out.docx"})
+    assert r.status_code == 422 and "网络" in r.json()["message"]
+
+
+def test_export_existing_file_needs_overwrite(client, ctx):
+    cid = _conv(ctx)
+    mid = _answer(ctx, cid)
+    dest = ctx.data_root / "out.docx"
+    dest.write_bytes(b"old")
+    url = f"/api/chat/messages/{mid}/export"
+    r = client.post(url, json={"format": "docx", "dest": str(dest)})
+    assert r.status_code == 409 and r.json()["message"] == "文件已存在，确认后覆盖"
+    assert dest.read_bytes() == b"old"
+    r = client.post(url, json={"format": "docx", "dest": str(dest), "overwrite": True})
+    assert r.status_code == 200 and dest.read_bytes() != b"old"
+    assert [p.name for p in ctx.data_root.glob("out.docx*")] == ["out.docx"]
+
+
+def test_export_failed_write_leaves_no_partial_file(client, ctx, monkeypatch):
+    cid = _conv(ctx)
+    mid = _answer(ctx, cid)
+    dest = ctx.data_root / "out.docx"
+
+    def boom(src, dst):
+        raise OSError(13, "拒绝访问")
+
+    monkeypatch.setattr(chat_api.os, "replace", boom)
+    r = client.post(f"/api/chat/messages/{mid}/export", json={"format": "docx", "dest": str(dest)})
+    assert r.status_code == 422
+    assert not dest.exists() and list(ctx.data_root.glob("out.docx*")) == []
+
+
+def test_second_ask_while_running_is_409(keyed, client, monkeypatch):
+    import threading
+    gate = threading.Event()
+
+    def slow(ctx, cid, question, emit):
+        gate.wait(5)
+        emit({"type": "done"})
+
+    monkeypatch.setattr(chat_api.chat_service, "ask", slow)
+    cid = _conv(keyed)
+    chat_api._start_ask(keyed, cid, "第一个")
+    r = client.post(f"/api/chat/conversations/{cid}/ask", json={"question": "第二个"})
+    assert r.status_code == 409 and r.json()["message"] == "上一个问题还在回答中，请稍候"
+    other = _conv(keyed)  # another conversation is not blocked
+    chat_api._start_ask(keyed, other, "并行")
+    gate.set()
+    chat_api.join_all()
+    chat_api._start_ask(keyed, cid, "第三个")  # finished: allowed again
+    chat_api.join_all()
+
+
+def test_ask_question_validation(client, ctx):
+    cid = _conv(ctx)
+    url = f"/api/chat/conversations/{cid}/ask"
+    r = client.post(url, json={"question": "   "})
+    assert r.status_code == 422 and "不能为空" in r.json()["message"]
+    r = client.post(url, json={"question": "问" * 4001})
+    assert r.status_code == 422 and "4000" in r.json()["message"]

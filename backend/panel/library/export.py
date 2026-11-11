@@ -6,6 +6,7 @@ PDF needs a CJK TrueType font (Q98): ``msyh.ttc`` → ``simhei.ttf`` → ``simsu
 """
 
 import io
+import re
 from pathlib import Path
 
 from docx import Document
@@ -16,6 +17,11 @@ from panel.errors import ApiError
 FONT_DIR = Path(r"C:\Windows\Fonts")
 FONT_NAMES = ("msyh.ttc", "simhei.ttf", "simsun.ttc")
 SOURCES_HEADING = "出处"
+_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # XML-illegal control chars (keeps tab, newline)
+
+
+def clean(value) -> str:
+    return _ILLEGAL.sub("", str(value if value is not None else ""))
 
 
 def find_cjk_font() -> Path:
@@ -28,12 +34,12 @@ def find_cjk_font() -> Path:
 
 def source_line(cite: dict) -> str:
     """``[n] 文件名 第 p 页`` / ``[n] 标题 网址 时间``: only the parts that exist."""
-    parts = [f"[{cite.get('id')}]", str(cite.get("title") or "资料")]
+    parts = [f"[{cite.get('id')}]", clean(cite.get("title") or "资料")]
     if cite.get("page"):
         parts.append(f"第 {cite['page']} 页")
     for key in ("url", "time"):
         if cite.get(key):
-            parts.append(str(cite[key]))
+            parts.append(clean(cite[key]))
     return " ".join(parts)
 
 
@@ -42,6 +48,7 @@ def _paragraphs(text: str) -> list[str]:
 
 
 def to_docx(title: str, text: str, citations: list[dict]) -> bytes:
+    title, text = clean(title), clean(text)
     doc = Document()
     doc.add_heading(title or "AI 工作区回答", level=1)
     for line in _paragraphs(text):
@@ -56,6 +63,7 @@ def to_docx(title: str, text: str, citations: list[dict]) -> bytes:
 
 
 def to_pdf(title: str, text: str, citations: list[dict]) -> bytes:
+    title, text = clean(title), clean(text)
     font = find_cjk_font()
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)

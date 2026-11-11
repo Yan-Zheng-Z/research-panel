@@ -235,3 +235,35 @@ def _fake_ocr(monkeypatch):
     from panel.library import ocr
 
     monkeypatch.setattr(ocr, "get_engine", lambda: (lambda image: ["假OCR文字"]))
+
+
+class _FakeEmbedder:
+    """Char-trigram hash -> 512-d, L2-normalised, deterministic. Similar texts score higher."""
+
+    model_id = "fake-trigram"
+
+    def embed(self, texts):
+        import zlib
+
+        import numpy as np
+
+        out = np.zeros((len(texts), 512), dtype=np.float32)
+        for i, t in enumerate(texts):
+            s = f"  {t} "
+            for j in range(len(s) - 2):
+                out[i, zlib.crc32(s[j : j + 3].encode("utf-8")) % 512] += 1.0
+            n = float(np.linalg.norm(out[i]))
+            if n:
+                out[i] /= n
+        return out
+
+
+@pytest.fixture(autouse=True)
+def _fake_embedder(request, monkeypatch):
+    """Normal tests never load the real embedding model (the real-model module opts out)."""
+    if request.module.__name__.endswith("test_library_real_models"):
+        return
+    from panel.library import embed
+
+    fake = _FakeEmbedder()
+    monkeypatch.setattr(embed, "get_embedder", lambda: fake)

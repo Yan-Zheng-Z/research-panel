@@ -23,37 +23,34 @@ def _sentences(doc: str, start: int, end: int, limit: int):
 
 
 def _table_chunks(block: Block, base: int, mx: int) -> list[tuple[str, int, int]]:
-    """(body, start, end) pieces for a table; whole if it fits, else split by rows with header."""
+    """(body, start, end) pieces for a table; whole if it fits, else split by rows.
+
+    Every piece body has the header row exactly once; a row too long for one chunk is
+    hard-cut into pieces (each still prefixed by the header).
+    """
     if not block.rows or len(block.text) <= mx:
         return [(block.text, base, base + len(block.text))]
     lines = [" | ".join(r) for r in block.rows]
-    offs, pos = [], base
-    for ln in lines:
-        offs.append((pos, pos + len(ln)))
-        pos += len(ln) + 1
     head = lines[0]
+    budget = max(mx - len(head) - 1, mx // 4, 1)
+    items: list[tuple[str, int, int]] = []
+    pos = base + len(head) + 1
+    for ln in lines[1:]:
+        for k in range(0, max(len(ln), 1), budget):
+            items.append((ln[k:k + budget], pos + k, pos + min(k + budget, len(ln))))
+        pos += len(ln) + 1
+    if not items:
+        return [(head, base, base + len(head))]
     out: list[tuple[str, int, int]] = []
-    cur: list[int] = []
+    cur: list[tuple[str, int, int]] = []
     size = 0
-
-    def flush():
-        nonlocal cur, size
-        if not cur:
-            return
-        body = "\n".join(([head] if cur[0] != 0 else []) + [lines[i] for i in cur])
-        out.append((body, offs[cur[0]][0], offs[cur[-1]][1]))
-        cur, size = [], 0
-
-    for i in range(1, len(lines)):
-        add = len(lines[i]) + 1
-        if cur and len(head) + 1 + size + add > mx:
-            flush()
-        cur.append(i)
-        size += add
-    flush()
-    if out:  # first piece carries the header row itself
-        b, s, e = out[0]
-        out[0] = (head + "\n" + b, offs[0][0], e)
+    for it in items:
+        if cur and len(head) + 1 + size + len(it[0]) + 1 > mx:
+            out.append((head + "\n" + "\n".join(c[0] for c in cur), cur[0][1], cur[-1][2]))
+            cur, size = [], 0
+        cur.append(it)
+        size += len(it[0]) + 1
+    out.append((head + "\n" + "\n".join(c[0] for c in cur), cur[0][1], cur[-1][2]))
     return out
 
 
@@ -64,8 +61,8 @@ def chunk(blocks: list[Block], *, title: str, target=(500, 800), overlap=100) ->
     are character offsets into it. For text chunks body == doc[start:end] (the overlap
     prefix is included, so start precedes the new content). For split table chunks the
     range covers the rows included; body additionally repeats the header row.
-    Text blocks merge only within the same heading and page (the chunk keeps that
-    page); tables are standalone chunks and never take or give overlap. A chunk that
+    Text blocks merge within the same heading, across page breaks (the chunk keeps
+    its starting page; overlap crosses pages too); tables are standalone chunks and never take or give overlap. A chunk that
     mixes OCR and native text is marked ocr=1.
     """
     mn, mx = target
@@ -94,14 +91,14 @@ def chunk(blocks: list[Block], *, title: str, target=(500, 800), overlap=100) ->
             continue
         j = i
         while (j < len(blocks) and blocks[j].kind == "text"
-               and blocks[j].heading == b.heading and blocks[j].page == b.page):
+               and blocks[j].heading == b.heading):
             j += 1
         # pieces of this group: (start, end, ocr)
         pieces = []
         for k in range(i, j):
             for s, e in _sentences(doc, bases[k], bases[k] + len(blocks[k].text), max(mx - overlap, 1)):
-                pieces.append((s, e, blocks[k].ocr))
-        cur: list[tuple[int, int, bool]] = []
+                pieces.append((s, e, blocks[k].ocr, blocks[k].page))
+        cur: list[tuple[int, int, bool, int | None]] = []
         prev_end = None
 
         def flush():
@@ -111,7 +108,7 @@ def chunk(blocks: list[Block], *, title: str, target=(500, 800), overlap=100) ->
             s, e = cur[0][0], cur[-1][1]
             if prev_end is not None and overlap > 0:
                 s = max(prev_end - overlap, 0)
-            emit(doc[s:e], s, e, b.page, b.heading, "text", any(p[2] for p in cur))
+            emit(doc[s:e], s, e, cur[0][3], b.heading, "text", any(p[2] for p in cur))
             prev_end = cur[-1][1]
             cur = []
 

@@ -51,10 +51,36 @@ def test_heading_in_header():
 
 
 def test_page_recorded():
-    cs = chunk([T("第一页文字。", page=1), T("第二页文字。", page=2)], title="t")
+    cs = chunk([T("第一页文字。", page=1, heading="A"), T("第二页文字。", page=2, heading="B")], title="t")
     assert [c["page"] for c in cs] == [1, 2]
 
 
 def test_ocr_mixed_marks_ocr():
     cs = chunk([T("原生。", page=1), T("识别。", page=1, ocr=True)], title="t")
     assert len(cs) == 1 and cs[0]["ocr"] == 1
+
+
+def test_table_single_header_per_chunk():
+    rows = [["名称", "数值"]] + [["行%d" % i, "x" * 60] for i in range(40)]
+    big = Block("\n".join(" | ".join(r) for r in rows), None, None, "table", False, rows)
+    for c in chunk([big], title="t"):
+        assert c["body"].split("\n").count("名称 | 数值") == 1
+        assert len(c["body"]) <= 800
+
+
+def test_table_long_row_hard_cut():
+    rows = [["名称", "数值"], ["长行", "y" * 900], ["短", "1"]]
+    big = Block("\n".join(" | ".join(r) for r in rows), None, None, "table", False, rows)
+    cs = chunk([big], title="t")
+    assert len(cs) >= 2
+    assert all(len(c["body"]) <= 800 and c["body"].startswith("名称 | 数值\n") for c in cs)
+    assert sum(c["body"].count("y") for c in cs) == 900
+
+
+def test_merge_across_pages_same_heading():
+    cs = chunk([T("第一页短文字。", page=1, heading="章"), T("第二页短文字。", page=2, heading="章")], title="t")
+    assert len(cs) == 1 and cs[0]["page"] == 1
+    cs = chunk([T("跨页的一句话前半", page=1), T("后半结束。", page=2)], title="t")
+    assert len(cs) == 1 and "前半" in cs[0]["body"] and "后半" in cs[0]["body"]
+    cs = chunk([T("甲。", page=1, heading="A"), T("乙。", page=2, heading="B")], title="t")
+    assert len(cs) == 2

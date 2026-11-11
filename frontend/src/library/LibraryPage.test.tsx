@@ -122,3 +122,39 @@ test('新闻条目的原文跳到档案对应标签', async () => {
   await userEvent.click(await screen.findByText('茅台新闻'))
   await waitFor(() => expect(open).toHaveBeenCalledWith(expect.objectContaining({ id: 7, name: '茅台' }), '新闻公告'))
 })
+
+test('网页原文在带沙箱的 iframe 里显示', async () => {
+  URL.createObjectURL = vi.fn(() => 'blob:x/1')
+  URL.revokeObjectURL = vi.fn()
+  mocks.items = [item({ id: 3, title: '网页一', kind: 'url', ext: 'html' })]
+  vi.mocked(apiBlob).mockResolvedValue(new Blob(['<p>x</p>'], { type: 'text/html' }))
+  renderPage()
+  await userEvent.click(await screen.findByText('网页一'))
+  const frame = await screen.findByTitle('原文')
+  expect(frame.getAttribute('sandbox')).toBe('')
+})
+
+test('PDF 原文不加沙箱并跳到页码，带下载兜底', async () => {
+  URL.createObjectURL = vi.fn(() => 'blob:x/2')
+  URL.revokeObjectURL = vi.fn()
+  mocks.search = {
+    facts: [],
+    chunks: [{ chunk_id: 9, item_id: 1, title: '年报.pdf', header: 'h', body: '营业收入增长', page: 3, kind: 'upload', doc_date: null, ocr: false, score: 0.1 }],
+  }
+  vi.mocked(apiBlob).mockResolvedValue(new Blob(['%PDF'], { type: 'application/pdf' }))
+  renderPage()
+  await userEvent.type(await screen.findByPlaceholderText('搜索资料库'), '营业收入{Enter}')
+  await userEvent.click(await screen.findByText('年报.pdf', { selector: 'a' }))
+  const frame = await screen.findByTitle('原文')
+  expect(frame.hasAttribute('sandbox')).toBe(false)
+  expect(frame.getAttribute('src')).toMatch(/#page=3$/)
+  expect(screen.getByRole('link', { name: '下载原文' })).toBeInTheDocument()
+})
+
+test('入库进行中每完成一份就刷新列表', async () => {
+  const run = (done: number) => ({ state: 'running', queue: 2, current: 1, done, failed: 0 })
+  mocks.status = [run(0), run(1), run(2)]
+  renderPage()
+  await screen.findByText('年报.pdf')
+  await waitFor(() => expect(mocks.calls.filter((c) => c.startsWith('GET /api/library/items?')).length).toBeGreaterThanOrEqual(3))
+})

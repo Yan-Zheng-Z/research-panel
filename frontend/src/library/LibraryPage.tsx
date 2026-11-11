@@ -68,7 +68,7 @@ export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
   const [notes, setNotes] = useState<string[]>([])
   const [urlOpen, setUrlOpen] = useState(false)
   const [url, setUrl] = useState('')
-  const [viewer, setViewer] = useState<{ src: string; title: string } | null>(null)
+  const [viewer, setViewer] = useState<{ src: string; title: string; pdf: boolean } | null>(null)
   const [dragging, setDragging] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const names = useMemo(() => new Map(instruments.map((i) => [i.id, i.name])), [instruments])
@@ -87,6 +87,14 @@ export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
     if (wasBusy.current && !busy) void qc.invalidateQueries({ queryKey: ['library-items'] })
     wasBusy.current = busy
   }, [busy, qc])
+
+  // 入库进行中：每完成 / 失败一份就刷新列表，让行从“待处理”变成“已入库 / 解析失败”
+  const progress = (status.data?.done ?? 0) + (status.data?.failed ?? 0)
+  const lastProgress = useRef(progress)
+  useEffect(() => {
+    if (progress !== lastProgress.current) void qc.invalidateQueries({ queryKey: ['library-items'] })
+    lastProgress.current = progress
+  }, [progress, qc])
 
   const filters = new URLSearchParams()
   if (instrumentId != null) filters.set('instrument_id', String(instrumentId))
@@ -199,7 +207,8 @@ export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
       }
       const src = URL.createObjectURL(blob)
       if (/pdf|html|text\/plain/.test(blob.type)) {
-        setViewer({ src: blob.type.includes('pdf') && page ? `${src}#page=${page}` : src, title })
+        const pdf = blob.type.includes('pdf')
+        setViewer({ src: pdf && page ? `${src}#page=${page}` : src, title, pdf })
       } else {
         const a = document.createElement('a')
         a.href = src
@@ -393,7 +402,19 @@ export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
       </Modal>
 
       <Modal title={viewer?.title} open={viewer != null} footer={null} width="80vw" onCancel={closeViewer} destroyOnHidden>
-        {viewer && <iframe title="原文" src={viewer.src} sandbox="" style={{ width: '100%', height: '72vh', border: 0 }} />}
+        {viewer && (
+          <>
+            {/* PDF 要用浏览器内置查看器，沙箱会让它空白；网页 / 文本保持沙箱（不运行脚本） */}
+            {viewer.pdf ? (
+              <iframe title="原文" src={viewer.src} style={{ width: '100%', height: '72vh', border: 0 }} />
+            ) : (
+              <iframe title="原文" src={viewer.src} sandbox="" style={{ width: '100%', height: '72vh', border: 0 }} />
+            )}
+            <a href={viewer.src.split('#')[0]} download={viewer.title}>
+              下载原文
+            </a>
+          </>
+        )}
       </Modal>
     </div>
   )

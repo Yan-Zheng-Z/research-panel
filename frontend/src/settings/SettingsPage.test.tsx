@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   },
   patchError: null as null | { message: string; field: string },
   calls: [] as string[],
+  rebuild: { state: 'idle', done: 0, total: 0, error: null, model: null } as Record<string, unknown>,
 }))
 
 vi.mock('../api/client', () => {
@@ -34,6 +35,7 @@ vi.mock('../api/client', () => {
         if (mocks.patchError) throw new ApiError(422, mocks.patchError.message, mocks.patchError.field)
         return { ...mocks.settings, ...JSON.parse(init.body!) }
       }
+      if (path === '/api/library/rebuild/status') return mocks.rebuild
       if (path === '/api/library/check')
         return { items: 4, chunks: 40, vectors: 38, fts: 40, missing_vectors: [1, 2], orphan_vectors: 0, orphan_fts: 1, missing_files: [], empty_items: [] }
       if (path === '/api/library/repair')
@@ -68,6 +70,7 @@ beforeEach(() => {
   }
   mocks.patchError = null
   mocks.calls = []
+  mocks.rebuild = { state: 'idle', done: 0, total: 0, error: null, model: null }
 })
 
 test('refresh below 15 shows backend validation message', async () => {
@@ -208,4 +211,11 @@ test('入库时抽取关键数字开关随保存提交', async () => {
   await userEvent.click(await screen.findByRole('switch', { name: '入库时抽取关键数字' }))
   await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
   await waitFor(() => expect(mocks.calls).toContain('PATCH /api/settings {"library.extract.enabled":false}'))
+})
+
+test('已有重建在进行时禁用按钮并显示进度', async () => {
+  mocks.rebuild = { state: 'running', done: 3, total: 10, error: null, model: 'm' }
+  renderPage()
+  expect(await screen.findByText('重建中：3 / 10')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /重建向量索引/ })).toBeDisabled()
 })

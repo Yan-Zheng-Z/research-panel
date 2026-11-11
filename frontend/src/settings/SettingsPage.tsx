@@ -183,11 +183,10 @@ export function SettingsPage() {
   const rebuildStatus = useQuery({
     queryKey: ['library-rebuild-status'],
     queryFn: () => api<LibraryRebuild>('/api/library/rebuild/status'),
-    enabled: rebuilding,
     refetchInterval: (q) => (q.state.data?.state === 'running' ? 2000 : false),
   })
   const rb = rebuildStatus.data
-  const rebuildRunning = rebuilding && (!rb || rb.state === 'running')
+  const rebuildRunning = rb?.state === 'running' || (rebuilding && !rb)
 
   const checkLib = useMutation({
     mutationFn: () => api<LibraryCheck>('/api/library/check'),
@@ -384,7 +383,7 @@ export function SettingsPage() {
                 </Space>
               </Form.Item>
             )}
-            {rebuilding && rb && (
+            {(rebuilding || rb?.state === 'running') && rb && (
               <Form.Item label=" " colon={false}>
                 {rb.state === 'error' ? (
                   <Typography.Text type="warning">{rb.error ?? '重建失败'}</Typography.Text>

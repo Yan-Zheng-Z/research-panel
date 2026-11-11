@@ -59,6 +59,8 @@ def runner_at(ctx, calls, monkeypatch):
         runner_mod.report_service, "generate_in_background", lambda ctx, day, kind, reason: False
     )
     monkeypatch.setattr(runner_mod.report_service, "update_nav", lambda ctx, day: False)
+    # The daily market-wide fund refresh must never start a real background pull here.
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda ctx: False)
 
     def make(s, last_post=None):
         if last_post:
@@ -475,7 +477,8 @@ def test_report_disabled_switch(ctx, reports, runner_at):
     r.tick()
     r.now.t = at("2026-10-30T16:00:00")
     r.tick()
-    assert reports["gen"] == []
+    # 周报 / 月报有自己的时间，不受午报 / 复盘开关影响
+    assert [g for g in reports["gen"] if g[1] in ("midday", "close")] == []
 
 
 def test_report_deleted_not_regenerated(ctx, reports, runner_at):
@@ -623,3 +626,231 @@ def test_crashed_running_row_retried_live_run_not(ctx, runner_at, monkeypatch):
     r.now.t = at("2026-10-30T12:41:00")
     r.tick()
     assert log == ["midday", "midday"]
+
+
+def test_alerts_checked_and_flushed_after_quotes(runner_at, monkeypatch):
+    log = []
+    monkeypatch.setattr(runner_mod.alerts, "check", lambda c, today: log.append(("check", today)) or [])
+    monkeypatch.setattr(runner_mod.alerts, "flush", lambda c: log.append("flush") or 0)
+    r = runner_at("2026-10-30T10:00:00")
+    r.tick()
+    assert log == [("check", date(2026, 10, 30)), "flush"]
+    r.tick()  # within the refresh interval: no new quotes, no new check
+    assert len(log) == 2
+
+
+def test_alert_failure_does_not_break_tick(runner_at, monkeypatch):
+    def boom(c, today):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(runner_mod.alerts, "check", boom)
+    r = runner_at("2026-10-30T10:00:00")
+    assert "quotes" in r.tick()
+
+
+def test_alerts_checked_after_post_close(runner_at, monkeypatch):
+    log = []
+    monkeypatch.setattr(runner_mod.alerts, "check", lambda c, today: log.append("check") or [])
+    monkeypatch.setattr(runner_mod.alerts, "flush", lambda c: log.append("flush") or 0)
+    r = runner_at("2026-10-30T15:40:00")
+    r._post_close_done = None
+    assert "post_close" in r.tick()
+    assert log == ["check", "flush"]
+
+
+def _scheme_runner(ctx, runner_at, monkeypatch, when, ok=True):
+    from panel.monitor import repo as monitor_repo
+
+    with ctx.lock:
+        monitor_repo.save_scheme(ctx.conn, "稳健", {"types": ["债券型"]})
+    log = []
+    monkeypatch.setattr(runner_mod.alerts, "check_schemes", lambda c, today: log.append(today) or ok)
+    monkeypatch.setattr(runner_mod.alerts, "flush", lambda c: 0)
+    # today's market refresh already finished: the scheme job reuses it
+    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day, ws=None: True, raising=False)
+    monkeypatch.setattr("panel.funds.screen.universe_failed", lambda c, ws=None: False)
+    return runner_at(when), log
+
+
+def test_scheme_weekly_run_on_friday_once(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-30T15:40:00")  # Friday
+    assert "schemes" in r.tick()
+    assert "schemes" not in r.tick()
+    assert log == [date(2026, 10, 30)]
+
+
+def test_scheme_not_run_before_close_or_off_friday(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-30T15:00:00")
+    assert "schemes" not in r.tick()
+    r2, _ = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-28T16:00:00")  # Wednesday
+    assert "schemes" not in r2.tick()
+    assert log == []
+
+
+def test_scheme_retried_after_cooldown_when_not_ok(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-30T15:40:00", ok=False)
+    assert "schemes" in r.tick()
+    assert "schemes" not in r.tick()
+    r.now.t = at("2026-10-30T16:20:00")
+    assert "schemes" in r.tick()
+    assert len(log) == 2
+
+
+def test_scheme_not_run_on_holiday_friday(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-11-06T16:00:00")  # Friday, not in DAYS
+    assert "schemes" not in r.tick()
+    assert log == []
+
+
+# ---- Task 9: weekly / monthly portfolio reports ----
+
+
+def _kinds(reports, kind):
+    return [g for g in reports["gen"] if g[1] == kind]
+
+
+def test_weekly_scheduled_friday_after_close(reports, runner_at):
+    r = runner_at("2026-10-30T15:59:00")  # Friday
+    r.tick()
+    assert _kinds(reports, "weekly") == []
+    r.now.t = at("2026-10-30T16:00:00")
+    r.tick()
+    assert _kinds(reports, "weekly") == [("2026-10-30", "weekly", "auto")]
+    r.now.t = at("2026-10-30T17:00:00")
+    r.tick()
+    assert len(_kinds(reports, "weekly")) == 1  # done: not again
+
+
+def test_weekly_not_on_midweek_or_next_day(reports, runner_at):
+    # 11-02 (Monday) is a trading day in DAYS but not the last one of its week (calendar is
+    # incomplete for later days, so only check that nothing is caught up from Friday)
+    r = runner_at("2026-10-31T17:00:00")  # Saturday
+    r.tick()
+    assert _kinds(reports, "weekly") == [] and _kinds(reports, "monthly") == []
+
+
+def test_weekly_on_last_trading_day_when_friday_is_holiday(ctx, reports, runner_at, monkeypatch):
+    # Thursday 10-29 is the pretend holiday; make Wednesday the last trading day of that week
+    monkeypatch.setattr(
+        cal, "load_calendar", lambda conn, lock=None: Calendar({date(2026, 10, 26), date(2026, 10, 28)})
+    )
+    r = runner_at("2026-10-28T16:05:00")
+    r.tick()
+    assert _kinds(reports, "weekly") == [("2026-10-28", "weekly", "auto")]
+
+
+def test_monthly_scheduled_last_trading_day(reports, runner_at):
+    # 2026-10-30 is the last trading day of October; 10-28 is not
+    r = runner_at("2026-10-28T16:30:00")
+    r.tick()
+    assert _kinds(reports, "monthly") == []
+    r = runner_at("2026-10-30T16:00:00")
+    r.tick()
+    assert _kinds(reports, "monthly") == [("2026-10-30", "monthly", "auto")]
+
+
+def test_weekly_time_setting_and_cooldown(ctx, reports, runner_at, monkeypatch):
+    from panel.briefing import report_service
+
+    with ctx.lock:
+        settings_store.set_many(ctx.conn, {"report.weekly.time": "17:30"})
+    r = runner_at("2026-10-30T17:29:00")
+    r.tick()
+    assert _kinds(reports, "weekly") == []
+    log = []
+    monkeypatch.setattr(
+        report_service, "generate_in_background",
+        lambda c, day, kind, reason: log.append(kind) or False,
+    )
+    r.now.t = at("2026-10-30T17:30:00")
+    r.tick()
+    r.now.t += timedelta(minutes=5)
+    r.tick()
+    assert log.count("weekly") == 1  # cooldown after a failed start
+    r.now.t += timedelta(minutes=6)
+    r.tick()
+    assert log.count("weekly") == 2
+
+
+# ---- final review: daily market-wide fund refresh ----
+
+
+def test_universe_refresh_daily_after_post_close(ctx, runner_at, monkeypatch):
+    started = []
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda c: started.append(1) or True)
+    r = runner_at("2026-10-30T15:20:00")  # trading day, before the close job time
+    assert "universe" not in r.tick()
+    r.now.t = at("2026-10-30T15:40:00")
+    assert "universe" in r.tick()
+    assert "universe" not in r.tick()  # once per trading day per workspace
+    assert started == [1]
+    r.now.t = at("2026-11-02T15:40:00")
+    r._post_close_done = (ctx.workspace_id, date(2026, 11, 2))
+    assert "universe" in r.tick()
+    assert started == [1, 1]
+
+
+def test_universe_refresh_waits_for_post_close_and_trading_day(ctx, runner_at, monkeypatch):
+    started = []
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda c: started.append(1) or True)
+    monkeypatch.setattr(archive_service, "refresh_block", lambda ctx, inst, name: {"status": "error", "error": "x"})
+    r = runner_at("2026-10-30T15:40:00")
+    r._post_close_done = None  # today's close data not in yet (and it fails)
+    assert "universe" not in r.tick()
+    r2 = runner_at("2026-10-31T16:00:00")  # Saturday
+    assert "universe" not in r2.tick()
+    assert started == []
+
+
+def test_scheme_job_waits_for_todays_market_refresh(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-30T15:40:00")  # Friday
+    started = []
+    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day, ws=None: False, raising=False)
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda c: started.append(1) or True)
+    r._universe_done = (ctx.workspace_id, date(2026, 10, 30))  # keep the daily job out of this test
+    assert "schemes" in r.tick()
+    assert log == [] and started == [1]  # started (or joined) the refresh; schemes wait for it
+    monkeypatch.setattr("panel.funds.screen.market_refreshed", lambda c, day, ws=None: True)
+    r.now.t = at("2026-10-30T16:20:00")
+    assert "schemes" in r.tick()
+    assert log == [date(2026, 10, 30)]
+
+
+def test_universe_refresh_skipped_after_restart_when_already_done(ctx, runner_at, monkeypatch):
+    from panel.funds import screen
+
+    started = []
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda c: started.append(1) or True)
+    with ctx.lock:  # today's after-close refresh finished before the app restarted
+        ctx.conn.execute("INSERT INTO source_status (source, last_success_at) VALUES (?, ?)",
+                         (screen.MARKET_KEY, "2026-10-30T15:35:00"))
+        ctx.conn.commit()
+    r = runner_at("2026-10-30T15:40:00")  # a fresh runner: nothing in memory
+    assert "universe" not in r.tick()
+    assert started == []
+
+
+def test_universe_refresh_runs_when_only_a_pre_close_refresh_exists(ctx, runner_at, monkeypatch):
+    from panel.funds import screen
+
+    started = []
+    monkeypatch.setattr("panel.funds.screen.start_market_refresh", lambda c: started.append(1) or True)
+    with ctx.lock:  # a manual refresh in the morning does not count as the after-close pull
+        ctx.conn.execute("INSERT INTO source_status (source, last_success_at) VALUES (?, ?)",
+                         (screen.MARKET_KEY, "2026-10-30T10:00:00"))
+        ctx.conn.commit()
+    r = runner_at("2026-10-30T15:40:00")
+    assert "universe" in r.tick()
+    assert started == [1]
+
+
+def test_scheme_job_passes_its_workspace(ctx, runner_at, monkeypatch):
+    r, log = _scheme_runner(ctx, runner_at, monkeypatch, "2026-10-30T15:40:00")  # Friday
+    seen = []
+    monkeypatch.setattr("panel.funds.screen.market_refreshed",
+                        lambda c, day, ws=None: seen.append(("refreshed", ws)) or True)
+    monkeypatch.setattr("panel.funds.screen.universe_failed",
+                        lambda c, ws=None: seen.append(("failed", ws)) or False)
+    r._universe_done = (ctx.workspace_id, date(2026, 10, 30))
+    assert "schemes" in r.tick()
+    assert seen == [("refreshed", ctx.workspace_id), ("failed", ctx.workspace_id)]

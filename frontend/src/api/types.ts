@@ -320,6 +320,67 @@ export type BriefingRecord = {
 
 export type ReportRecord = BriefingRecord & { kind: 'morning' | 'midday' | 'close' }
 
+/** 我的组合（后端 /api/monitor/*）；pct 类字段和 max_drawdown 是小数（0.05 = 5%） */
+export type PortfolioSummary = {
+  total_value: number
+  today_pnl: number
+  today_pct: number | null
+  total_pnl: number
+  total_pct: number | null
+  max_drawdown: number | null
+  as_of: string
+}
+
+export type PortfolioSeries = {
+  points: { date: string; value: number; cost: number; pnl: number; index: number }[]
+  benchmark: { date: string; value: number }[]
+  missing: string[]
+  start: string | null
+}
+
+export type AllocationRow = { name: string; value: number; pct: number }
+
+export type PortfolioData = {
+  summary: PortfolioSummary
+  series: PortfolioSeries
+  allocation: { by_kind: AllocationRow[]; by_account: AllocationRow[] }
+}
+
+export type ExposureData = {
+  rows: { industry: string; value: number; pct: number }[]
+  unknown_value: number
+  no_data: string[]
+  as_of: string | null
+}
+
+export type AlertRow = {
+  id: number
+  created_at: string
+  rule: string
+  instrument_id: number | null
+  day: string
+  title: string
+  body: string
+  notified_at: string | null
+  read_at: string | null
+}
+
+export type AlertsData = { items: AlertRow[]; unread: number }
+
+export type PortfolioMover = {
+  instrument: { kind: string; code: string; name: string }
+  pct: number
+  pct_text?: string
+  reason: { text: string; checks: NumberCheck[] } | null
+  reason_error: string | null
+}
+
+/** 周报 / 月报（复用报告表，kind = weekly / monthly） */
+export type PortfolioReportRecord = BriefingRecord & {
+  kind: 'weekly' | 'monthly'
+  content: BriefingContent & { movers?: PortfolioMover[] }
+}
+
 export type BriefingDay = {
   day: string
   status: string
@@ -335,4 +396,127 @@ export const SOURCE_KIND_LABEL: Record<string, string> = {
   flash: '快讯',
   macro: '宏观',
   market: '行情',
+}
+
+/** 基金筛选（后端 funds/screen.py；收益率为 %，max_dd 为正的 %，规模单位亿） */
+export type FundCriteria = {
+  types?: string[]
+  scale_min?: number
+  scale_max?: number
+  inception_years_min?: number
+  ret_1y_min?: number
+  ann_ret_3y_min?: number
+  max_dd_max?: number
+  sharpe_min?: number
+  tenure_years_min?: number
+}
+
+export type FundStatRow = {
+  code: string
+  name: string | null
+  fund_type: string | null
+  scale_yi: number | null
+  inception: string | null
+  managers: string | null
+  tenure_years: number | null
+  ret_1w: number | null
+  ret_1m: number | null
+  ret_3m: number | null
+  ret_6m: number | null
+  ret_1y: number | null
+  ret_3y: number | null
+  max_dd: number | null
+  sharpe: number | null
+  ann_ret_3y: number | null
+  detail_at: string | null
+}
+
+export type FundRefreshStatus = {
+  state: 'idle' | 'running' | 'done' | 'error'
+  done: number
+  total: number
+  failed: number
+  universe_state: 'idle' | 'running' | 'done' | 'error'
+  universe_result: { count?: number | null } | null
+}
+
+export type FundScreenResult = {
+  rows: FundStatRow[]
+  needs_detail: boolean
+  pending: string[]
+  status: FundRefreshStatus
+  /** 全市场数据（fund_stats）最新一次更新的时间；没有数据为 null */
+  data_updated_at?: string | null
+  /** 全市场数据超过一天没有更新 */
+  data_stale?: boolean
+}
+
+export type FundScheme = {
+  id: number
+  name: string
+  criteria: FundCriteria
+  last_run_at: string | null
+  last_codes: string[] | null
+}
+
+export type FundSchemeRun = { codes: string[]; added: string[]; removed: string[]; ok: boolean }
+
+export type FundCompareResult = {
+  funds: { code: string; name: string | null }[]
+  curves: Record<string, { date: string; value: number }[]>
+  metrics: {
+    code: string
+    error: string | null
+    max_dd: number | null
+    recover_days: number | null
+    ann_1y: number | null
+    ann_3y: number | null
+    sharpe: number | null
+  }[]
+  overlap: { codes: string[]; matrix: (number | null)[][] }
+}
+
+export type IndustryRow = {
+  name: string
+  pct: number | null
+  amount_yi: number | null
+  net_inflow_yi: number | null
+  up: number | null
+  down: number | null
+  leader: string | null
+  leader_pct: number | null
+}
+
+export type IndustryIndexRow = {
+  date: string
+  open: number | null
+  high: number | null
+  low: number | null
+  close: number | null
+  volume: number | null
+  amount: number | null
+}
+
+export type IndustryFlow = {
+  name: string
+  pct: number | null
+  inflow_yi: number | null
+  outflow_yi: number | null
+  net_yi: number | null
+}
+
+export type IndustryReport = {
+  date: string
+  title: string
+  industry: string
+  org: string
+  rating: string
+  info_code: string
+  pdf_url: string
+}
+
+export type IndustryDetailData = {
+  index: Block<IndustryIndexRow[]>
+  flow: Block<IndustryFlow>
+  reports: Block<IndustryReport[]>
 }

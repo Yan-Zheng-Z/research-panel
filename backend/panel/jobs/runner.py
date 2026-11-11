@@ -1,4 +1,5 @@
-"""Background jobs: intraday quotes, fund estimates, post-close update, calendar.
+"""Background jobs: intraday quotes, fund estimates, post-close update, calendar,
+daily market-wide fund refresh.
 
 One daemon thread runs `tick()` every few seconds; jobs run serially inside it. The
 runner caches nothing from `ctx` (connection / workspace are read fresh each tick) and
@@ -18,7 +19,10 @@ from panel.briefing import repo as briefing_repo
 from panel.briefing import report_service, reports_repo
 from panel.briefing import service as briefing_service
 from panel.data import source as data_source
+from panel.funds import screen
 from panel.market import calendar as cal
+from panel.monitor import alerts, portfolio_report
+from panel.monitor import repo
 from panel.clock import now_cn_aware, to_cn
 from panel.quotes import service as quotes_service
 
@@ -33,8 +37,11 @@ BRIEFING_AT = time(8, 30)
 BRIEFING_RETRY = timedelta(minutes=10)
 REPORT_RETRY = timedelta(minutes=10)
 MIDDAY_END = time(15, 0)  # 午报只在 15:00 前生成，不补
+WEEKLY_AT = time(16, 0)  # 周报 / 月报默认时间（report.weekly.time），只补当天
 NAV_UPDATE_AT = time(21, 30)
 NAV_RETRY = timedelta(minutes=30)
+SCHEME_AT = time(15, 30)
+SCHEME_RETRY = timedelta(minutes=30)
 
 
 def beijing_now() -> datetime:
@@ -52,6 +59,9 @@ class JobRunner:
         self._last_report_try: dict[tuple[str, date, str], datetime] = {}
         self._last_nav_try: tuple[str, date, datetime] | None = None
         self._nav_done: tuple[str, date] | None = None
+        self._last_scheme_try: tuple[str, date, datetime] | None = None
+        self._scheme_done: tuple[str, date] | None = None
+        self._universe_done: tuple[str, date] | None = None  # daily market-wide fund refresh started
         self._briefing_seen_ws: str | None = None  # workspace already given its startup run
         self._calendar_day: date | None = None
         self._post_close_done: tuple[str, date] | None = None  # (workspace, target) finished
@@ -125,6 +135,7 @@ class JobRunner:
             if self._last_quotes is None or now - self._last_quotes >= interval:
                 self._last_quotes = now
                 run("quotes", lambda: quotes_service.refresh_quotes(ctx, today))
+                self._alerts(today)
             if fund_tracked and (
                 self._last_estimates is None
                 or now - self._last_estimates >= timedelta(seconds=ESTIMATE_SECONDS)
@@ -143,6 +154,7 @@ class JobRunner:
         ):
             self._last_post_close_try = (ws, now)
             run("post_close", lambda: self._post_close(today, target))
+            self._alerts(today)
 
         # 用户决定（2026-11-01）：每个工作空间打开后的第一轮就生成当天晨报
         # （周末节假日也生成）；一直开着的程序跨天后在设定时间生成。
@@ -176,10 +188,65 @@ class JobRunner:
                 and self._report_due(ws, today, "close", now)
             ):
                 self._start_report(ran, ws, today, "close", now)
+            weekly_at = self._hhmm(settings, "report.weekly.time", WEEKLY_AT)
+            for kind in portfolio_report.KINDS:  # 周五（或当周最后一个交易日）/ 当月最后一个交易日
+                if (
+                    t >= weekly_at
+                    and portfolio_report.is_period_end(calendar, kind, today)
+                    and self._report_due(ws, today, kind, now)
+                ):
+                    self._start_report(ran, ws, today, kind, now)
+            # 收盘任务完成后，每个交易日在后台拉一次全市场基金数据（筛选 / 方案用）；
+            # 今天收盘后已成功拉过（记在库里，重启后也认）就不再拉
+            if (
+                t >= POST_CLOSE_AT
+                and last_post is not None
+                and last_post >= today
+                and self._universe_done != (ws, today)
+            ):
+                self._universe_done = (ws, today)
+                if not screen.refreshed_since(ctx, datetime.combine(today, POST_CLOSE_AT), ws):
+                    run("universe", lambda: screen.start_market_refresh(ctx))  # False: already running
             if t >= NAV_UPDATE_AT and funds and self._nav_due(ws, today, now):
                 self._last_nav_try = (ws, today, now)
                 run("nav_update", lambda: self._nav_update(ws, today, funds))
+            if (
+                today.weekday() == 4
+                and t >= SCHEME_AT
+                and self._scheme_due(ws, today, now)
+            ):
+                self._last_scheme_try = (ws, today, now)
+                run("schemes", lambda: self._schemes(ws, today))
         return ran
+
+    def _alerts(self, today: date) -> None:
+        """Check the alert rules on the local caches, then pop the tray notices."""
+        try:
+            alerts.check(self.ctx, today)
+            alerts.flush(self.ctx)
+        except Exception:  # noqa: BLE001 - alerts never break the tick
+            log.exception("alerts failed")
+
+    def _scheme_due(self, ws: str, today: date, now: datetime) -> bool:
+        if self._scheme_done == (ws, today):
+            return False
+        attempt = self._last_scheme_try
+        if attempt is not None and attempt[0] == ws and attempt[1] == today and now - attempt[2] < SCHEME_RETRY:
+            return False
+        with self.ctx.lock:
+            if self.ctx.workspace_id != ws or self.ctx.conn is None:
+                return False
+            return bool(repo.list_schemes(self.ctx.conn))
+
+    def _schemes(self, ws: str, today: date) -> None:
+        """Reuse today's background market refresh; until it has finished ok, (re)start it
+        and try again after SCHEME_RETRY. Never pulls the market inside the tick."""
+        if not screen.market_refreshed(self.ctx, today, ws) or screen.universe_failed(self.ctx, ws):
+            screen.start_market_refresh(self.ctx)  # no-op while one is running
+            return
+        if alerts.check_schemes(self.ctx, today):
+            self._scheme_done = (ws, today)
+        alerts.flush(self.ctx)
 
     def _start_report(self, ran: list[str], ws: str, today: date, kind: str, now: datetime) -> None:
         self._last_report_try[(ws, today, kind)] = now

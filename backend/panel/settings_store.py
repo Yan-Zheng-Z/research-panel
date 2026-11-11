@@ -18,6 +18,7 @@ DEFAULTS: dict[str, Any] = {
     "report.midday.enabled": True,
     "report.close.time": "15:30",
     "report.close.enabled": True,
+    "report.weekly.time": "16:00",
     "network.akshare_enabled": True,
     "network.llm_enabled": True,
     "network.proxy_mode": "system",
@@ -25,6 +26,11 @@ DEFAULTS: dict[str, Any] = {
     "alerts.enabled": True,
     "alerts.daily_move_pct": 5,
     "alerts.drawdown_pct": 15,
+    "alert.daily_move.enabled": True,
+    "alert.drawdown.enabled": True,
+    "alert.notice.enabled": True,
+    "alert.manager_change.enabled": True,
+    "alert.scheme.enabled": True,
     "startup.autostart": False,
     "startup.minimize_to_tray": True,
     "consistency.scenes": ["deep_report", "fund_dd", "briefing_highlights"],
@@ -70,9 +76,11 @@ def _validate_one(key: str, value: Any) -> None:
 
     if key == "refresh.intraday_seconds" and value < 15:
         raise SettingsError(key, "盘中刷新间隔不能小于 15 秒")
-    if key in ("alerts.daily_move_pct", "alerts.drawdown_pct") and value <= 0:
-        raise SettingsError(key, "预警阈值必须大于 0")
-    if key in ("briefing.time", "report.midday.time", "report.close.time") and not _TIME_RE.match(value):
+    if key in ("alerts.daily_move_pct", "alerts.drawdown_pct") and not 0 < value <= 100:
+        raise SettingsError(key, "预警阈值必须大于 0 且不超过 100")
+    if key in (
+        "briefing.time", "report.midday.time", "report.close.time", "report.weekly.time"
+    ) and not _TIME_RE.match(value):
         raise SettingsError(key, "简报时间格式应为 HH:MM")
     if key == "network.proxy_mode" and value not in PROXY_MODES:
         raise SettingsError(key, "代理模式只能是 system、manual 或 none")

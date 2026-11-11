@@ -33,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "alert.scheme.enabled": True,
     "startup.autostart": False,
     "startup.minimize_to_tray": True,
+    "library.extract.enabled": True,
     "consistency.scenes": ["deep_report", "fund_dd", "briefing_highlights"],
 }
 

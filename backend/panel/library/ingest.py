@@ -21,7 +21,7 @@ from panel.data import web_fetch
 from panel.docs import repo as docs_repo
 from panel.errors import ApiError
 from panel.library import chunk as chunk_mod
-from panel.library import embed
+from panel.library import embed, extract
 from panel.library import parse as parse_mod
 from panel.library import repo as lib
 from panel.library.parse import ParseError
@@ -37,12 +37,8 @@ _DATASETS = {("stock", "news"): "news", ("stock", "notices"): "notice",
              ("fund", "announcements"): "notice"}
 
 
-def _no_extract(ctx, item_id: int) -> None:
-    return None
-
-
-# Task 7 replaces this with extract.run; called after an item is indexed, outside the lock.
-_extract = _no_extract
+# Called after an item is indexed, outside the lock (tests replace it).
+_extract = extract.run
 
 _qlock = threading.Lock()
 _queues: dict[str, dict] = {}

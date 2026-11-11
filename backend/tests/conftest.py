@@ -227,3 +227,11 @@ def _no_market_network(request, monkeypatch):
         for name in dir(module):
             if name.startswith("fetch_") and callable(getattr(module, name)):
                 monkeypatch.setattr(module, name, blocked)
+
+
+@pytest.fixture(autouse=True)
+def _fake_ocr(monkeypatch):
+    """Normal tests never construct the real RapidOCR."""
+    from panel.library import ocr
+
+    monkeypatch.setattr(ocr, "get_engine", lambda: (lambda image: ["假OCR文字"]))

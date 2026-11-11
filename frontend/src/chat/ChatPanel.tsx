@@ -23,7 +23,7 @@ export function ChatPanel({ instrument, onOpenArchive }: Props) {
 
   const [activeId, setActiveId] = useState<number | null>(null)
   const [draft, setDraft] = useState('')
-  const [pending, setPending] = useState<{ question: string; text: string; base: number } | null>(null)
+  const [pending, setPending] = useState<{ cid: number; question: string; text: string; base: number } | null>(null)
   const [warnings, setWarnings] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
   const [picking, setPicking] = useState(false)
@@ -104,12 +104,12 @@ export function ChatPanel({ instrument, onOpenArchive }: Props) {
       return
     }
     setDraft('')
-    setPending({ question, text: '', base: messages.length })
+    setPending({ cid: conv.id, question, text: '', base: messages.length })
     const ac = new AbortController()
     abortRef.current = ac
     const onEvent = (e: StreamEvent) => {
-      if (e.type === 'delta') setPending((p) => (p ? { ...p, text: p.text + e.text } : p))
-      else if (e.type === 'reset') setPending((p) => (p ? { ...p, text: '' } : p))
+      if (e.type === 'delta') setPending((p) => (p && p.cid === conv.id ? { ...p, text: p.text + e.text } : p))
+      else if (e.type === 'reset') setPending((p) => (p && p.cid === conv.id ? { ...p, text: '' } : p))
       else if (e.type === 'error') setWarnings([e.message])
     }
     try {
@@ -193,18 +193,19 @@ export function ChatPanel({ instrument, onOpenArchive }: Props) {
         onCreate={() => void guard(createConversation, '新建对话失败')}
         onRename={(id, title) => void patch(id, { title })}
         onDelete={(id) => void remove(id)}
+        deleteDisabled={pending?.cid === active?.id}
       />
 
       {active && context && (
         <Space size={[12, 4]} wrap style={{ fontSize: 12 }}>
           <label>
-            <Switch size="small" aria-label="标的数据" checked={context.instrument_data} onChange={(v) => void patch(active.id, { context: { instrument_data: v } })} /> 标的数据
+            <Switch size="small" aria-label="档案数据" checked={context.instrument_data} onChange={(v) => void patch(active.id, { context: { instrument_data: v } })} /> 档案数据
           </label>
           <label>
-            <Switch size="small" aria-label="资料库" checked={context.library} onChange={(v) => void patch(active.id, { context: { library: v } })} /> 资料库
+            <Switch size="small" aria-label="资料库检索" checked={context.library} onChange={(v) => void patch(active.id, { context: { library: v } })} /> 资料库检索
           </label>
           <label>
-            <Switch size="small" aria-label="晨报" checked={context.briefing} onChange={(v) => void patch(active.id, { context: { briefing: v } })} /> 晨报
+            <Switch size="small" aria-label="今日晨报" checked={context.briefing} onChange={(v) => void patch(active.id, { context: { briefing: v } })} /> 今日晨报
           </label>
           <Button size="small" onClick={() => setPicking(true)}>
             加入资料
@@ -248,7 +249,7 @@ export function ChatPanel({ instrument, onOpenArchive }: Props) {
             onChanged={() => void qc.invalidateQueries({ queryKey: ['chat-messages', active?.id] })}
           />
         ))}
-        {pending && (
+        {pending && pending.cid === active?.id && (
           <>
             {messages.length <= pending.base && (
               <div style={{ alignSelf: 'flex-end', maxWidth: '92%', padding: '6px 10px', borderRadius: 8, background: 'rgba(22,119,255,.12)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
@@ -271,6 +272,8 @@ export function ChatPanel({ instrument, onOpenArchive }: Props) {
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onPressEnter={(e) => {
+            // 输入法组字时的回车是确认候选词，不是发送
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return
             if (!e.shiftKey) {
               e.preventDefault()
               void send()

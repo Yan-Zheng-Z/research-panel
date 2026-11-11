@@ -284,3 +284,42 @@ test('加入资料：从资料库列表里加入', async () => {
   })
   vi.mocked(api).mockImplementation(base)
 })
+
+test('流式回答只显示在它所属的对话里', async () => {
+  mocks.conversations = [conv({ id: 1, title: '对话一' }), conv({ id: 2, title: '对话二' })]
+  let finish!: () => void
+  vi.mocked(askStream).mockImplementation(async (_c: number, _q: string, onEvent: (e: StreamEvent) => void) => {
+    onEvent({ type: 'delta', text: '半截回答' })
+    await new Promise<void>((r) => (finish = r))
+  })
+  renderPanel()
+  await screen.findByText('当前标的：茅台')
+  await ask('问题甲')
+  expect(await screen.findByText('半截回答')).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('combobox', { name: '对话' }))
+  await userEvent.click(await screen.findByTitle('对话二'))
+  await waitFor(() => expect(screen.queryByText('半截回答')).toBeNull())
+  expect(screen.queryByText('问题甲')).toBeNull()
+  await userEvent.click(screen.getByRole('combobox', { name: '对话' }))
+  await userEvent.click(await screen.findByTitle('对话一'))
+  expect(await screen.findByText('半截回答')).toBeInTheDocument()
+  finish()
+})
+
+test('输入法组字时按回车不发送', async () => {
+  renderPanel()
+  await screen.findByText('当前标的：茅台')
+  const box = screen.getByPlaceholderText('向 AI 提问')
+  await userEvent.type(box, '你好')
+  fireEvent.keyDown(box, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true })
+  expect(askStream).not.toHaveBeenCalled()
+  fireEvent.keyDown(box, { key: 'Enter', code: 'Enter', keyCode: 13 })
+  await waitFor(() => expect(askStream).toHaveBeenCalledTimes(1))
+})
+
+test('上下文开关文案', async () => {
+  renderPanel()
+  expect(await screen.findByRole('switch', { name: '档案数据' })).toBeInTheDocument()
+  expect(screen.getByRole('switch', { name: '资料库检索' })).toBeInTheDocument()
+  expect(screen.getByRole('switch', { name: '今日晨报' })).toBeInTheDocument()
+})

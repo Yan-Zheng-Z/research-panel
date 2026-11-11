@@ -9,10 +9,12 @@ type Props = {
   onCreate: () => void
   onRename: (id: number, title: string) => void
   onDelete: (id: number) => void
+  /** 该对话正在回答时不能删除 */
+  deleteDisabled?: boolean
 }
 
 /** 对话列表：选择、新建、重命名、删除 */
-export function ConversationList({ conversations, activeId, onSelect, onCreate, onRename, onDelete }: Props) {
+export function ConversationList({ conversations, activeId, onSelect, onCreate, onRename, onDelete, deleteDisabled }: Props) {
   const [renaming, setRenaming] = useState(false)
   const [title, setTitle] = useState('')
   const active = conversations.find((c) => c.id === activeId)
@@ -41,10 +43,10 @@ export function ConversationList({ conversations, activeId, onSelect, onCreate, 
         title="确定删除这个对话？"
         okText="确定删除"
         cancelText="取消"
-        disabled={!active}
+        disabled={!active || deleteDisabled}
         onConfirm={() => active && onDelete(active.id)}
       >
-        <Button disabled={!active}>删除</Button>
+        <Button disabled={!active || deleteDisabled}>删除</Button>
       </Popconfirm>
       <Modal
         title="重命名对话"

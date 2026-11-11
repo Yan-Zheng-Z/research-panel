@@ -17,6 +17,20 @@ dependencies = [
   "pystray",
   "pillow",
   "python-multipart",
+  "onnxruntime==1.31.1",
+  "tokenizers==0.23.3",
+  "rapidocr-onnxruntime==1.4.4",
+  "pypdf==7.0.1",
+  "python-docx==1.2.0",
+  "fpdf2==2.9.0",
+  "opencv-python==5.0.0.93",
+  "pyclipper==1.4.0",
+  "shapely==2.2.0",
+  "PyYAML==6.0.3",
+  "six==1.17.0",
+  "tqdm==4.70.1",
+  "fonttools==4.68.0",
+  "huggingface-hub==2.4.0",
 ]
 
 [project.optional-dependencies]
@@ -24,7 +38,7 @@ dev = ["pytest", "pytest-asyncio", "pyinstaller"]
 
 [tool.setuptools]
 package-dir = {"" = "backend"}
-packages = ["panel", "panel.api", "panel.llm", "panel.data", "panel.instruments", "panel.ledger", "panel.system", "panel.market", "panel.archive", "panel.quotes", "panel.docs", "panel.jobs", "panel.ai", "panel.briefing"]
+packages = ["panel", "panel.api", "panel.llm", "panel.data", "panel.instruments", "panel.ledger", "panel.system", "panel.market", "panel.archive", "panel.quotes", "panel.docs", "panel.jobs", "panel.ai", "panel.briefing", "panel.library"]
 
 [tool.setuptools.package-data]
 panel = ["migrations/*.sql"]

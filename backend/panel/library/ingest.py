@@ -1,0 +1,502 @@
+"""Library ingest queue: one background worker per workspace, items processed in order.
+
+Per item: load the source (raw file / attachment / cached dataset row / note) under
+``ctx.lock``, then parse -> chunk -> embed outside the lock, then write chunks + vectors
+under the lock after re-checking the workspace. A workspace switch discards the write
+and stops that workspace's queue; unfinished items stay ``pending``. Never logs text.
+"""
+
+import hashlib
+import json
+import logging
+import os
+import threading
+import time
+from collections import deque
+
+from panel import settings_store
+from panel.clock import stamp
+from panel.data import store
+from panel.docs import repo as docs_repo
+from panel.errors import ApiError
+from panel.library import chunk as chunk_mod
+from panel.library import embed
+from panel.library import parse as parse_mod
+from panel.library import repo as lib
+from panel.library.parse import ParseError
+from panel.workspaces import workspace_dir
+
+log = logging.getLogger("panel.library")
+
+MAX_FILE_BYTES = 50 * 1024 * 1024
+EMBED_SLICE = 64
+_RAW_ORIGINS = ("raw", "document")
+# (instrument kind, dataset) -> library kind
+_DATASETS = {("stock", "news"): "news", ("stock", "notices"): "notice",
+             ("fund", "announcements"): "notice"}
+
+
+def _no_extract(ctx, item_id: int) -> None:
+    return None
+
+
+# Task 7 replaces this with extract.run; called after an item is indexed, outside the lock.
+_extract = _no_extract
+
+_qlock = threading.Lock()
+_queues: dict[str, dict] = {}
+
+
+# ---- helpers ----------------------------------------------------------------------
+
+
+def _same(ctx, ws: str) -> bool:
+    return ctx.workspace_id == ws and ctx.conn is not None
+
+
+def _ext(filename: str) -> str:
+    return filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+
+
+def _ws_dir(ctx, ws: str):
+    return workspace_dir(ctx.data_root, ws)
+
+
+def _touch(conn, item_id: int, via: str) -> None:
+    conn.execute(
+        "INSERT INTO library_item_events (item_id, at, via) VALUES (?,?,?)",
+        (item_id, stamp(), via),
+    )
+    conn.commit()
+
+
+def _item_by_sha(conn, sha: str) -> int | None:
+    row = conn.execute(
+        "SELECT id FROM library_items WHERE sha256=? AND origin IN ('raw','document') "
+        "ORDER BY id LIMIT 1", (sha,),
+    ).fetchone()
+    return row["id"] if row else None
+
+
+def _doc_fields(doc: dict) -> dict:
+    return {
+        "kind": "research" if doc["category"] == "research" else "document",
+        "title": doc["title"] or doc["filename"],
+        "instrument_id": doc["instrument_id"],
+        "source_url": doc["source_url"],
+        "origin": "document",
+        "origin_ref": str(doc["id"]),
+        "sha256": doc["sha256"],
+        "ext": _ext(doc["filename"]),
+        "size": doc["size"],
+    }
+
+
+def _row_key(row: dict) -> tuple[str, str]:
+    title = str(row.get("title") or "").strip()
+    when = str(row.get("published_at") or row.get("date") or "").strip()
+    return title, when
+
+
+def _row_hash(title: str, when: str) -> str:
+    return hashlib.sha1((title + when).encode("utf-8")).hexdigest()[:12]
+
+
+def _strip_ai_sections(html: str) -> str:
+    """Note HTML without the AI-written ``<section data-source="ai">`` parts (Q96)."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html or "", "lxml")
+    for sec in soup.find_all("section", attrs={"data-source": "ai"}):
+        sec.decompose()
+    return str(soup)
+
+
+def _index_model(settings: dict, embedder) -> str:
+    name = settings.get("library.index_model")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return embedder.model_id
+
+
+def _reason(e: Exception) -> str:
+    if isinstance(e, (ParseError, embed.ModelMissing)) and str(e):
+        return str(e)[:100]
+    if isinstance(e, OSError):
+        return "原文件缺失或无法读取"
+    return f"入库失败：{type(e).__name__}"
+
+
+# ---- adding items -----------------------------------------------------------------
+
+
+def add_file(
+    ctx, filename: str, data: bytes, *, instrument_id: int | None, industry: str | None = None,
+    kind="upload", title: str | None = None, source_url: str | None = None,
+    doc_date: str | None = None,
+) -> dict:
+    if len(data) > MAX_FILE_BYTES:
+        raise ApiError(422, "文件过大（上限 50 MB）", field="file")
+    ctx.ensure_connection()
+    sha = hashlib.sha256(data).hexdigest()
+    name = docs_repo.safe_filename(filename)
+    ext = _ext(name) or "bin"
+    meta = {"kind": kind, "industry": industry,
+            "source_url": source_url, "doc_date": doc_date}
+    with ctx.lock:
+        ws = ctx.workspace_id
+        existing = _item_by_sha(ctx.conn, sha)
+        if existing is not None:
+            _touch(ctx.conn, existing, kind)
+            return {"item_id": existing, "duplicate": True}
+        doc = ctx.conn.execute(
+            "SELECT id, instrument_id, title, filename FROM documents WHERE sha256=? "
+            "ORDER BY id LIMIT 1", (sha,),
+        ).fetchone()
+        if doc is not None:
+            item_id, created = lib.upsert_item(
+                ctx.conn, **meta,
+                title=title or doc["title"] or name,
+                instrument_id=instrument_id if instrument_id is not None else doc["instrument_id"],
+                origin="document", origin_ref=str(doc["id"]), sha256=sha,
+                ext=_ext(doc["filename"]) or ext, size=len(data),
+            )
+    if doc is not None:
+        if created:
+            _enqueue(ctx, ws, [item_id])
+        return {"item_id": item_id, "duplicate": not created}
+
+    path = lib.raw_path(_ws_dir(ctx, ws), sha, ext)  # file I/O stays outside the lock
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.name + ".part")
+        part.write_bytes(data)
+        os.replace(part, path)
+    with ctx.lock:
+        if not _same(ctx, ws):
+            raise ApiError(409, "工作空间已切换，请重试")
+        item_id, created = lib.upsert_item(
+            ctx.conn, **meta, title=title or name, instrument_id=instrument_id,
+            origin="raw", origin_ref=sha,
+            sha256=sha, ext=ext, size=len(data),
+        )
+    if created:
+        _enqueue(ctx, ws, [item_id])
+    return {"item_id": item_id, "duplicate": not created}
+
+
+def add_document(ctx, doc_id) -> dict:
+    ctx.ensure_connection()
+    with ctx.lock:
+        ws = ctx.workspace_id
+        doc = docs_repo.get_file(ctx.conn, int(doc_id))
+        if doc is None:
+            raise ApiError(404, "附件不存在")
+        existing = _item_by_sha(ctx.conn, doc["sha256"])
+        if existing is not None:
+            _touch(ctx.conn, existing, "document")
+            return {"item_id": existing, "duplicate": True}
+        item_id, created = lib.upsert_item(ctx.conn, **_doc_fields(doc))
+    if created:
+        _enqueue(ctx, ws, [item_id])
+    return {"item_id": item_id, "duplicate": not created}
+
+
+def sync_existing(ctx, instrument_id: int | None = None) -> int:
+    """Create items for attachments, cached news / notices / announcements and notes,
+    and queue them (plus changed notes and still-pending items). Returns how many queued."""
+    ctx.ensure_connection()
+    flt = "" if instrument_id is None else " AND i.id=?"
+    args = () if instrument_id is None else (instrument_id,)
+    with ctx.lock:
+        ws = ctx.workspace_id
+        conn = ctx.conn
+        docs = [dict(r) for r in conn.execute(
+            "SELECT d.* FROM documents d JOIN instruments i ON i.id=d.instrument_id "
+            f"WHERE 1=1{flt} ORDER BY d.id", args)]
+        sets = conn.execute(
+            "SELECT d.kind, d.code, d.dataset, d.payload_json, i.id AS iid FROM datasets d "
+            "JOIN instruments i ON i.kind=d.kind AND i.code=d.code "
+            "WHERE d.dataset IN ('news','notices','announcements')" + flt, args,
+        ).fetchall()
+        sets = [dict(r) for r in sets]
+        notes = [dict(r) for r in conn.execute(
+            "SELECT n.instrument_id, n.html, i.name FROM notes n "
+            f"JOIN instruments i ON i.id=n.instrument_id WHERE 1=1{flt}", args)]
+        items = {(r["origin"], r["origin_ref"]): dict(r) for r in conn.execute(
+            "SELECT id, origin, origin_ref, sha256, status, instrument_id FROM library_items")}
+
+    # parsing payloads and note HTML happens outside the lock
+    new: list[dict] = []
+    shas = {r["sha256"] for r in items.values() if r["origin"] in _RAW_ORIGINS and r["sha256"]}
+    for doc in docs:
+        if ("document", str(doc["id"])) in items or doc["sha256"] in shas:
+            continue
+        shas.add(doc["sha256"])
+        new.append(_doc_fields(doc))
+    seen: set[str] = set()
+    for s in sets:
+        lib_kind = _DATASETS.get((s["kind"], s["dataset"]))
+        if lib_kind is None:
+            continue
+        try:
+            rows = json.loads(s["payload_json"])
+        except ValueError:
+            continue
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            title, when = _row_key(row)
+            if not title:
+                continue
+            ref = f"{s['kind']}:{s['code']}:{s['dataset']}:{_row_hash(title, when)}"
+            if ref in seen or ("dataset", ref) in items:
+                continue
+            seen.add(ref)
+            new.append({"kind": lib_kind, "title": title[:200], "instrument_id": s["iid"],
+                        "doc_date": when[:10] or None, "source_url": row.get("url") or None,
+                        "origin": "dataset", "origin_ref": ref})
+    changed: list[tuple[int, str]] = []
+    for n in notes:
+        sha = hashlib.sha256(_strip_ai_sections(n["html"]).encode("utf-8")).hexdigest()
+        cur = items.get(("note", str(n["instrument_id"])))
+        if cur is None:
+            new.append({"kind": "note", "title": f"{n['name']} 笔记",
+                        "instrument_id": n["instrument_id"], "origin": "note",
+                        "origin_ref": str(n["instrument_id"]), "sha256": sha, "ext": "html"})
+        elif cur["sha256"] != sha:
+            changed.append((cur["id"], sha))
+    pending = [r["id"] for r in items.values() if r["status"] == "pending"
+               and (instrument_id is None or r["instrument_id"] == instrument_id)]
+
+    queue: list[int] = []
+    with ctx.lock:
+        if not _same(ctx, ws):
+            return 0
+        for fields in new:
+            item_id, created = lib.upsert_item(ctx.conn, **fields)
+            if created:
+                queue.append(item_id)
+        for item_id, sha in changed:
+            ctx.conn.execute(
+                "UPDATE library_items SET sha256=?, status='pending', error=NULL WHERE id=?",
+                (sha, item_id),
+            )
+            queue.append(item_id)
+        ctx.conn.commit()
+    queue += [i for i in pending if i not in queue]
+    if queue:
+        _enqueue(ctx, ws, queue)
+    return len(queue)
+
+
+# ---- queue ------------------------------------------------------------------------
+
+
+def _q(ws: str) -> dict:
+    return _queues.setdefault(
+        ws, {"queue": deque(), "current": None, "thread": None, "done": 0, "failed": 0}
+    )
+
+
+def _enqueue(ctx, ws: str, ids: list[int]) -> None:
+    with _qlock:
+        q = _q(ws)
+        for i in ids:
+            if i != q["current"] and i not in q["queue"]:
+                q["queue"].append(i)
+        t = q["thread"]
+        if t is not None and t.is_alive():
+            return
+        t = threading.Thread(target=_worker, args=(ctx, ws), daemon=True, name="library-ingest")
+        q["thread"] = t
+        try:
+            t.start()
+        except Exception as e:  # noqa: BLE001 - items stay pending; retry restarts the worker
+            q["thread"] = None
+            log.warning("library ingest thread failed to start: %s", type(e).__name__)
+
+
+def enqueue(ctx, item_id) -> None:
+    ctx.ensure_connection()
+    with ctx.lock:
+        ws = ctx.workspace_id
+    _enqueue(ctx, ws, [int(item_id)])
+
+
+def retry(ctx, item_id) -> dict:
+    ctx.ensure_connection()
+    with ctx.lock:
+        ws = ctx.workspace_id
+        if lib.get_item(ctx.conn, int(item_id)) is None:
+            raise ApiError(404, "条目不存在")
+        lib.set_status(ctx.conn, int(item_id), "pending")
+    _enqueue(ctx, ws, [int(item_id)])
+    return {"item_id": int(item_id), "status": "pending"}
+
+
+def status(ctx) -> dict:
+    with ctx.lock:
+        ws = ctx.workspace_id
+    with _qlock:
+        q = _queues.get(ws)
+        if q is None:
+            return {"state": "idle", "queue": 0, "current": None, "done": 0, "failed": 0}
+        running = q["thread"] is not None and q["thread"].is_alive()
+        return {"state": "running" if running else "idle", "queue": len(q["queue"]),
+                "current": q["current"], "done": q["done"], "failed": q["failed"]}
+
+
+def join_all(timeout: float = 10.0) -> int:
+    """Test hook: wait until every workspace's worker has finished; returns how many."""
+    deadline = time.monotonic() + timeout
+    joined: set[int] = set()
+    while True:
+        with _qlock:
+            threads = [q["thread"] for q in _queues.values()
+                       if q["thread"] is not None and q["thread"].is_alive()]
+        if not threads:
+            return len(joined)
+        for t in threads:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return len(joined)
+            t.join(left)
+            joined.add(id(t))
+
+
+def _worker(ctx, ws: str) -> None:
+    q = None
+    try:
+        while True:
+            with _qlock:
+                q = _q(ws)
+                if not q["queue"]:
+                    q["thread"] = None
+                    return
+                item_id = q["queue"].popleft()
+                q["current"] = item_id
+            result = _process(ctx, ws, item_id)
+            with _qlock:
+                q["current"] = None
+                if result == "stopped":
+                    q["queue"].clear()  # unfinished items stay pending in that workspace
+                    q["thread"] = None
+                    return
+                if result == "indexed":
+                    q["done"] += 1
+                elif result == "failed":
+                    q["failed"] += 1
+    except Exception as e:  # noqa: BLE001 - never leave the queue looking busy
+        log.warning("library ingest worker stopped: %s", type(e).__name__)
+        with _qlock:
+            if q is not None:
+                q["current"] = None
+                q["thread"] = None
+
+
+# ---- processing -------------------------------------------------------------------
+
+
+def _loader(ctx, ws: str, item: dict):
+    """Capture the item's source under the lock; return a callable that turns it into
+    Blocks outside the lock."""
+    origin = item["origin"]
+    if origin == "raw":
+        path = lib.raw_path(_ws_dir(ctx, ws), item["sha256"], item["ext"] or "bin")
+        name = f"file.{item['ext'] or 'bin'}"
+        return lambda: _parse_file(name, path.read_bytes())
+    if origin == "document":
+        doc = docs_repo.get_file(ctx.conn, int(item["origin_ref"]))
+        if doc is None:
+            def gone():
+                raise ParseError("原文件缺失")
+            return gone
+        path = docs_repo.file_path(_ws_dir(ctx, ws) / "files", doc)
+        return lambda: _parse_file(doc["filename"], path.read_bytes())
+    if origin == "dataset":
+        kind, code, dataset, digest = item["origin_ref"].split(":", 3)
+        block = store.get_block(ctx.conn, kind, code, dataset)
+        rows = block.data if block is not None and isinstance(block.data, list) else []
+        return lambda: _dataset_blocks(rows, digest)
+    if origin == "note":
+        note = docs_repo.get_note(ctx.conn, int(item["origin_ref"]))
+        html = note["html"] if note else ""
+        return lambda: parse_mod.html_to_text(_strip_ai_sections(html))[1]
+
+    def unknown():
+        raise ParseError("不支持的来源")
+    return unknown
+
+
+def _parse_file(filename: str, data: bytes) -> list:
+    return parse_mod.parse(parse_mod.detect_type(filename, data), data)
+
+
+def _dataset_blocks(rows: list, digest: str) -> list:
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        title, when = _row_key(row)
+        if title and _row_hash(title, when) == digest:
+            parts = [title]
+            content = str(row.get("content") or "").strip()
+            if content:
+                parts.append(content)
+            return [parse_mod.Block("\n".join(parts), None, None, "text", False)]
+    raise ParseError("原始数据已不在缓存中")
+
+
+def _text_source(chunks: list[dict]) -> str:
+    flags = {bool(c["ocr"]) for c in chunks}
+    if flags == {True}:
+        return "ocr"
+    return "mixed" if True in flags else "native"
+
+
+def _process(ctx, ws: str, item_id: int) -> str:
+    """-> "indexed" | "failed" | "skipped" | "stopped"."""
+    with ctx.lock:
+        if not _same(ctx, ws):
+            return "stopped"
+        item = lib.get_item(ctx.conn, item_id)
+        if item is None or item["status"] != "pending":
+            return "skipped"
+        settings = settings_store.get_all(ctx.conn)
+        load = _loader(ctx, ws, item)
+    try:
+        blocks = load()
+        chunks = chunk_mod.chunk(blocks, title=item["title"])
+        if not chunks:
+            raise ParseError("未提取到文字")
+        embedder = embed.get_embedder()
+        model = _index_model(settings, embedder)
+        vecs = []
+        for i in range(0, len(chunks), EMBED_SLICE):
+            with ctx.lock:
+                if not _same(ctx, ws):
+                    return "stopped"
+            part = chunks[i:i + EMBED_SLICE]
+            vecs.extend(embedder.embed([c["header"] + "\n" + c["body"] for c in part]))
+        with ctx.lock:
+            if not _same(ctx, ws):
+                log.info("library ingest write discarded: workspace changed item=%s", item_id)
+                return "stopped"
+            ids = lib.replace_chunks(ctx.conn, item_id, chunks)
+            lib.put_vectors(ctx.conn, model, [(c, embed.to_blob(v)) for c, v in zip(ids, vecs)])
+            ctx.conn.execute(
+                "UPDATE library_items SET text_source=? WHERE id=?", (_text_source(chunks), item_id)
+            )
+            lib.set_status(ctx.conn, item_id, "indexed")
+    except Exception as e:  # noqa: BLE001 - one bad item never stops the queue
+        log.info("library ingest failed item=%s error=%s", item_id, type(e).__name__)
+        with ctx.lock:
+            if not _same(ctx, ws):
+                return "stopped"
+            lib.set_status(ctx.conn, item_id, "failed", _reason(e))
+        return "failed"
+    try:
+        _extract(ctx, item_id)
+    except Exception as e:  # noqa: BLE001 - extraction never fails an indexed item
+        log.info("library extract failed item=%s error=%s", item_id, type(e).__name__)
+    return "indexed"

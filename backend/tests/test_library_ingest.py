@@ -1,0 +1,269 @@
+import io
+import threading
+
+import pytest
+
+from panel.data import store
+from panel.docs import repo as docs_repo
+from panel.errors import ApiError
+from panel.library import embed, ingest
+from panel.library import repo as lib
+from panel.workspaces import workspace_dir
+
+TEXT = "贵州茅台二〇二五年营业收入同比增长百分之十五。" * 10
+
+
+def _pdf_text(pages: list[str]) -> bytes:
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    w = PdfWriter()
+    for t in pages:
+        page = w.add_blank_page(width=300, height=300)
+        font = DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        })
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): w._add_object(font)})
+        })
+        s = DecodedStreamObject()
+        s.set_data(f"BT /F1 12 Tf 10 200 Td ({t}) Tj ET".encode())
+        page[NameObject("/Contents")] = w._add_object(s)
+    b = io.BytesIO()
+    w.write(b)
+    return b.getvalue()
+
+
+def _inst(conn, kind="stock", code="600519", name="贵州茅台") -> int:
+    cur = conn.execute(
+        "INSERT INTO instruments (kind, code, name) VALUES (?,?,?)", (kind, code, name)
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def _ws_dir(ctx, ws=None):
+    return workspace_dir(ctx.data_root, ws or ctx.workspace_id)
+
+
+def _chunks(conn, item_id):
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM library_chunks WHERE item_id=? ORDER BY seq", (item_id,))]
+
+
+def test_add_file_indexes_and_searchable_rows(ctx, conn, monkeypatch):
+    iid = _inst(conn)
+    called = []
+    monkeypatch.setattr(ingest, "_extract", lambda c, item_id: called.append(item_id))
+    res = ingest.add_file(ctx, "年报摘要.txt", TEXT.encode("utf-8"), instrument_id=iid)
+    assert res["duplicate"] is False
+    ingest.join_all()
+    item = lib.get_item(conn, res["item_id"])
+    assert item["status"] == "indexed" and item["error"] is None
+    assert item["origin"] == "raw" and item["kind"] == "upload"
+    assert item["title"] == "年报摘要.txt" and item["text_source"] == "native"
+    assert item["instrument_id"] == iid and item["indexed_at"]
+    assert lib.raw_path(_ws_dir(ctx), item["sha256"], "txt").read_bytes() == TEXT.encode("utf-8")
+    chunks = _chunks(conn, item["id"])
+    assert chunks and chunks[0]["header"] == "年报摘要.txt"
+    hits = conn.execute(
+        "SELECT rowid FROM library_fts WHERE library_fts MATCH ?", ('"营业收入"',)
+    ).fetchall()
+    assert {r[0] for r in hits} == {c["id"] for c in chunks}
+    ids, mat = lib.vectors(conn, "fake-trigram")
+    assert ids == [c["id"] for c in chunks] and mat.shape == (len(chunks), 512)
+    assert called == [item["id"]]
+    st = ingest.status(ctx)
+    assert st["state"] == "idle" and st["queue"] == 0 and st["current"] is None
+    assert st["done"] >= 1
+
+
+def test_extract_hook_failure_does_not_fail_item(ctx, conn, monkeypatch):
+    def boom(c, item_id):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(ingest, "_extract", boom)
+    res = ingest.add_file(ctx, "a.txt", TEXT.encode("utf-8"), instrument_id=None)
+    ingest.join_all()
+    assert lib.get_item(conn, res["item_id"])["status"] == "indexed"
+
+
+def test_broken_file_fails_alone(ctx, conn):
+    secret = "机密正文不应出现在错误里"
+    bad = ingest.add_file(ctx, "坏.pdf", b"%PDF-1.4\n" + secret.encode("utf-8"), instrument_id=None)
+    good = ingest.add_file(ctx, "好.txt", TEXT.encode("utf-8"), instrument_id=None)
+    ingest.join_all()
+    b = lib.get_item(conn, bad["item_id"])
+    g = lib.get_item(conn, good["item_id"])
+    assert b["status"] == "failed"
+    assert b["error"] == "PDF 无法解析"
+    assert secret not in b["error"]
+    assert _chunks(conn, b["id"]) == []
+    assert g["status"] == "indexed"
+    assert ingest.status(ctx)["failed"] >= 1
+
+
+def test_same_pdf_from_upload_and_research_is_one_item(ctx, conn):
+    iid = _inst(conn)
+    pdf = _pdf_text(["Revenue grew fifteen percent in the year under review."])
+    a = ingest.add_file(ctx, "a.pdf", pdf, instrument_id=iid)
+    b = ingest.add_file(ctx, "b.pdf", pdf, instrument_id=iid, kind="research",
+                        title="研报", source_url="https://example.com/r.pdf")
+    assert a["duplicate"] is False and b["duplicate"] is True
+    assert a["item_id"] == b["item_id"]
+    assert conn.execute("SELECT COUNT(*) FROM library_items").fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT COUNT(*) FROM library_item_events WHERE item_id=?", (a["item_id"],)
+    ).fetchone()[0] == 1
+
+    # already an attachment: the item references the document, no second copy is stored
+    files_dir = _ws_dir(ctx) / "files"
+    other = _pdf_text(["Another report about margins and cash flow this year."])
+    doc = docs_repo.save_file(conn, files_dir, iid, "attachment", "附件", "c.pdf", other)
+    c = ingest.add_file(ctx, "c.pdf", other, instrument_id=iid, kind="research")
+    assert c["duplicate"] is False
+    item = lib.get_item(conn, c["item_id"])
+    assert item["origin"] == "document" and item["origin_ref"] == str(doc["id"])
+    assert not lib.raw_path(_ws_dir(ctx), doc["sha256"], "pdf").exists()
+    d = ingest.add_document(ctx, doc["id"])
+    assert d == {"item_id": c["item_id"], "duplicate": True}
+    e = ingest.add_file(ctx, "again.pdf", other, instrument_id=iid)
+    assert e == {"item_id": c["item_id"], "duplicate": True}
+    ingest.sync_existing(ctx)
+    assert conn.execute("SELECT COUNT(*) FROM library_items").fetchone()[0] == 2
+    ingest.join_all()
+    assert lib.get_item(conn, c["item_id"])["status"] == "indexed"
+    assert lib.get_item(conn, a["item_id"])["status"] == "indexed"
+
+
+def test_workspace_switch_discards_ingest_writes(ctx, conn, monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    real = embed.get_embedder()
+
+    class Gated:
+        model_id = real.model_id
+
+        def embed(self, texts):
+            started.set()
+            release.wait(5)
+            return real.embed(texts)
+
+    monkeypatch.setattr(embed, "get_embedder", lambda: Gated())
+    first = ingest.add_file(ctx, "一.txt", TEXT.encode("utf-8"), instrument_id=None)
+    second = ingest.add_file(ctx, "二.txt", ("另一份" + TEXT).encode("utf-8"), instrument_id=None)
+    assert started.wait(5)
+    ctx.switch_workspace("other")
+    release.set()
+    ingest.join_all()
+
+    assert ctx.conn.execute("SELECT COUNT(*) FROM library_items").fetchone()[0] == 0
+    assert ctx.conn.execute("SELECT COUNT(*) FROM library_chunks").fetchone()[0] == 0
+    ctx.switch_workspace("personal")
+    for r in (first, second):
+        item = lib.get_item(ctx.conn, r["item_id"])
+        assert item["status"] == "pending" and item["error"] is None
+        assert _chunks(ctx.conn, item["id"]) == []
+    assert ctx.conn.execute("SELECT COUNT(*) FROM library_vectors").fetchone()[0] == 0
+    assert ingest.status(ctx)["queue"] == 0
+
+    ingest.enqueue(ctx, first["item_id"])
+    ingest.retry(ctx, second["item_id"])
+    ingest.join_all()
+    for r in (first, second):
+        assert lib.get_item(ctx.conn, r["item_id"])["status"] == "indexed"
+
+
+def test_sync_existing_news_dedup_and_note_ai_sections_skipped(ctx, conn):
+    iid = _inst(conn)
+    fid = _inst(conn, "fund", "000001", "某基金")
+    news = [
+        {"title": "茅台发布新品", "content": "新品定价一千五百元。", "published_at": "2026-11-10 09:00:00",
+         "source": "x", "url": "https://example.com/n1"},
+        {"title": "茅台发布新品", "content": "新品定价一千五百元。", "published_at": "2026-11-10 09:00:00",
+         "source": "y", "url": "https://example.com/n1b"},
+        {"title": "茅台分红方案", "content": "每股派息三十元。", "published_at": "2026-11-09 18:00:00",
+         "source": "x", "url": "https://example.com/n2"},
+    ]
+    store.put_block(conn, "stock", "600519", "news", news, "t")
+    store.put_block(conn, "stock", "600519", "notices",
+                    [{"title": "关于回购股份的公告", "type": "回购", "date": "2026-11-08", "url": None}], "t")
+    store.put_block(conn, "fund", "000001", "announcements",
+                    [{"title": "基金季度报告", "date": "2026-10-20", "report_id": "r1",
+                      "category": "定期报告"}], "t")
+    docs_repo.save_note(conn, iid, '<p>我自己的观点：估值偏高。</p>'
+                        '<section data-source="ai" data-message="1"><p>模型生成的段落</p></section>')
+
+    n = ingest.sync_existing(ctx)
+    assert n == 5  # 2 news + 1 notice + 1 announcement + 1 note
+    ingest.join_all()
+    rows = {r["origin_ref"]: r for r in lib.list_items(conn)}
+    assert len(rows) == 5
+    news_items = [r for r in rows.values() if r["kind"] == "news"]
+    assert len(news_items) == 2
+    for r in news_items:
+        assert r["origin"] == "dataset" and r["origin_ref"].startswith("stock:600519:news:")
+        assert len(r["origin_ref"].split(":")[-1]) == 12
+        assert r["instrument_id"] == iid and r["status"] == "indexed"
+    notices = [r for r in rows.values() if r["kind"] == "notice"]
+    assert {r["instrument_id"] for r in notices} == {iid, fid}
+    assert all(r["status"] == "indexed" for r in notices)
+    fund_notice = next(r for r in notices if r["instrument_id"] == fid)
+    assert fund_notice["origin_ref"].startswith("fund:000001:announcements:")
+    assert fund_notice["doc_date"] == "2026-10-20"
+
+    note = rows[str(iid)]
+    assert note["origin"] == "note" and note["kind"] == "note" and note["status"] == "indexed"
+    body = "".join(c["body"] for c in _chunks(conn, note["id"]))
+    assert "估值偏高" in body and "模型生成" not in body
+
+    # again: nothing new, nothing re-queued
+    assert ingest.sync_existing(ctx) == 0
+    ingest.join_all()
+    assert conn.execute("SELECT COUNT(*) FROM library_items").fetchone()[0] == 5
+    assert conn.execute("SELECT COUNT(*) FROM library_item_events").fetchone()[0] == 0
+
+    # only the AI section changed: the indexed text is the same, so no re-queue
+    docs_repo.save_note(conn, iid, '<p>我自己的观点：估值偏高。</p>'
+                        '<section data-source="ai"><p>另一段模型内容</p></section>')
+    assert ingest.sync_existing(ctx) == 0
+
+    docs_repo.save_note(conn, iid, '<p>改主意了：估值合理。</p>')
+    assert ingest.sync_existing(ctx, instrument_id=iid) == 1
+    ingest.join_all()
+    body = "".join(c["body"] for c in _chunks(conn, note["id"]))
+    assert "估值合理" in body and "估值偏高" not in body
+    assert lib.get_item(conn, note["id"])["status"] == "indexed"
+
+
+def test_size_limit_50mb(ctx, conn):
+    with pytest.raises(ApiError) as e:
+        ingest.add_file(ctx, "big.txt", b"a" * (50 * 1024 * 1024 + 1), instrument_id=None)
+    assert e.value.status == 422 and e.value.message == "文件过大（上限 50 MB）"
+    assert conn.execute("SELECT COUNT(*) FROM library_items").fetchone()[0] == 0
+
+
+def test_retry_failed_item(ctx, conn, monkeypatch):
+    real = embed.get_embedder()
+
+    def missing():
+        raise embed.ModelMissing("向量模型文件缺失，请重新安装")
+
+    monkeypatch.setattr(embed, "get_embedder", missing)
+    res = ingest.add_file(ctx, "a.txt", TEXT.encode("utf-8"), instrument_id=None)
+    ingest.join_all()
+    item = lib.get_item(conn, res["item_id"])
+    assert item["status"] == "failed" and item["error"] == "向量模型文件缺失，请重新安装"
+
+    monkeypatch.setattr(embed, "get_embedder", lambda: real)
+    out = ingest.retry(ctx, res["item_id"])
+    assert out["item_id"] == res["item_id"]
+    ingest.join_all()
+    item = lib.get_item(conn, res["item_id"])
+    assert item["status"] == "indexed" and item["error"] is None
+    assert _chunks(conn, item["id"])
+
+    with pytest.raises(ApiError) as e:
+        ingest.retry(ctx, 9999)
+    assert e.value.status == 404

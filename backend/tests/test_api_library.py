@@ -257,3 +257,35 @@ def test_extract_setting_via_settings_api(client):
     r = client.patch("/api/settings", json={"library.extract.enabled": False})
     assert r.status_code == 200
     assert client.get("/api/settings").json()["library.extract.enabled"] is False
+
+
+def test_delete_while_processing_is_409(client, ctx, monkeypatch):
+    import threading
+
+    from panel.library import embed
+
+    started, release = threading.Event(), threading.Event()
+    real = embed.get_embedder()
+
+    class Gated:
+        model_id = real.model_id
+
+        def embed(self, texts):
+            started.set()
+            release.wait(5)
+            return real.embed(texts)
+
+    monkeypatch.setattr(embed, "get_embedder", lambda: Gated())
+    a = _upload(client).json()["item_id"]
+    assert started.wait(5)
+    r = client.delete(f"/api/library/items/{a}")
+    assert r.status_code == 409 and r.json()["message"] == "这份资料正在处理，请稍后再删除"
+    assert client.get(f"/api/library/items/{a}").status_code == 200
+    release.set()
+    ingest.join_all()
+    assert client.delete(f"/api/library/items/{a}").json() == {"ok": True}
+
+
+def test_rebuild_non_string_model_422(client):
+    r = client.post("/api/library/rebuild", json={"model": 5})
+    assert r.status_code == 422

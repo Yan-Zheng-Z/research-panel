@@ -34,6 +34,10 @@ class ResearchBody(BaseModel):
     industry: str | None = None
 
 
+class RebuildBody(BaseModel):
+    model: str | None = None
+
+
 class SyncBody(BaseModel):
     instrument_id: int | None = None
 
@@ -136,6 +140,8 @@ def get_item(item_id: int, request: Request):
 def delete_item(item_id: int, request: Request):
     ctx = request.app.state.ctx
     ctx.ensure_connection()
+    if ingest.status(ctx)["current"] == item_id:
+        raise ApiError(409, "这份资料正在处理，请稍后再删除")
     with ctx.lock:
         if not lib.delete_item(ctx.conn, _ws_dir(ctx), item_id):
             raise ApiError(404, "条目不存在")
@@ -228,8 +234,8 @@ def repair(request: Request):
 
 
 @router.post("/api/library/rebuild")
-def rebuild(request: Request, body: dict | None = None):
-    model = (body or {}).get("model")
+def rebuild(request: Request, body: RebuildBody | None = None):
+    model = body.model if body else None
     try:
         return check.rebuild_vectors(request.app.state.ctx, model)
     except embed.ModelMissing as e:

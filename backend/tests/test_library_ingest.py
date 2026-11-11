@@ -413,3 +413,43 @@ def test_add_research_reuses_download_whitelist(ctx, conn, monkeypatch):
     with pytest.raises(ApiError, match="不是 PDF"):
         ingest.add_research(ctx, pdf_url=url, title="x", date="2026-05-01",
                             instrument_id=None, industry=None)
+
+
+def test_add_url_and_research_discard_after_workspace_switch(ctx, conn, monkeypatch):
+    from panel.api import docs as docs_api
+    from panel.data import web_fetch
+
+    iid = _inst(conn)
+    html = f"<html><title>t</title><body><p>{TEXT}</p></body></html>"
+
+    def switching_fetch(url, settings):
+        ctx.switch_workspace("other")
+        return {"final_url": "https://example.com/a", "content_type": "text/html",
+                "html": html, "body": html.encode("utf-8"), "fetched_at": "x"}
+
+    monkeypatch.setattr(web_fetch, "fetch_page", switching_fetch)
+    with pytest.raises(ApiError) as e:
+        ingest.add_url(ctx, "https://example.com/a", instrument_id=iid)
+    assert e.value.status == 409 and "工作空间已切换" in e.value.message
+    ctx.switch_workspace("personal")
+    assert ctx.conn.execute("SELECT COUNT(*) FROM library_items").fetchone()[0] == 0
+    ctx.switch_workspace("other")
+    assert ctx.conn.execute("SELECT COUNT(*) FROM library_items").fetchone()[0] == 0
+    ctx.switch_workspace("personal")
+
+    pdf = _pdf_text(["Revenue grew fifteen percent in the year under review."])
+
+    def switching_download(settings, url):
+        ctx.switch_workspace("other")
+        return pdf
+
+    monkeypatch.setattr(docs_api, "_download", switching_download)
+    with pytest.raises(ApiError) as e:
+        ingest.add_research(ctx, pdf_url="https://pdf.dfcfw.com/a.pdf", title="x",
+                            date="2026-05-01", instrument_id=iid, industry=None)
+    assert e.value.status == 409
+    ingest.join_all()
+    ctx.switch_workspace("personal")
+    assert ctx.conn.execute("SELECT COUNT(*) FROM library_items").fetchone()[0] == 0
+    ctx.switch_workspace("other")
+    assert ctx.conn.execute("SELECT COUNT(*) FROM library_items").fetchone()[0] == 0

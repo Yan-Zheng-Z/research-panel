@@ -105,3 +105,51 @@ def test_http_error_and_bad_type(monkeypatch, public_dns):
         lambda r: httpx.Response(200, headers={"content-type": "image/png"}, content=b"x")))
     with pytest.raises(web_fetch.FetchRefused, match="类型"):
         web_fetch.fetch_page("http://example.com/", {})
+
+
+@pytest.mark.parametrize("url", [
+    "http://100.64.0.1/", "http://[fec0::1]/", "http://2130706433/", "http://0x7f.0.0.1/",
+    "http://017700000001/", "http://192.0.2.1/", "http://[fc00::1]/",
+])
+def test_non_global_and_legacy_literals_refused(monkeypatch, url):
+    monkeypatch.setattr(web_fetch, "_client", _client_for(_no_request))
+    with pytest.raises(web_fetch.FetchRefused, match="本机或内网"):
+        web_fetch.fetch_page(url, {})
+
+
+def test_fake_ip_range_gets_specific_message(monkeypatch):
+    monkeypatch.setattr(web_fetch.socket, "getaddrinfo",
+                        lambda *a, **k: [(2, 1, 6, "", ("198.18.0.23", 0))])
+    monkeypatch.setattr(web_fetch, "_client", _client_for(_no_request))
+    with pytest.raises(web_fetch.FetchRefused) as e:
+        web_fetch.fetch_page("http://example.com/", {})
+    assert str(e.value) == ("该网址被解析到代理软件的虚拟地址（198.18.x.x），无法确认是否为内网，"
+                            "已拒绝。可在代理软件中关闭 fake-ip 或改用其他模式后重试。")
+
+
+def test_total_deadline_covers_body_and_hops(monkeypatch, public_dns):
+    import time
+
+    monkeypatch.setattr(web_fetch, "TIMEOUT", 0.4)
+
+    class Slow(httpx.SyncByteStream):
+        def __iter__(self):
+            for _ in range(50):
+                time.sleep(0.1)
+                yield b"a"
+
+    monkeypatch.setattr(web_fetch, "_client", _client_for(
+        lambda r: httpx.Response(200, headers={"content-type": "text/html"}, stream=Slow())))
+    t0 = time.monotonic()
+    with pytest.raises(web_fetch.FetchRefused, match="超时"):
+        web_fetch.fetch_page("http://example.com/", {})
+    assert time.monotonic() - t0 < 2
+
+    # slow redirects: each hop is fast, the whole call is not
+    def hop(request):
+        time.sleep(0.15)
+        return httpx.Response(302, headers={"location": "/n"})
+
+    monkeypatch.setattr(web_fetch, "_client", _client_for(hop))
+    with pytest.raises(web_fetch.FetchRefused, match="超时"):
+        web_fetch.fetch_page("http://example.com/", {})

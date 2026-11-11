@@ -27,11 +27,23 @@ class FetchRefused(Exception):
     """Refused or failed fetch; the message is a short Chinese reason."""
 
 
-def _bad_ip(ip: ipaddress._BaseAddress) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved
-            or ip.is_multicast or ip.is_unspecified)
+_FAKE_IP = ipaddress.ip_network("198.18.0.0/15")  # proxy software "fake-ip" range
+_FAKE_IP_MSG = ("该网址被解析到代理软件的虚拟地址（198.18.x.x），无法确认是否为内网，已拒绝。"
+                "可在代理软件中关闭 fake-ip 或改用其他模式后重试。")
+
+
+def _check_addrs(addrs: list) -> None:
+    """Only globally routable addresses pass (IPv4-mapped IPv6 is judged as its IPv4)."""
+    fake = False
+    for ip in addrs:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if isinstance(ip, ipaddress.IPv4Address) and ip in _FAKE_IP:
+            fake = True
+        elif not ip.is_global or getattr(ip, "is_site_local", False):  # fec0::/10 slips past is_global
+            raise FetchRefused("不允许访问本机或内网地址")
+    if fake:
+        raise FetchRefused(_FAKE_IP_MSG)
 
 
 def _check_url(url: str) -> str:
@@ -51,6 +63,13 @@ def _check_url(url: str) -> str:
     try:
         addrs = [ipaddress.ip_address(host)]
     except ValueError:
+        addrs = None
+    if addrs is None:
+        try:  # legacy IPv4 spellings (decimal / hex / octal) that resolvers accept
+            addrs = [ipaddress.IPv4Address(socket.inet_aton(host))]
+        except (OSError, ValueError):
+            addrs = None
+    if addrs is None:
         try:
             infos = socket.getaddrinfo(host, None)
         except OSError:
@@ -63,8 +82,7 @@ def _check_url(url: str) -> str:
                 raise FetchRefused("无法解析网址的域名") from None
         if not addrs:
             raise FetchRefused("无法解析网址的域名")
-    if any(_bad_ip(a) for a in addrs):
-        raise FetchRefused("不允许访问本机或内网地址")
+    _check_addrs(addrs)
     return host
 
 
@@ -72,11 +90,13 @@ def _client(settings: dict) -> httpx.Client:
     return net.httpx_client(settings)
 
 
-def _get(client: httpx.Client, url: str) -> tuple[int, dict, bytes]:
+def _get(client: httpx.Client, url: str, deadline: float) -> tuple[int, dict, bytes]:
     """One request, no redirect following; body capped at MAX_BYTES."""
     buf = bytearray()
-    deadline = time.monotonic() + TIMEOUT
-    with client.stream("GET", url, follow_redirects=False, timeout=TIMEOUT) as resp:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise FetchRefused("网页下载超时")
+    with client.stream("GET", url, follow_redirects=False, timeout=left) as resp:
         headers = {k.lower(): v for k, v in resp.headers.items()}
         if 300 <= resp.status_code < 400:
             return resp.status_code, headers, b""
@@ -107,11 +127,12 @@ def fetch_page(url: str, settings: dict) -> dict:
     """-> {"final_url","content_type","html","body","fetched_at"} for a web page, or
     {"final_url","content_type","pdf","fetched_at"} for a PDF. Raises FetchRefused."""
     current = url
+    deadline = time.monotonic() + TIMEOUT  # one budget for every hop, connect and body
     try:
         with _client(settings) as client:
             for _ in range(MAX_REDIRECTS + 1):
                 _check_url(current)
-                status, headers, body = _get(client, current)
+                status, headers, body = _get(client, current, deadline)
                 if 300 <= status < 400:
                     loc = headers.get("location")
                     if not loc:
@@ -131,5 +152,7 @@ def fetch_page(url: str, settings: dict) -> dict:
             raise FetchRefused("网页跳转次数过多")
     except FetchRefused:
         raise
+    except httpx.TimeoutException:
+        raise FetchRefused("网页下载超时") from None
     except httpx.HTTPError:
         raise FetchRefused("网页下载失败，请检查网络") from None

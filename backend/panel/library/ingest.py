@@ -128,7 +128,7 @@ def _reason(e: Exception) -> str:
 def add_file(
     ctx, filename: str, data: bytes, *, instrument_id: int | None, industry: str | None = None,
     kind="upload", title: str | None = None, source_url: str | None = None,
-    doc_date: str | None = None,
+    doc_date: str | None = None, expected_ws: str | None = None,
 ) -> dict:
     if len(data) > MAX_FILE_BYTES:
         raise ApiError(422, "文件过大（上限 50 MB）", field="file")
@@ -140,6 +140,8 @@ def add_file(
             "source_url": source_url, "doc_date": doc_date}
     with ctx.lock:
         ws = ctx.workspace_id
+        if expected_ws is not None and not _same(ctx, expected_ws):
+            raise ApiError(409, "工作空间已切换，已放弃保存")
         existing = _item_by_sha(ctx.conn, sha)
         if existing is not None:
             _touch(ctx.conn, existing, kind)
@@ -168,7 +170,7 @@ def add_file(
         part.write_bytes(data)
         os.replace(part, path)
     with ctx.lock:
-        if not _same(ctx, ws):
+        if not _same(ctx, ws) or (expected_ws is not None and ws != expected_ws):
             raise ApiError(409, "工作空间已切换，请重试")
         item_id, created = lib.upsert_item(
             ctx.conn, **meta, title=title or name, instrument_id=instrument_id,
@@ -204,13 +206,13 @@ def add_url(ctx, url: str, *, instrument_id: int | None = None,
         if not name.lower().endswith(".pdf"):
             name = "网页.pdf"
         return add_file(ctx, name, page["pdf"], instrument_id=instrument_id, industry=industry,
-                        kind="url", source_url=final)
+                        kind="url", source_url=final, expected_ws=ws)
     title = (parse_mod.html_to_text(page["html"])[0] or "").strip()
     if not title:
         parts = urlsplit(final)
         title = (parts.hostname or "") + parts.path
     return add_file(ctx, "page.html", page["body"], instrument_id=instrument_id,
-                    industry=industry, kind="url", title=title[:200], source_url=final)
+                    industry=industry, kind="url", title=title[:200], source_url=final, expected_ws=ws)
 
 
 def add_research(ctx, *, pdf_url: str, title: str, date: str,
@@ -224,7 +226,8 @@ def add_research(ctx, *, pdf_url: str, title: str, date: str,
         raise ApiError(422, "下载内容不是 PDF 文件")
     full = f"{date} {title}".strip()
     return add_file(ctx, f"{full}.pdf", data, instrument_id=instrument_id, industry=industry,
-                    kind="research", title=full, source_url=pdf_url, doc_date=date or None)
+                    kind="research", title=full, source_url=pdf_url, doc_date=date or None,
+                    expected_ws=ws)
 
 
 def add_document(ctx, doc_id) -> dict:

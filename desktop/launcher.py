@@ -152,6 +152,40 @@ def _smoke_report(ok: bool, message: str) -> int:
     return 0 if ok else 1
 
 
+def _smoke_library_models() -> str | None:
+    """Check the bundled embedding model and OCR engine; return a failure message or None."""
+    try:
+        from panel.library import embed
+
+        vec = embed.get_embedder().embed(["向量模型自检"])
+        if tuple(vec.shape) != (1, embed.DIM):
+            return f"SMOKE FAIL: embed shape {tuple(vec.shape)}"
+    except Exception as e:  # noqa: BLE001
+        return f"SMOKE FAIL: embed ({type(e).__name__}: {e})"
+    try:
+        import io
+
+        from PIL import Image, ImageDraw, ImageFont
+
+        from panel.library import ocr
+
+        font_path = "C:/Windows/Fonts/msyh.ttc"
+        try:
+            font = ImageFont.truetype(font_path, 40)
+        except OSError:
+            font = ImageFont.load_default(size=40)
+        img = Image.new("RGB", (320, 90), "white")
+        ImageDraw.Draw(img).text((20, 20), "1309.04", fill="black", font=font)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        text = "".join(ocr.get_engine()(buf.getvalue()))
+        if "1309.04" not in text:
+            return "SMOKE FAIL: ocr text mismatch"
+    except Exception as e:  # noqa: BLE001
+        return f"SMOKE FAIL: ocr ({type(e).__name__}: {e})"
+    return None
+
+
 def smoke() -> int:
     """Start only the backend on a throw-away data root and probe the main APIs."""
     import os
@@ -180,6 +214,9 @@ def smoke() -> int:
                 import akshare  # noqa: F401  (packaged build must bundle it fully)
             except Exception as e:  # noqa: BLE001
                 return _smoke_report(False, f"SMOKE FAIL: akshare import ({e!r})")
+            failed = _smoke_library_models()
+            if failed:
+                return _smoke_report(False, failed)
             root = load_data_root()
             ws = workspaces.get_current(root)
             token = secrets.token_urlsafe(32)

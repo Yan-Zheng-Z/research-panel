@@ -581,3 +581,51 @@ export type LibraryRepair = {
 }
 
 export type LibraryRebuild = { state: 'idle' | 'running' | 'done' | 'error'; done: number; total: number; error: string | null; model: string | null }
+
+// ---- AI 工作区（第 5a 阶段） ----
+
+export type ChatContext = {
+  instrument_data: boolean
+  library: boolean
+  briefing: boolean
+  instruments: number[]
+  items: number[]
+  archive: number[]
+}
+
+export type ChatConversation = {
+  id: number
+  instrument_id: number | null
+  title: string
+  context: ChatContext
+  created_at?: string
+  updated_at?: string
+}
+
+export type ChatSource = {
+  id: number
+  kind?: string
+  title: string
+  time?: string | null
+  url?: string | null
+  page?: number | null
+  item_id?: number | null
+  ocr?: boolean
+  cited?: boolean
+}
+
+export type ChatMessage = {
+  id: number
+  conversation_id: number
+  role: 'user' | 'assistant'
+  content: string
+  sources: { sources?: ChatSource[]; omitted?: number } | null
+  deleted_count: number
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  edited: boolean
+  excluded: boolean
+  created_at?: string
+}
+
+export type ArchiveEntry = { id: number; kind: string; ref: string; title: string; archived_at: string }

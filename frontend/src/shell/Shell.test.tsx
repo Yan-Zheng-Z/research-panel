@@ -49,9 +49,10 @@ test('workspace name always shown', async () => {
 
 test('ai sidebar collapse persists in rp.layout', async () => {
   renderShell()
-  expect(screen.getByText('AI 工作区将在第 5 阶段提供')).toBeInTheDocument()
+  expect(screen.getByText('综合工作区')).toBeInTheDocument()
+  expect(screen.getByPlaceholderText('向 AI 提问')).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: '收起 AI 侧栏' }))
-  expect(screen.queryByText('AI 工作区将在第 5 阶段提供')).toBeNull()
+  expect(screen.queryByPlaceholderText('向 AI 提问')).toBeNull()
   expect(JSON.parse(localStorage.getItem('rp.layout')!).sidebarCollapsed).toBe(true)
 })
 

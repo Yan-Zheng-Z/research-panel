@@ -2,7 +2,7 @@ import { Empty } from 'antd'
 import { useCallback, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
-import type { WorkspaceList } from '../api/types'
+import type { Instrument, WorkspaceList } from '../api/types'
 import { IconRail } from './IconRail'
 import { AiSidebar } from './AiSidebar'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
@@ -62,6 +62,11 @@ export function Shell() {
   }, [])
 
   const active = MODULES.find((m) => m.id === module)!
+  const openArchive = (inst: Instrument, tab: string) => {
+    select(inst)
+    setArchiveTab(tab)
+    setModuleRaw('archive')
+  }
 
   return (
     <div className="shell">
@@ -101,20 +106,14 @@ export function Shell() {
           ) : module === 'monitor' ? (
             <MonitorPage />
           ) : module === 'library' ? (
-            <LibraryPage
-              onOpenArchive={(inst, tab) => {
-                select(inst)
-                setArchiveTab(tab)
-                setModuleRaw('archive')
-              }}
-            />
+            <LibraryPage onOpenArchive={openArchive} />
           ) : (
             <Placeholder phase={active.phase ?? ''} />
           )}
         </main>
         {layout.sidebarCollapsed ? <div className="g-gap" /> : <Splitter onDrag={(dx) => update({ sidebarWidth: clamp(layout.sidebarWidth - dx, 240, 560) })} />}
         <div className="glass g-ai" style={{ width: layout.sidebarCollapsed ? 36 : layout.sidebarWidth, flex: 'none' }}>
-          <AiSidebar collapsed={layout.sidebarCollapsed} onToggle={() => update({ sidebarCollapsed: !layout.sidebarCollapsed })} />
+          <AiSidebar collapsed={layout.sidebarCollapsed} onToggle={() => update({ sidebarCollapsed: !layout.sidebarCollapsed })} instrument={selected} onOpenArchive={openArchive} />
         </div>
       </div>
     </div>

@@ -44,15 +44,81 @@ function highlight(text: string, query: string): ReactNode {
   )
 }
 
-function useInstruments(): Instrument[] {
+export function useInstruments(): Instrument[] {
   const watch = useQuery({ queryKey: ['watchlist'], queryFn: () => api<WatchItem[]>('/api/watchlist') })
   const positions = useQuery({ queryKey: ['positions'], queryFn: () => api<PositionRow[]>('/api/positions') })
   return useMemo(() => {
     const map = new Map<number, Instrument>()
-    for (const w of watch.data ?? []) map.set(w.id, { id: w.id, kind: w.kind, code: w.code, name: w.name, exchange: w.exchange })
-    for (const p of positions.data ?? []) map.set(p.instrument.id, p.instrument)
+    for (const w of Array.isArray(watch.data) ? watch.data : []) map.set(w.id, { id: w.id, kind: w.kind, code: w.code, name: w.name, exchange: w.exchange })
+    for (const p of Array.isArray(positions.data) ? positions.data : []) map.set(p.instrument.id, p.instrument)
     return [...map.values()]
   }, [watch.data, positions.data])
+}
+
+type ViewerOptions = {
+  instruments: Instrument[]
+  onOpenArchive?: (inst: Instrument, tabLabel: string) => void
+  onError: (message: string) => void
+}
+
+/** 资料库与 AI 侧栏共用的“打开原文”：PDF / 网页 / 文本在弹窗里看（PDF 可带页码），其它文件下载，档案类跳到档案页 */
+export function useOriginalViewer({ instruments, onOpenArchive, onError }: ViewerOptions) {
+  const [viewer, setViewer] = useState<{ src: string; title: string; pdf: boolean } | null>(null)
+
+  const closeViewer = () => {
+    if (viewer) URL.revokeObjectURL(viewer.src.split('#')[0])
+    setViewer(null)
+  }
+
+  const openOriginal = async (id: number, title: string, page?: number | null) => {
+    try {
+      const blob = await apiBlob(`/api/library/items/${id}/original`)
+      if (blob.type.includes('application/json')) {
+        const body = JSON.parse(await blob.text()) as Redirect
+        const r = body.redirect
+        const inst = instruments.find((i) => i.id === r.instrument_id)
+        if (!inst || !onOpenArchive) {
+          onError('该标的不在自选或持仓里，请先添加到标的列表后再从档案查看')
+          return
+        }
+        onOpenArchive(inst, ARCHIVE_TAB[r.tab] ?? '概览')
+        return
+      }
+      const src = URL.createObjectURL(blob)
+      if (/pdf|html|text\/plain/.test(blob.type)) {
+        const pdf = blob.type.includes('pdf')
+        setViewer({ src: pdf && page ? `${src}#page=${page}` : src, title, pdf })
+      } else {
+        const a = document.createElement('a')
+        a.href = src
+        a.download = title
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(src), 10_000)
+      }
+    } catch (e) {
+      onError(err(e, '打开原文失败'))
+    }
+  }
+
+  const viewerModal = (
+    <Modal title={viewer?.title} open={viewer != null} footer={null} width="80vw" onCancel={closeViewer} destroyOnHidden>
+      {viewer && (
+        <>
+          {/* PDF 要用浏览器内置查看器，沙箱会让它空白；网页 / 文本保持沙箱（不运行脚本） */}
+          {viewer.pdf ? (
+            <iframe title="原文" src={viewer.src} style={{ width: '100%', height: '72vh', border: 0 }} />
+          ) : (
+            <iframe title="原文" src={viewer.src} sandbox="" style={{ width: '100%', height: '72vh', border: 0 }} />
+          )}
+          <a href={viewer.src.split('#')[0]} download={viewer.title}>
+            下载原文
+          </a>
+        </>
+      )}
+    </Modal>
+  )
+
+  return { openOriginal, viewerModal }
 }
 
 export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
@@ -68,9 +134,13 @@ export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
   const [notes, setNotes] = useState<string[]>([])
   const [urlOpen, setUrlOpen] = useState(false)
   const [url, setUrl] = useState('')
-  const [viewer, setViewer] = useState<{ src: string; title: string; pdf: boolean } | null>(null)
   const [dragging, setDragging] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
+  const { openOriginal, viewerModal } = useOriginalViewer({
+    instruments,
+    onOpenArchive,
+    onError: (m) => setNotes([m]),
+  })
   const names = useMemo(() => new Map(instruments.map((i) => [i.id, i.name])), [instruments])
 
   const status = useQuery({
@@ -185,41 +255,6 @@ export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
     },
     onError: (e) => setNotes([err(e, '删除失败')]),
   })
-
-  const closeViewer = () => {
-    if (viewer) URL.revokeObjectURL(viewer.src.split('#')[0])
-    setViewer(null)
-  }
-
-  const openOriginal = async (id: number, title: string, page?: number | null) => {
-    try {
-      const blob = await apiBlob(`/api/library/items/${id}/original`)
-      if (blob.type.includes('application/json')) {
-        const body = JSON.parse(await blob.text()) as Redirect
-        const r = body.redirect
-        const inst = instruments.find((i) => i.id === r.instrument_id)
-        if (!inst || !onOpenArchive) {
-          setNotes(['该标的不在自选或持仓里，请先添加到标的列表后再从档案查看'])
-          return
-        }
-        onOpenArchive(inst, ARCHIVE_TAB[r.tab] ?? '概览')
-        return
-      }
-      const src = URL.createObjectURL(blob)
-      if (/pdf|html|text\/plain/.test(blob.type)) {
-        const pdf = blob.type.includes('pdf')
-        setViewer({ src: pdf && page ? `${src}#page=${page}` : src, title, pdf })
-      } else {
-        const a = document.createElement('a')
-        a.href = src
-        a.download = title
-        a.click()
-        setTimeout(() => URL.revokeObjectURL(src), 10_000)
-      }
-    } catch (e) {
-      setNotes([err(e, '打开原文失败')])
-    }
-  }
 
   const pickFiles = (list: FileList | null) => {
     const files = list ? Array.from(list) : []
@@ -401,21 +436,7 @@ export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
         )}
       </Modal>
 
-      <Modal title={viewer?.title} open={viewer != null} footer={null} width="80vw" onCancel={closeViewer} destroyOnHidden>
-        {viewer && (
-          <>
-            {/* PDF 要用浏览器内置查看器，沙箱会让它空白；网页 / 文本保持沙箱（不运行脚本） */}
-            {viewer.pdf ? (
-              <iframe title="原文" src={viewer.src} style={{ width: '100%', height: '72vh', border: 0 }} />
-            ) : (
-              <iframe title="原文" src={viewer.src} sandbox="" style={{ width: '100%', height: '72vh', border: 0 }} />
-            )}
-            <a href={viewer.src.split('#')[0]} download={viewer.title}>
-              下载原文
-            </a>
-          </>
-        )}
-      </Modal>
+      {viewerModal}
     </div>
   )
 }

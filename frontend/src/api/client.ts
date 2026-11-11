@@ -61,3 +61,13 @@ async function throwIfNotOk(res: Response): Promise<void> {
 export function apiUpload<T>(path: string, form: FormData): Promise<T> {
   return api<T>(path, { method: 'POST', body: form })
 }
+
+/** 流式接口（SSE）：返回原始 Response 由调用方读取 body；状态码不对时与 api 一样抛 ApiError */
+export async function apiStream(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers)
+  headers.set('X-Panel-Token', getToken())
+  if (init.body != null && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
+  const res = await fetch(path, { ...init, headers })
+  await throwIfNotOk(res)
+  return res
+}

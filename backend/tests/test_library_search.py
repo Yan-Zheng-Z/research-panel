@@ -119,3 +119,19 @@ def test_search_ctx_embeds_outside_lock_and_uses_index_model(ctx, conn, monkeypa
     monkeypatch.setattr(embed, "embed_query", lambda t: (seen.append(ctx.lock._is_owned()), real(t))[1])
     res = search.search_ctx(ctx, "贵州茅台营收增长")
     assert seen == [False] and len(res["chunks"]) == 1
+
+
+def test_keyword_path_splits_chinese_question_into_terms(conn):
+    _, both = _add(conn, ["贵州茅台2025年三季度营业收入为 398 亿元，同比增长。"], ref="a", vec=False)
+    _, one = _add(conn, ["贵州茅台召开股东大会。"], ref="b", vec=False)
+    _add(conn, ["平安银行发布公告。"], ref="c", vec=False)
+    where, args = search._filters(None, None, None, None, None)
+    got = search._keyword_path(conn, "请问贵州茅台 2025年三季度的营业收入是多少？", where, args)
+    assert got[0] == both[0]  # the chunk with both terms ranks first
+    assert one[0] in got
+    assert len(got) == 2
+
+
+def test_keyword_terms_rules():
+    terms = search._terms("贵州茅台，2025年三季度？毛利 x 的")
+    assert terms == ["贵州茅台", "2025年三季度", "毛利"]

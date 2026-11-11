@@ -204,3 +204,39 @@ def test_ingest_calls_extract_run():
     from panel.library import ingest
 
     assert ingest._extract is extract.run
+
+
+def test_extraction_capped_at_max_batches_most_digits_first(ctx, conn, monkeypatch):
+    bodies = [f"第{i}部分：营业收入100.5亿元。" + "说明文字" * 1500 for i in range(40)]
+    bodies.append("重点：营业收入1505.6亿元，净利润747.3亿元，毛利率91.9%，增速15.7%。"
+                  + "说明文字" * 1500)
+    item_id, _ = _item(conn, bodies)
+    assert len(extract._batches("年报", [{"id": 0, "body": b, "page": None} for b in bodies])) >= 40
+    fake = _patch(monkeypatch, reply=[])
+    extract.run(ctx, item_id)
+    assert 1 <= len(fake.prompts) <= extract.MAX_EXTRACT_BATCHES == 8
+    sent = "".join(m["content"] for p in fake.prompts for m in p)
+    assert "重点：营业收入1505.6亿元" in sent  # the most digit-dense chunk goes first
+
+
+def test_extraction_skipped_when_half_daily_cap_used(ctx, conn, monkeypatch):
+    item_id, _ = _item(conn, [CHUNK_A])
+    settings_store.set_many(conn, {"llm.daily_token_cap": 100000})
+    used = ChatResult(text="", model="deepseek-flash", served_model="deepseek-flash",
+                      prompt_tokens=0, completion_tokens=0)
+    llm_service._insert_usage(conn, llm_service.clock.stamp(), "chat", used, 40000, 10000, False)
+    conn.commit()
+    fake = _patch(monkeypatch, reply=[_fact()])
+    assert extract.run(ctx, item_id)["skipped"] is True
+    assert fake.prompts == []
+
+
+def test_extraction_not_skipped_when_cap_unlimited(ctx, conn, monkeypatch):
+    item_id, _ = _item(conn, [CHUNK_A])
+    settings_store.set_many(conn, {"llm.daily_token_cap": 0})
+    used = ChatResult(text="", model="deepseek-flash", served_model="deepseek-flash",
+                      prompt_tokens=0, completion_tokens=0)
+    llm_service._insert_usage(conn, llm_service.clock.stamp(), "chat", used, 9000000, 0, False)
+    conn.commit()
+    fake = _patch(monkeypatch, reply=[_fact()])
+    assert extract.run(ctx, item_id)["skipped"] is False and len(fake.prompts) == 1

@@ -376,7 +376,36 @@ def retry(ctx, item_id) -> dict:
     return {"item_id": int(item_id), "status": "pending"}
 
 
+def _worker_alive(ws: str) -> bool:
+    with _qlock:
+        q = _queues.get(ws)
+        return q is not None and q["thread"] is not None and q["thread"].is_alive()
+
+
+def resume_pending(ctx) -> int:
+    """Queues are memory-only: after an app restart or a workspace switch, ``pending``
+    rows have no worker. When the current workspace has no live worker, queue them
+    (``_enqueue`` skips ids already queued; ``_process`` skips non-pending items).
+    Returns how many were queued. Cheap when nothing is pending."""
+    ctx.ensure_connection()
+    with ctx.lock:
+        ws = ctx.workspace_id
+        if ctx.conn is None:
+            return 0
+    if _worker_alive(ws):
+        return 0
+    with ctx.lock:
+        if not _same(ctx, ws):
+            return 0
+        ids = [r[0] for r in ctx.conn.execute(
+            "SELECT id FROM library_items WHERE status='pending' ORDER BY id")]
+    if ids:
+        _enqueue(ctx, ws, ids)
+    return len(ids)
+
+
 def status(ctx) -> dict:
+    resume_pending(ctx)
     with ctx.lock:
         ws = ctx.workspace_id
     with _qlock:

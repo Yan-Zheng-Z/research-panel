@@ -167,10 +167,8 @@ def test_workspace_switch_discards_ingest_writes(ctx, conn, monkeypatch):
         assert item["status"] == "pending" and item["error"] is None
         assert _chunks(ctx.conn, item["id"]) == []
     assert ctx.conn.execute("SELECT COUNT(*) FROM library_vectors").fetchone()[0] == 0
-    assert ingest.status(ctx)["queue"] == 0
-
-    ingest.enqueue(ctx, first["item_id"])
-    ingest.retry(ctx, second["item_id"])
+    # the stopped queue is memory-only: status() resumes the still-pending items
+    ingest.status(ctx)
     ingest.join_all()
     for r in (first, second):
         assert lib.get_item(ctx.conn, r["item_id"])["status"] == "indexed"
@@ -453,3 +451,55 @@ def test_add_url_and_research_discard_after_workspace_switch(ctx, conn, monkeypa
     assert ctx.conn.execute("SELECT COUNT(*) FROM library_items").fetchone()[0] == 0
     ctx.switch_workspace("other")
     assert ctx.conn.execute("SELECT COUNT(*) FROM library_items").fetchone()[0] == 0
+
+
+def _orphan_pending(ctx, conn, monkeypatch, name="遗留.txt", body=TEXT):
+    """A pending item whose in-memory queue was lost (e.g. the app was closed mid-ingest)."""
+    real = ingest._enqueue
+    monkeypatch.setattr(ingest, "_enqueue", lambda *a, **k: None)
+    item_id = ingest.add_file(ctx, name, body.encode("utf-8"), instrument_id=None)["item_id"]
+    monkeypatch.setattr(ingest, "_enqueue", real)
+    assert lib.get_item(conn, item_id)["status"] == "pending"
+    return item_id
+
+
+def test_status_resumes_orphan_pending_items_once(ctx, conn, monkeypatch):
+    monkeypatch.setattr(ingest, "_extract", lambda c, item_id: None)
+    item_id = _orphan_pending(ctx, conn, monkeypatch)
+    gate, seen = threading.Event(), []
+    real_process = ingest._process
+
+    def gated(c, ws, iid):
+        seen.append(iid)
+        gate.wait(5)
+        return real_process(c, ws, iid)
+
+    monkeypatch.setattr(ingest, "_process", gated)
+    assert ingest.status(ctx)["state"] == "running"
+    ingest.status(ctx)  # worker alive: nothing enqueued twice
+    ingest.status(ctx)
+    gate.set()
+    ingest.join_all()
+    ingest.status(ctx)  # nothing pending any more: no new worker
+    ingest.join_all()
+    assert seen == [item_id]
+    assert lib.get_item(conn, item_id)["status"] == "indexed"
+
+
+def test_startup_and_workspace_switch_resume_pending(ctx, conn, monkeypatch):
+    from panel.main import create_app
+
+    monkeypatch.setattr(ingest, "_extract", lambda c, item_id: None)
+    item_id = _orphan_pending(ctx, conn, monkeypatch)
+    create_app(ctx)  # app startup
+    ingest.join_all()
+    assert lib.get_item(conn, item_id)["status"] == "indexed"
+
+    calls = []
+    monkeypatch.setattr(ingest, "resume_pending", lambda c: calls.append(c.workspace_id) or 0)
+    from fastapi.testclient import TestClient
+
+    with TestClient(create_app(ctx), headers={"X-Panel-Token": "t"}) as client:
+        calls.clear()
+        client.post("/api/workspaces/work/activate").raise_for_status()
+    assert calls == ["work"]

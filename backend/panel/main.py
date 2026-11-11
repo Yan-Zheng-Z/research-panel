@@ -28,6 +28,7 @@ from panel.api import system as system_api
 from panel.api import workspaces as workspaces_api
 from panel.context import AppContext
 from panel.errors import ApiError
+from panel.library import ingest
 
 
 def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
@@ -38,6 +39,7 @@ def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
     logsafe.install(logging.getLogger("panel"))
     with ctx.lock:
         net.apply(settings_store.get_all(ctx.conn))
+    ingest.resume_pending(ctx)  # pending items left by the last run (queues are memory-only)
     app.include_router(workspaces_api.router)
     app.include_router(settings_api.router)
     app.include_router(instruments_api.router)

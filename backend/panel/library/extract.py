@@ -10,7 +10,7 @@ the workspace. Never logs chunk text or model output.
 import logging
 import re
 
-from panel import settings_store
+from panel import clock, settings_store
 from panel.ai import guard
 from panel.library import repo as lib
 from panel.llm import service as llm_service
@@ -20,6 +20,8 @@ log = logging.getLogger("panel.library")
 
 EXTRACT_BUDGET = 6000
 EXTRACT_MAX_TOKENS = 1500
+MAX_EXTRACT_BATCHES = 8  # model calls per document; the most digit-dense chunks go first
+CAP_SHARE = 0.5  # skip extraction once today's usage reaches this share of the daily cap
 EXTRACTABLE_KINDS = frozenset({"upload", "url", "research", "document"})
 _SKIPPED = {"kept": 0, "dropped": 0, "skipped": True}
 _WS = re.compile(r"\s+")
@@ -117,13 +119,23 @@ def _clean(raw, chunks: list[dict]) -> dict | None:
     return fact if _verified(fact) else None
 
 
-def _ask(ctx, title: str, batch: list[dict]):
+def _over_half_cap(conn) -> bool:
+    """Whether today's usage already reached CAP_SHARE of ``llm.daily_token_cap`` (0 = no cap)."""
+    cap = int(settings_store.get_all(conn).get("llm.daily_token_cap", 0))
+    if cap <= 0:
+        return False
+    used = llm_service.usage_totals(conn, clock.today_cn().isoformat())["tokens"]
+    return used >= cap * CAP_SHARE
+
+
+def _ask(ctx, title: str, batch: list[dict], item_id: int, kind: str):
     entries = [_entry(i, c) for i, c in enumerate(batch, start=1)]
     messages = _messages(title, entries)
     try:
         result = llm_service.call(ctx, "library.extract", messages,
                                   max_tokens=EXTRACT_MAX_TOKENS, input_budget=EXTRACT_BUDGET)
     except ValueError:  # over budget: cannot happen after _batches, but never fatal
+        log.info("library extract batch over budget item=%s kind=%s", item_id, kind)
         return None, None
     try:
         data = guard.parse_json(result.text)
@@ -143,19 +155,25 @@ def run(ctx, item_id: int) -> dict:
             return dict(_SKIPPED)
         if not settings_store.get_all(ctx.conn).get("library.extract.enabled", True):
             return dict(_SKIPPED)
+        if _over_half_cap(ctx.conn):
+            log.info("library extract skipped item=%s reason=daily_cap_half", item_id)
+            return dict(_SKIPPED)
         chunks = [dict(r) for r in ctx.conn.execute(
             "SELECT id, body, page FROM library_chunks WHERE item_id=? ORDER BY seq", (item_id,))]
     chunks = [c for c in chunks if _DIGIT.search(c["body"])]
     if not chunks:
         return dict(_SKIPPED)
+    # bounded cost: the most digit-dense chunks first, at most MAX_EXTRACT_BATCHES calls
+    chunks.sort(key=lambda c: len(_DIGIT.findall(c["body"])), reverse=True)
+    batches = _batches(item["title"] or "", chunks)[:MAX_EXTRACT_BATCHES]
 
     kept: list[dict] = []
     seen: set[tuple] = set()
     dropped = parsed = 0
     model = ""
     try:
-        for batch in _batches(item["title"] or "", chunks):
-            data, served = _ask(ctx, item["title"] or "", batch)
+        for batch in batches:
+            data, served = _ask(ctx, item["title"] or "", batch, item_id, item["kind"])
             if data is None:
                 continue
             parsed += 1

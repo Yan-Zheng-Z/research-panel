@@ -11,6 +11,8 @@ the query outside it, then searches under the lock. ``search(..., query_vec=...)
 lower-level form for callers that already have the vector.
 """
 
+import re
+
 import numpy as np
 
 from panel import settings_store
@@ -79,21 +81,51 @@ def _vector_path(conn, model, query_vec, where, args) -> list[int]:
     return [ids[i] for i in order]
 
 
+# Split on whitespace / punctuation (\W covers Chinese punctuation too) and on common
+# question words, so a chat question becomes searchable terms.
+_SPLIT = re.compile(
+    r"[\W_]+|请问|是多少|多少|是什么|什么|怎么样|怎么|如何|哪些|为什么|的|是|吗|呢|吧|了")
+MAX_TERMS = 12
+
+
+def _terms(query: str) -> list[str]:
+    """Search terms of at least 2 characters, in order, without duplicates."""
+    out: list[str] = []
+    for t in _SPLIT.split(query or ""):
+        if len(t) >= 2 and t not in out:
+            out.append(t)
+    return out[:MAX_TERMS]
+
+
 def _keyword_path(conn, query, where, args) -> list[int]:
+    """Terms of >= 3 chars OR-ed as FTS5 trigram phrases (ranked by bm25), 2-char terms
+    OR-ed via LIKE (ranked by how many match). With no usable term the whole query is
+    searched as before."""
     join = "JOIN library_chunks c ON c.id={rid} JOIN library_items i ON i.id=c.item_id"
-    if len(query) >= 3:
+    terms = _terms(query)
+    if not terms:
+        terms = [query]
+    long_terms = [t for t in terms if len(t) >= 3]
+    short_terms = [t for t in terms if len(t) < 3]
+    ids: list[int] = []
+    if long_terms:
         rows = conn.execute(
             "SELECT c.id FROM library_fts " + join.format(rid="library_fts.rowid")
             + f" WHERE library_fts MATCH ? AND {where} ORDER BY library_fts.rank LIMIT ?",
-            [_fts_phrase(query), *args, PATH_TOP],
+            [" OR ".join(_fts_phrase(t) for t in long_terms), *args, PATH_TOP],
         ).fetchall()
-    else:
+        ids += [r[0] for r in rows]
+    if short_terms and len(ids) < PATH_TOP:
+        like = "c.body LIKE ? ESCAPE '\\'"
+        pats = [f"%{_escape_like(t)}%" for t in short_terms]
         rows = conn.execute(
             "SELECT c.id FROM library_chunks c JOIN library_items i ON i.id=c.item_id "
-            f"WHERE c.body LIKE ? ESCAPE '\\' AND {where} ORDER BY c.id LIMIT ?",
-            [f"%{_escape_like(query)}%", *args, PATH_TOP],
+            f"WHERE ({' OR '.join([like] * len(pats))}) AND {where} "
+            f"ORDER BY ({' + '.join([like] * len(pats))}) DESC, c.id LIMIT ?",
+            [*pats, *args, *pats, PATH_TOP],
         ).fetchall()
-    return [r[0] for r in rows]
+        ids += [r[0] for r in rows if r[0] not in ids]
+    return ids[:PATH_TOP]
 
 
 def search(

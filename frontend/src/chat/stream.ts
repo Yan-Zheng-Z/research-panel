@@ -10,6 +10,7 @@ export type DoneEvent = {
   prompt_tokens: number | null
   completion_tokens: number | null
   cached?: boolean
+  warnings?: string[]
 }
 
 export type StreamEvent = { type: 'delta'; text: string } | { type: 'reset' } | { type: 'error'; message: string } | DoneEvent

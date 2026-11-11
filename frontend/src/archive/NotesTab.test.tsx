@@ -239,3 +239,21 @@ it('打开附件在当前窗口下载，不使用 target=_blank', async () => {
   expect(clicks[0].target).toBe('')
   spy.mockRestore()
 })
+
+it('AI 回答段落在编辑保存后保留 data-source 与 data-message 标记', async () => {
+  state.note = '<p>我的笔记</p><section data-source="ai" data-message="42"><p>AI 说的话</p></section>'
+  const { container, unmount } = mount()
+  const editor = await loadedEditor(container)
+  expect(container.querySelector('.ProseMirror section[data-source="ai"][data-message="42"]')).not.toBeNull()
+  act(() => {
+    editor.commands.setTextSelection(1)
+    editor.commands.insertContent('新增')
+  })
+  unmount()
+  await waitFor(() => expect(state.puts).toHaveLength(1))
+  const html = JSON.parse(state.puts[0].body).html as string
+  expect(html).toContain('新增')
+  expect(html).toMatch(/<section[^>]*data-source="ai"/)
+  expect(html).toMatch(/<section[^>]*data-message="42"/)
+  expect(html).toContain('AI 说的话')
+})

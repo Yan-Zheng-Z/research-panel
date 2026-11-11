@@ -111,6 +111,7 @@ export function ChatPanel({ instrument, onOpenArchive }: Props) {
       if (e.type === 'delta') setPending((p) => (p && p.cid === conv.id ? { ...p, text: p.text + e.text } : p))
       else if (e.type === 'reset') setPending((p) => (p && p.cid === conv.id ? { ...p, text: '' } : p))
       else if (e.type === 'error') setWarnings([e.message])
+      else if (e.type === 'done' && e.warnings?.length) setWarnings(e.warnings)
     }
     try {
       await askStream(conv.id, question, onEvent, ac.signal)

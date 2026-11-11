@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Popconfirm, Space, Table, Tag, Upload, message } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { EditorContent, useEditor } from '@tiptap/react'
+import { EditorContent, Node, mergeAttributes, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import { api, apiBlob, ApiError } from '../api/client'
 import type { Instrument } from '../api/types'
@@ -20,6 +20,30 @@ type FileItem = {
 }
 
 const SAVE_DELAY = 1000
+
+// 后端 append_ai_note 写入的 AI 回答段落：保留 data-source="ai" 与 data-message，
+// 否则编辑器载入时会丢掉标记，下次保存后 AI 文本就会进入资料库检索（Q35/Q96）。
+const AiSection = Node.create({
+  name: 'aiSection',
+  group: 'block',
+  content: 'block+',
+  defining: true,
+  addAttributes() {
+    return {
+      message: {
+        default: null,
+        parseHTML: (el) => el.getAttribute('data-message'),
+        renderHTML: (attrs) => (attrs.message == null ? {} : { 'data-message': String(attrs.message) }),
+      },
+    }
+  },
+  parseHTML() {
+    return [{ tag: 'section[data-source="ai"]' }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['section', mergeAttributes({ 'data-source': 'ai' }, HTMLAttributes), 0]
+  },
+})
 
 function sizeText(n: number) {
   if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`
@@ -56,7 +80,7 @@ function NoteEditor({ instrument }: { instrument: Instrument }) {
   const seq = useRef(0)
 
   const editor = useEditor({
-    extensions: [StarterKit],
+    extensions: [StarterKit, AiSection],
     content: '',
     editable: false,
     editorProps: { attributes: { class: 'note-editor', 'aria-label': '笔记编辑区' } },

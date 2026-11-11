@@ -323,3 +323,14 @@ test('上下文开关文案', async () => {
   expect(screen.getByRole('switch', { name: '资料库检索' })).toBeInTheDocument()
   expect(screen.getByRole('switch', { name: '今日晨报' })).toBeInTheDocument()
 })
+
+test('done 事件带的提醒以警告样式显示（如向量模型缺失）', async () => {
+  vi.mocked(askStream).mockImplementation(async (_c: number, _q: string, onEvent: (e: StreamEvent) => void) => {
+    onEvent({ type: 'done', message_id: 12, text: '好的。', deleted: 0, omitted: 0, citations: [], prompt_tokens: 1, completion_tokens: 1, warnings: ['向量模型文件缺失，本次未检索资料库'] })
+  })
+  renderPanel()
+  await screen.findByText('当前标的：茅台')
+  await ask('问')
+  const alert = await screen.findByText('向量模型文件缺失，本次未检索资料库')
+  expect(alert.closest('.ant-alert-warning')).not.toBeNull()
+})

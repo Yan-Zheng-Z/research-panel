@@ -335,3 +335,81 @@ def test_bad_files_in_batch_fail_with_reason(ctx, conn):
     assert reasons["空.pdf"]["status"] == "failed" and reasons["空.pdf"]["error"] == "不支持的文件类型"
     assert reasons["网页.pdf"]["status"] == "failed" and reasons["网页.pdf"]["error"] == "不支持的文件类型"
     assert lib.get_item(conn, good)["status"] == "indexed"
+
+def test_add_url_stores_html_and_title(ctx, conn, monkeypatch):
+    from panel.data import web_fetch
+
+    iid = _inst(conn)
+    html = f"<html><head><title>茅台观察</title></head><body><p>{TEXT}</p></body></html>"
+    calls = []
+
+    def fake(url, settings):
+        calls.append(url)
+        return {"final_url": "https://example.com/final", "content_type": "text/html",
+                "html": html, "body": html.encode("utf-8"), "fetched_at": "x"}
+
+    monkeypatch.setattr(web_fetch, "fetch_page", fake)
+    res = ingest.add_url(ctx, "https://example.com/a", instrument_id=iid)
+    assert res["duplicate"] is False and calls == ["https://example.com/a"]
+    ingest.join_all()
+    item = lib.get_item(conn, res["item_id"])
+    assert item["kind"] == "url" and item["origin"] == "raw" and item["ext"] == "html"
+    assert item["title"] == "茅台观察" and item["source_url"] == "https://example.com/final"
+    assert item["instrument_id"] == iid and item["status"] == "indexed"
+    assert lib.raw_path(_ws_dir(ctx), item["sha256"], "html").read_bytes() == html.encode("utf-8")
+    assert ingest.add_url(ctx, "https://example.com/a", instrument_id=iid)["duplicate"] is True
+
+
+def test_add_url_pdf_goes_through_add_file_and_refusal_is_422(ctx, conn, monkeypatch):
+    from panel.data import web_fetch
+
+    pdf = _pdf_text(["Margins improved over the review period for the company."])
+    monkeypatch.setattr(web_fetch, "fetch_page", lambda url, s: {
+        "final_url": "https://example.com/r.pdf", "content_type": "application/pdf",
+        "pdf": pdf, "fetched_at": "x"})
+    res = ingest.add_url(ctx, "https://example.com/r.pdf", instrument_id=None)
+    ingest.join_all()
+    item = lib.get_item(conn, res["item_id"])
+    assert item["kind"] == "url" and item["ext"] == "pdf" and item["status"] == "indexed"
+
+    def refuse(url, s):
+        raise web_fetch.FetchRefused("不允许访问本机或内网地址")
+
+    monkeypatch.setattr(web_fetch, "fetch_page", refuse)
+    with pytest.raises(ApiError) as e:
+        ingest.add_url(ctx, "http://127.0.0.1/", instrument_id=None)
+    assert e.value.status == 422 and "内网" in e.value.message
+
+
+def test_add_research_reuses_download_whitelist(ctx, conn, monkeypatch):
+    from panel.api import docs as docs_api
+
+    iid = _inst(conn)
+    pdf = _pdf_text(["Revenue grew fifteen percent in the year under review."])
+    got = []
+
+    def fake_download(settings, url):
+        got.append(url)
+        return pdf
+
+    monkeypatch.setattr(docs_api, "_download", fake_download)
+    url = "https://pdf.dfcfw.com/pdf/H3_x.pdf"
+    res = ingest.add_research(ctx, pdf_url=url, title="年报点评", date="2026-05-01",
+                              instrument_id=iid, industry="白酒")
+    assert got == [url]
+    ingest.join_all()
+    item = lib.get_item(conn, res["item_id"])
+    assert item["kind"] == "research" and item["title"] == "2026-05-01 年报点评"
+    assert item["source_url"] == url and item["industry"] == "白酒"
+    assert item["doc_date"] == "2026-05-01" and item["status"] == "indexed"
+
+    for bad in ("https://evil.example.com/a.pdf", "http://pdf.dfcfw.com/a.pdf"):
+        with pytest.raises(ApiError) as e:
+            ingest.add_research(ctx, pdf_url=bad, title="x", date="2026-05-01",
+                                instrument_id=None, industry=None)
+        assert e.value.status == 422 and len(got) == 1
+
+    monkeypatch.setattr(docs_api, "_download", lambda s, u: b"<html>not pdf</html>")
+    with pytest.raises(ApiError, match="不是 PDF"):
+        ingest.add_research(ctx, pdf_url=url, title="x", date="2026-05-01",
+                            instrument_id=None, industry=None)

@@ -135,6 +135,12 @@ def _download(settings: dict, url: str) -> bytes:
     return bytes(buf)
 
 
+def download_report(settings: dict, url: str) -> bytes:
+    """Whitelist check + download of a research-report URL (same rules as the endpoint)."""
+    _check_url(url)
+    return _download(settings, url)
+
+
 @router.post("/api/archive/{iid}/research/download")
 def research_download(iid: int, body: ResearchBody, request: Request):
     ctx = request.app.state.ctx

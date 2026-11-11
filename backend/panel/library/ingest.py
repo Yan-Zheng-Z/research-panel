@@ -13,8 +13,11 @@ import os
 import threading
 import time
 from collections import deque
+from urllib.parse import urlsplit
 
+from panel import net, settings_store
 from panel.clock import stamp
+from panel.data import web_fetch
 from panel.docs import repo as docs_repo
 from panel.errors import ApiError
 from panel.library import chunk as chunk_mod
@@ -175,6 +178,53 @@ def add_file(
     if created:
         _enqueue(ctx, ws, [item_id])
     return {"item_id": item_id, "duplicate": not created}
+
+
+def _web_settings(ctx) -> tuple[str, dict]:
+    ctx.ensure_connection()
+    with ctx.lock:
+        ws = ctx.workspace_id
+        settings = settings_store.get_all(ctx.conn)
+    if not net.akshare_allowed(settings):
+        raise ApiError(422, "联网取数已关闭，无法下载")
+    return ws, settings
+
+
+def add_url(ctx, url: str, *, instrument_id: int | None = None,
+            industry: str | None = None) -> dict:
+    """Fetch a web page (SSRF-checked, outside the lock) and add it as kind 'url'."""
+    ws, settings = _web_settings(ctx)
+    try:
+        page = web_fetch.fetch_page(url, settings)
+    except web_fetch.FetchRefused as e:
+        raise ApiError(422, str(e), field="url") from None
+    final = page["final_url"]
+    if "pdf" in page:
+        name = urlsplit(final).path.rsplit("/", 1)[-1]
+        if not name.lower().endswith(".pdf"):
+            name = "网页.pdf"
+        return add_file(ctx, name, page["pdf"], instrument_id=instrument_id, industry=industry,
+                        kind="url", source_url=final)
+    title = (parse_mod.html_to_text(page["html"])[0] or "").strip()
+    if not title:
+        parts = urlsplit(final)
+        title = (parts.hostname or "") + parts.path
+    return add_file(ctx, "page.html", page["body"], instrument_id=instrument_id,
+                    industry=industry, kind="url", title=title[:200], source_url=final)
+
+
+def add_research(ctx, *, pdf_url: str, title: str, date: str,
+                 instrument_id: int | None, industry: str | None) -> dict:
+    """Download a research-report PDF (same whitelist as the archive endpoint) and add it."""
+    from panel.api import docs as docs_api
+
+    ws, settings = _web_settings(ctx)
+    data = docs_api.download_report(settings, pdf_url)
+    if not data.startswith(b"%PDF"):
+        raise ApiError(422, "下载内容不是 PDF 文件")
+    full = f"{date} {title}".strip()
+    return add_file(ctx, f"{full}.pdf", data, instrument_id=instrument_id, industry=industry,
+                    kind="research", title=full, source_url=pdf_url, doc_date=date or None)
 
 
 def add_document(ctx, doc_id) -> dict:

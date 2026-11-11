@@ -142,6 +142,13 @@ def _answer_message(ctx, mid: int) -> tuple[dict, dict]:
     return message, conversation
 
 
+def _same_workspace(ctx, ws) -> None:
+    """Call inside ``ctx.lock`` before writing: the user may have switched workspace
+    since the message was read."""
+    if ctx.workspace_id != ws or ctx.conn is None:
+        raise ApiError(409, "工作空间已切换，已放弃保存")
+
+
 def _citations(message: dict) -> list[dict]:
     wanted = set(cited_ids(message["content"]))
     return [{k: s.get(k) for k in _CITATION_KEYS} for s in _stored(message) if s.get("id") in wanted]
@@ -331,6 +338,8 @@ def check_message(mid: int, request: Request, body: CheckBody | None = None):
 @router.post("/api/chat/messages/{mid}/save-note")
 def save_note(mid: int, request: Request, body: SaveBody | None = None):
     ctx = request.app.state.ctx
+    ctx.ensure_connection()
+    ws = ctx.workspace_id
     message, conversation = _answer_message(ctx, mid)
     iid = conversation["instrument_id"]
     if iid is None:
@@ -341,6 +350,7 @@ def save_note(mid: int, request: Request, body: SaveBody | None = None):
     if cites:
         text += "\n出处\n" + "\n".join(export.source_line(c) for c in cites)
     with ctx.lock:
+        _same_workspace(ctx, ws)
         if instruments.get_instrument(ctx.conn, iid) is None:
             raise ApiError(404, "标的不存在")
         added = docs_repo.append_ai_note(ctx.conn, iid, text, mid)
@@ -352,6 +362,8 @@ def save_note(mid: int, request: Request, body: SaveBody | None = None):
 @router.post("/api/chat/messages/{mid}/archive")
 def archive_message(mid: int, request: Request, body: SaveBody | None = None):
     ctx = request.app.state.ctx
+    ctx.ensure_connection()
+    ws = ctx.workspace_id
     message, conversation = _answer_message(ctx, mid)
     _confirmed(message, message["content"], bool(body and body.confirm_user_numbers))
     title = _question_title(ctx, message, conversation)
@@ -359,6 +371,7 @@ def archive_message(mid: int, request: Request, body: SaveBody | None = None):
     payload = {"title": title, "text": message["content"], "citations": _citations(message),
                "conversation_id": message["conversation_id"], "message_id": mid}
     with ctx.lock:
+        _same_workspace(ctx, ws)
         ctx.conn.execute(
             "INSERT INTO library_archive (kind, ref, title, archived_at, payload_json)"
             " VALUES ('chat', ?, ?, ?, ?)"

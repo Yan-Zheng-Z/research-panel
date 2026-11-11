@@ -356,3 +356,35 @@ def test_ask_question_validation(client, ctx):
     assert r.status_code == 422 and "不能为空" in r.json()["message"]
     r = client.post(url, json={"question": "问" * 4001})
     assert r.status_code == 422 and "4000" in r.json()["message"]
+
+
+def test_append_ai_note_dedupes_by_attribute_not_raw_string(ctx):
+    iid = _inst(ctx)
+    with ctx.lock:
+        # the editor may re-serialise the section with a different attribute order / spacing
+        docs_repo.save_note(ctx.conn, iid, '<p>自有</p><section data-message="7"  data-source="ai">'
+                                           '<p>旧回答</p></section>')
+        assert docs_repo.append_ai_note(ctx.conn, iid, "新回答", 7) is False
+        assert docs_repo.append_ai_note(ctx.conn, iid, "别的回答", 8) is True
+        html = docs_repo.get_note(ctx.conn, iid)["html"]
+    assert html.count("data-message=") == 2 and "新回答" not in html
+
+
+@pytest.mark.parametrize("path", ["save-note", "archive"])
+def test_save_aborts_when_workspace_switched(client, ctx, monkeypatch, path):
+    iid = _inst(ctx)
+    cid = _conv(ctx, iid)
+    mid = _answer(ctx, cid)
+    real = chat_api._citations
+
+    def switching(message):
+        monkeypatch.setattr(ctx, "workspace_id", "另一个工作空间")
+        return real(message)
+
+    monkeypatch.setattr(chat_api, "_citations", switching)
+    r = client.post(f"/api/chat/messages/{mid}/{path}", json={})
+    assert r.status_code == 409 and r.json()["message"] == "工作空间已切换，已放弃保存"
+    monkeypatch.undo()
+    with ctx.lock:
+        assert docs_repo.get_note(ctx.conn, iid) is None
+        assert ctx.conn.execute("SELECT COUNT(*) FROM library_archive").fetchone()[0] == 0

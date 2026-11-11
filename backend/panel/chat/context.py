@@ -18,6 +18,7 @@ Order is priority (Task 10 / L10); over budget the tail is cut first:
 """
 
 import json
+import logging
 import re
 from dataclasses import dataclass
 from datetime import timedelta
@@ -30,9 +31,12 @@ from panel.archive import service as archive_service
 from panel.briefing import clean as briefing_clean
 from panel.briefing import repo as briefing_repo
 from panel.instruments import repo as instruments_repo
+from panel.library import embed
 from panel.library import repo as lib
 from panel.library import search
 from panel.llm.client import estimate_tokens
+
+log = logging.getLogger("panel.chat")
 
 FENCE_START = "<<<资料开始>>>"
 FENCE_END = "<<<资料结束>>>"
@@ -455,11 +459,16 @@ def _defused(text: str) -> str:
     return text.replace("<<<", "‹‹‹").replace(">>>", "›››")
 
 
+MODEL_MISSING_WARNING = "向量模型文件缺失，本次未检索资料库"
+
+
 def build(
-    ctx, conversation: dict, question: str, *, budget: int
+    ctx, conversation: dict, question: str, *, budget: int, warnings: list[str] | None = None
 ) -> tuple[list[guard.Source], str, int]:
     """-> (numbered sources that fit ``budget`` tokens, the fenced 资料块 ("" when none),
-    how many sources were left out for the budget — 总设计 §8.2 要告诉用户)."""
+    how many sources were left out for the budget — 总设计 §8.2 要告诉用户).
+    Problems that only drop a part of the context (e.g. the embedding model files are
+    missing) are appended to ``warnings`` instead of failing the answer."""
     context = conversation.get("context") or {}
     ctx.ensure_connection()
     with ctx.lock:
@@ -468,7 +477,12 @@ def build(
 
     hits = {"facts": [], "chunks": []}
     if context.get("library", True) and (question or "").strip():
-        hits = search.search_ctx(ctx, question)
+        try:
+            hits = search.search_ctx(ctx, question)
+        except embed.ModelMissing:  # answer from the rest of the context
+            log.warning("chat library search skipped: embedding model missing")
+            if warnings is not None:
+                warnings.append(MODEL_MISSING_WARNING)
 
     seen_facts: set[int] = set()
     fact_rows = []

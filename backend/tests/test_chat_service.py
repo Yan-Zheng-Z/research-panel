@@ -208,3 +208,24 @@ def test_internal_error_becomes_event(keyed, monkeypatch, caplog):
     assert "秘密的内部细节" not in caplog.text and "营业收入" not in caplog.text
     with keyed.lock:
         assert [m["role"] for m in chat_repo.messages(keyed.conn, cid)] == ["user"]
+
+
+def test_missing_embedding_model_skips_library_and_keeps_answering(keyed, monkeypatch):
+    with keyed.lock:
+        item = _item(keyed.conn, ["2025年营业收入为 120 亿元。"], ref="a", title="年报")
+
+    def missing(*args, **kwargs):
+        raise embed.ModelMissing("向量模型文件缺失，请重新安装")
+
+    monkeypatch.setattr(search, "search_ctx", missing)
+    model = FakeModel("营业收入为 120 亿元[1]。")
+    monkeypatch.setattr(llm_client, "chat", model)
+    cid = _conv(keyed, items=[item])  # a manually added item still grounds the answer
+    out, events = _ask(keyed, cid, "营业收入是多少")
+    assert out["type"] == "done" and events[-1] == out
+    assert out["warnings"] == ["向量模型文件缺失，本次未检索资料库"]
+    assert "120 亿元[1]" in out["text"] and len(model.calls) == 1
+    # without the problem there is no warning
+    monkeypatch.setattr(search, "search_ctx", lambda *a, **k: {"facts": [], "chunks": []})
+    out2, _ = _ask(keyed, cid, "营业收入是多少")
+    assert out2["type"] == "done" and out2["warnings"] == []

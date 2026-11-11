@@ -190,7 +190,7 @@ def ask(ctx, cid: int, question: str, emit: Callable[[dict], None]) -> dict:
     """Answer one question in conversation ``cid``; every outcome is also ``emit``-ted.
 
     Returns the final event: ``{"type": "done", "message_id", "text", "deleted",
-    "citations", "prompt_tokens", "completion_tokens", "cached"}`` or
+    "citations", "prompt_tokens", "completion_tokens", "cached", "warnings"}`` or
     ``{"type": "error", "message"}``.
     """
 
@@ -224,12 +224,15 @@ def ask(ctx, cid: int, question: str, emit: Callable[[dict], None]) -> dict:
 def _answer(ctx, workspace_id, cid, conversation, rows, question, emit) -> dict:
     history = _history(ctx, workspace_id, cid, rows)
     budget = CHAT_BUDGET - estimate_tokens(question) - _QUESTION_RESERVE
-    sources, block, omitted = chat_context.build(ctx, conversation, question, budget=budget)
+    warnings: list[str] = []
+    sources, block, omitted = chat_context.build(
+        ctx, conversation, question, budget=budget, warnings=warnings)
 
     if not sources and not history:
         # 没有任何资料可依据：不调用模型，直接说明（不编数字）
         emit({"type": "delta", "text": INSUFFICIENT_TEXT})
-        return _finish(ctx, workspace_id, cid, emit, INSUFFICIENT_TEXT, [], 0, None, omitted)
+        return _finish(ctx, workspace_id, cid, emit, INSUFFICIENT_TEXT, [], 0, None, omitted,
+                       warnings)
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -253,10 +256,12 @@ def _answer(ctx, workspace_id, cid, conversation, rows, question, emit) -> dict:
         return event
 
     text, deleted = _verified(result.text, sources)
-    return _finish(ctx, workspace_id, cid, emit, text, sources, deleted, result, omitted)
+    return _finish(ctx, workspace_id, cid, emit, text, sources, deleted, result, omitted,
+                   warnings)
 
 
-def _finish(ctx, workspace_id, cid, emit, text, sources, deleted, result, omitted) -> dict:
+def _finish(ctx, workspace_id, cid, emit, text, sources, deleted, result, omitted,
+            warnings=None) -> dict:
     cited = {i for i in cited_ids(text) if any(s.id == i for s in sources)}
     citations = [_citation(s) for s in sources if s.id in cited]
     prompt_tokens = result.prompt_tokens if result else None
@@ -291,6 +296,7 @@ def _finish(ctx, workspace_id, cid, emit, text, sources, deleted, result, omitte
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "cached": bool(result and result.cached),
+        "warnings": list(warnings or []),
     }
     emit(event)
     return event

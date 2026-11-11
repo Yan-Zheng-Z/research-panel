@@ -34,6 +34,8 @@ DEFAULTS: dict[str, Any] = {
     "startup.autostart": False,
     "startup.minimize_to_tray": True,
     "library.extract.enabled": True,
+    # 检索读取哪个向量模型的向量；空 = 当前内置模型（embed.MODEL_ID）
+    "library.index_model": "",
     "consistency.scenes": ["deep_report", "fund_dd", "briefing_highlights"],
 }
 

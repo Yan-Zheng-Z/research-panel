@@ -26,9 +26,10 @@ def _join_briefing_threads(timeout: float = 10.0) -> None:
     for t in threads:
         if t is not None and t.is_alive():
             t.join(timeout)
-    from panel.library import ingest
+    from panel.library import check, ingest
 
     ingest.join_all(timeout)
+    check.join_rebuild(timeout)
 
 
 @pytest.fixture(autouse=True)

@@ -12,7 +12,7 @@ function Invoke-Step([string]$what, [scriptblock]$cmd) {
 }
 
 # Local embedding model (bge-small-zh-v1.5 int8): cached, sha256-verified, downloaded only when missing/mismatched.
-$modelDir = Join-Path $root 'packaging/cache/models/bge-small-zh-v1.5'
+$modelDir = if ($env:PANEL_MODEL_CACHE_DIR) { $env:PANEL_MODEL_CACHE_DIR } else { Join-Path $root 'packaging/cache/models/bge-small-zh-v1.5' }
 New-Item -ItemType Directory -Force $modelDir | Out-Null
 $modelBase = 'https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/75c43b069aac4d136ba6bc1122f995fedcfd2781'
 $modelFiles = @(
@@ -25,9 +25,17 @@ foreach ($f in $modelFiles) {
     if (-not $ok) {
         Write-Host "==> 下载模型文件 $($f.Name)"
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri $f.Url -OutFile $dest -UseBasicParsing
-        $got = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLower()
-        if ($got -ne $f.Sha) { throw "模型文件 $($f.Name) 校验失败 (sha256 $got)" }
+        $part = "$dest.part"
+        if (Test-Path $part) { Remove-Item $part -Force }
+        try {
+            Invoke-WebRequest -Uri $f.Url -OutFile $part -UseBasicParsing -TimeoutSec 300
+            $got = (Get-FileHash $part -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $f.Sha) { throw "模型文件 $($f.Name) 校验失败 (sha256 $got)" }
+            Move-Item $part $dest -Force
+        } catch {
+            if (Test-Path $part) { Remove-Item $part -Force }
+            throw
+        }
     }
 }
 

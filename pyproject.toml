@@ -31,6 +31,14 @@ dependencies = [
   "tqdm==4.70.1",
   "fonttools==4.68.0",
   "huggingface-hub==2.4.0",
+  "filelock==4.2.10",
+  "flatbuffers==25.12.19",
+  "fsspec==2026.9.0",
+  "hf-xet==1.8.0",
+  "httpcore2==2.16.0",
+  "httpx2==2.16.0",
+  "protobuf==7.36.2",
+  "truststore==0.10.5",
 ]
 
 [project.optional-dependencies]

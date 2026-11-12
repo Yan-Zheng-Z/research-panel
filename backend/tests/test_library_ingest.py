@@ -503,3 +503,87 @@ def test_startup_and_workspace_switch_resume_pending(ctx, conn, monkeypatch):
         calls.clear()
         client.post("/api/workspaces/work/activate").raise_for_status()
     assert calls == ["work"]
+
+
+# ---- poison items: automatic attempts are capped ------------------------------------
+
+
+def _attempts(conn, item_id):
+    return conn.execute("SELECT attempts FROM library_items WHERE id=?", (item_id,)).fetchone()[0]
+
+
+def test_poison_item_marked_failed_after_three_attempts(ctx, conn, monkeypatch):
+    item_id = _orphan_pending(ctx, conn, monkeypatch)
+    conn.execute("UPDATE library_items SET attempts=3 WHERE id=?", (item_id,))
+    conn.commit()
+    loaded = []
+    monkeypatch.setattr(ingest, "_loader", lambda *a: loaded.append(1))
+    assert ingest._process(ctx, ctx.workspace_id, item_id) == "failed"
+    item = lib.get_item(conn, item_id)
+    assert item["status"] == "failed" and item["error"] == "多次处理失败，请重试"
+    assert loaded == []
+
+
+def test_attempt_counted_before_loading(ctx, conn, monkeypatch):
+    item_id = _orphan_pending(ctx, conn, monkeypatch)
+    seen = []
+
+    def crashing_loader(c, ws, item):
+        # a separate connection sees only what is durably on disk
+        import sqlite3
+        db = sqlite3.connect(str(_ws_dir(ctx) / "app.db"))
+        seen.append(db.execute(
+            "SELECT attempts FROM library_items WHERE id=?", (item_id,)).fetchone()[0])
+        db.close()
+        raise RuntimeError("simulated crash")
+
+    monkeypatch.setattr(ingest, "_loader", crashing_loader)
+    ingest._process(ctx, ctx.workspace_id, item_id)
+    assert seen == [1]
+
+
+def test_retry_resets_attempts(ctx, conn, monkeypatch):
+    item_id = _orphan_pending(ctx, conn, monkeypatch)
+    conn.execute("UPDATE library_items SET attempts=3 WHERE id=?", (item_id,))
+    lib.set_status(conn, item_id, "failed", "多次处理失败，请重试")
+    monkeypatch.setattr(ingest, "_enqueue", lambda *a, **k: None)
+    ingest.retry(ctx, item_id)
+    assert _attempts(conn, item_id) == 0
+    assert lib.get_item(conn, item_id)["status"] == "pending"
+
+
+def test_success_resets_attempts(ctx, conn, monkeypatch):
+    monkeypatch.setattr(ingest, "_extract", lambda c, item_id: None)
+    item_id = _orphan_pending(ctx, conn, monkeypatch)
+    conn.execute("UPDATE library_items SET attempts=2 WHERE id=?", (item_id,))
+    conn.commit()
+    assert ingest._process(ctx, ctx.workspace_id, item_id) == "indexed"
+    assert _attempts(conn, item_id) == 0
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_status_poll_does_not_loop_forever(ctx, conn, monkeypatch):
+    item_id = _orphan_pending(ctx, conn, monkeypatch)
+    started = []
+
+    real = ingest._process
+
+    def dying_process(c, ws, iid):
+        # count the attempt exactly as the real code does, then die
+        c.conn.execute("UPDATE library_items SET attempts=attempts+1 WHERE id=?", (iid,))
+        c.conn.commit()
+        started.append(iid)
+        raise SystemExit
+
+    monkeypatch.setattr(ingest, "_process", dying_process)
+    for _ in range(3):
+        ingest.status(ctx)
+        ingest.join_all()
+    assert started == [item_id] * 3 and lib.get_item(conn, item_id)["status"] == "pending"
+    monkeypatch.setattr(ingest, "_process", real)
+    ingest.status(ctx)
+    ingest.join_all()
+    ingest.status(ctx)
+    ingest.join_all()
+    item = lib.get_item(conn, item_id)
+    assert item["status"] == "failed" and item["error"] == "多次处理失败，请重试"

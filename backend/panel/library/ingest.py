@@ -31,6 +31,7 @@ log = logging.getLogger("panel.library")
 
 MAX_FILE_BYTES = 50 * 1024 * 1024
 EMBED_SLICE = 64
+MAX_ATTEMPTS = 3  # automatic tries per item; a file that kills the process must not loop
 _RAW_ORIGINS = ("raw", "document")
 # (instrument kind, dataset) -> library kind
 _DATASETS = {("stock", "news"): "news", ("stock", "notices"): "notice",
@@ -320,7 +321,7 @@ def sync_existing(ctx, instrument_id: int | None = None) -> int:
                 queue.append(item_id)
         for item_id, sha in changed:
             ctx.conn.execute(
-                "UPDATE library_items SET sha256=?, status='pending', error=NULL WHERE id=?",
+                "UPDATE library_items SET sha256=?, status='pending', error=NULL, attempts=0 WHERE id=?",
                 (sha, item_id),
             )
             queue.append(item_id)
@@ -371,6 +372,7 @@ def retry(ctx, item_id) -> dict:
         ws = ctx.workspace_id
         if lib.get_item(ctx.conn, int(item_id)) is None:
             raise ApiError(404, "条目不存在")
+        ctx.conn.execute("UPDATE library_items SET attempts=0 WHERE id=?", (int(item_id),))
         lib.set_status(ctx.conn, int(item_id), "pending")
     _enqueue(ctx, ws, [int(item_id)])
     return {"item_id": int(item_id), "status": "pending"}
@@ -457,12 +459,14 @@ def _worker(ctx, ws: str) -> None:
                     q["done"] += 1
                 elif result == "failed":
                     q["failed"] += 1
-    except Exception as e:  # noqa: BLE001 - never leave the queue looking busy
+    except BaseException as e:  # noqa: BLE001 - never leave the queue looking busy
         log.warning("library ingest worker stopped: %s", type(e).__name__)
         with _qlock:
-            if q is not None:
+            if q is not None and q["thread"] is threading.current_thread():
                 q["current"] = None
                 q["thread"] = None
+        if not isinstance(e, Exception):
+            raise
 
 
 # ---- processing -------------------------------------------------------------------
@@ -542,6 +546,16 @@ def _process(ctx, ws: str, item_id: int) -> str:
         item = lib.get_item(ctx.conn, item_id)
         if item is None or item["status"] != "pending":
             return "skipped"
+        attempts = ctx.conn.execute(
+            "SELECT attempts FROM library_items WHERE id=?", (item_id,)).fetchone()[0]
+        if attempts >= MAX_ATTEMPTS:
+            log.info("library ingest gave up item=%s attempts=%s", item_id, attempts)
+            lib.set_status(ctx.conn, item_id, "failed", "多次处理失败，请重试")
+            return "failed"
+        # Durable before any parsing: a native crash still leaves the count on disk.
+        ctx.conn.execute(
+            "UPDATE library_items SET attempts=attempts+1 WHERE id=?", (item_id,))
+        ctx.conn.commit()
     try:
         with ctx.lock:
             if not _same(ctx, ws):
@@ -567,7 +581,8 @@ def _process(ctx, ws: str, item_id: int) -> str:
             ids = lib.replace_chunks(ctx.conn, item_id, chunks)
             lib.put_vectors(ctx.conn, model, [(c, embed.to_blob(v)) for c, v in zip(ids, vecs)])
             ctx.conn.execute(
-                "UPDATE library_items SET text_source=? WHERE id=?", (_text_source(chunks), item_id)
+                "UPDATE library_items SET text_source=?, attempts=0 WHERE id=?",
+                (_text_source(chunks), item_id)
             )
             lib.set_status(ctx.conn, item_id, "indexed")
     except Exception as e:  # noqa: BLE001 - one bad item never stops the queue

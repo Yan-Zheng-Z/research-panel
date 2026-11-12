@@ -30,7 +30,7 @@ def test_workspace_in_non_ascii_path(tmp_path):
     w = create_workspace(root, "测试空间")
     assert w.id.startswith("ws-") and len(w.id) == 11
     conn = connect(workspace_dir(root, w.id) / "app.db")
-    assert run_migrations(conn) == 11
+    assert run_migrations(conn) == 12
     assert conn.execute("select name from accounts order by id").fetchall()[0][0] == "东兴证券"
 
 

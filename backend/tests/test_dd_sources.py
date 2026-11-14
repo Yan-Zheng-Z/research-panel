@@ -264,3 +264,15 @@ def test_single_point_nav_is_unreadable(ctx, conn):
     g = _gather(ctx, prod)
     assert g.notes["3-3"] == "净值表未能识别，请在尽调页选择列"
     assert g.by_checkpoint["3-3"] == [] and g.errors == {}
+
+
+def test_nav_and_custody_files_are_not_library_sources(ctx, conn):
+    prod = _product(conn, _manager(conn))
+    text = "托管行估值表与净值核对记录 风控规则与单票上限 基金经理的任职经历与历史业绩".encode()
+    _upload(ctx, prod, "产品资料.txt", text)
+    _upload(ctx, prod, "净值.txt", text + b" nav", "nav")
+    _upload(ctx, prod, "托管.txt", text + b" custody", "custody")
+    g = _gather(ctx, prod, {})
+    titles = [s.title for s in g.sources if s.kind == "library"]
+    assert titles and any("产品资料" in t for t in titles)
+    assert not any("净值" in t or "托管" in t for t in titles)

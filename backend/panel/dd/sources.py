@@ -240,7 +240,8 @@ def gather(ctx, subject_id: int, template: dict, *, today: date) -> Gathered:
             filters = ({"instrument_id": subject["instrument_id"]} if subject["kind"] == "public"
                        else {"dd_subject_ids": scope})
             try:
-                res = search.search_ctx(ctx, cp.query, limit=CHUNKS_PER_CHECKPOINT, **filters)
+                res = search.search_ctx(ctx, cp.query, limit=CHUNKS_PER_CHECKPOINT,
+                                       exclude_dd_roles=["nav", "custody"], **filters)
             except Exception as e:  # e.g. embedding model missing
                 log.warning("dd library search failed: %s", type(e).__name__)
                 g.library_error = LIBRARY_ERROR

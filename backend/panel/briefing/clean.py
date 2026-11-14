@@ -74,6 +74,7 @@ def drop_clauses_citing_missing(text: str, by_id: dict[int, guard.Source]) -> tu
 
 
 _drop_clauses_citing_missing = drop_clauses_citing_missing  # 旧名，保留兼容
+clean_text = _clean_text  # 公开名：尽调报告复用同一条清洗链
 
 
 def _verify_and_strip(

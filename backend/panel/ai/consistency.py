@@ -88,6 +88,7 @@ def review_highlights(
     omitted: dict | None = None,
     usage=None,
     expected_ws: str | None = None,
+    scene: str = "briefing.review",
 ) -> tuple[list[dict], bool]:
     """Ask the model to re-check each highlight against only the sources it cites.
 
@@ -96,7 +97,8 @@ def review_highlights(
     ``message``) when the model is unavailable, truncated or returns unparseable JSON.
     Returns ``(verdicts, ran)``; ``ran`` is False when every cited source is missing or
     was dropped by the budget, so no review call happened.  ``omitted["review"]``
-    accumulates the sources dropped to stay inside the budget.
+    accumulates the sources dropped to stay inside the budget.  ``scene`` names the
+    model scene (due-diligence reviews use ``dd_review``, Q142).
     """
     del settings, api_key  # llm.service reads both under the workspace lock itself
     wanted = []
@@ -130,7 +132,7 @@ def review_highlights(
     try:
         result = llm_service.call(
             ctx,
-            "briefing.review",
+            scene,
             messages,
             model=model,
             max_tokens=REVIEW_MAX_TOKENS,
@@ -148,7 +150,7 @@ def review_highlights(
         try:
             retry = llm_service.call(
                 ctx,
-                "briefing.review",
+                scene,
                 messages,
                 model=model,
                 max_tokens=REVIEW_MAX_TOKENS,

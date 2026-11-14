@@ -12,6 +12,7 @@ from panel import logsafe, net, settings_store, workspaces
 from panel.api import archive as archive_api
 from panel.api import briefing as briefing_api
 from panel.api import chat as chat_api
+from panel.api import dd as dd_api
 from panel.api import docs as docs_api
 from panel.api import funds as funds_api
 from panel.api import instruments as instruments_api
@@ -54,6 +55,7 @@ def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
     app.include_router(docs_api.router)
     app.include_router(library_api.router)
     app.include_router(chat_api.router)
+    app.include_router(dd_api.router)
     app.include_router(quotes_api.router)
     app.include_router(llm_api.router)
     app.include_router(system_api.router)

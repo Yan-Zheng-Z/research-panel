@@ -96,8 +96,9 @@ def _drop_chunks(conn, item_id: int) -> None:
     conn.execute("DELETE FROM library_chunks WHERE item_id=?", (item_id,))
 
 
-def replace_chunks(conn, item_id: int, chunks: list[dict]) -> list[int]:
-    """Swap an item's chunks; keeps FTS in sync, drops old vectors and facts."""
+def replace_chunks(conn, item_id: int, chunks: list[dict], commit: bool = True) -> list[int]:
+    """Swap an item's chunks; keeps FTS in sync, drops old vectors and facts.
+    ``commit=False`` leaves the transaction open for the caller to commit."""
     ids: list[int] = []
     try:
         _drop_chunks(conn, item_id)
@@ -114,19 +115,21 @@ def replace_chunks(conn, item_id: int, chunks: list[dict]) -> list[int]:
                 "INSERT INTO library_fts (rowid, body) VALUES (?,?)", (cur.lastrowid, ch["body"])
             )
             ids.append(cur.lastrowid)
-        conn.commit()
+        if commit:
+            conn.commit()
     except Exception:
         conn.rollback()
         raise
     return ids
 
 
-def put_vectors(conn, model: str, pairs: list[tuple[int, bytes]]) -> None:
+def put_vectors(conn, model: str, pairs: list[tuple[int, bytes]], commit: bool = True) -> None:
     conn.executemany(
         "INSERT OR REPLACE INTO library_vectors (chunk_id, model, vec) VALUES (?,?,?)",
         [(cid, model, vec) for cid, vec in pairs],
     )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
 def vectors(conn, model: str, chunk_ids: list[int] | None = None) -> tuple[list[int], np.ndarray]:

@@ -633,6 +633,8 @@ def test_reprocess_pdfs_rechunks_and_keeps_facts(ctx, conn, monkeypatch):
     old = _old_cross_page(conn, item_id)
     _add_fact(conn, item_id, old, "thirty two percent", 1)
     _add_fact(conn, item_id, old, "not in any chunk", 1)
+    _add_fact(conn, item_id, old, "percent", 2)  # in both pages: prefer the old page
+    _add_fact(conn, item_id, old, "percent", 1)
     _no_llm(monkeypatch)
 
     assert ingest.reprocess_pdfs(ctx) == {"queued": 1}
@@ -644,9 +646,12 @@ def test_reprocess_pdfs_rechunks_and_keeps_facts(ctx, conn, monkeypatch):
     p2 = next(c for c in chunks if "thirty two" in c["body"])
     facts = [dict(r) for r in conn.execute(
         "SELECT * FROM library_facts WHERE item_id=? ORDER BY id", (item_id,))]
-    assert len(facts) == 2
+    p1 = next(c for c in chunks if "fifteen" in c["body"])
+    assert len(facts) == 4
     assert facts[0]["chunk_id"] == p2["id"] and facts[0]["page"] == 2
     assert facts[1]["chunk_id"] is None and facts[1]["page"] == 1
+    assert facts[2]["chunk_id"] == p2["id"] and facts[2]["page"] == 2
+    assert facts[3]["chunk_id"] == p1["id"] and facts[3]["page"] == 1
     for f in facts:
         assert (f["metric"], f["value"], f["unit"], f["period"], f["subject"], f["model"],
                 f["created_at"]) == ("毛利率", "32", "%", "2025", "集团", "deepseek-flash",
@@ -702,3 +707,57 @@ def test_reprocess_pdfs_model_missing_is_503(ctx, conn, monkeypatch):
     monkeypatch.setattr(embed, "get_embedder", missing)
     with pytest.raises(embed.ModelMissing):
         ingest.reprocess_pdfs(ctx)
+
+
+def _rows(conn, item_id):
+    chunks = [(c["id"], c["body"], c["page"]) for c in _chunks(conn, item_id)]
+    vecs = conn.execute(
+        "SELECT v.chunk_id, v.model FROM library_vectors v JOIN library_chunks c "
+        "ON c.id=v.chunk_id WHERE c.item_id=? ORDER BY v.chunk_id", (item_id,)).fetchall()
+    facts = conn.execute(
+        "SELECT * FROM library_facts WHERE item_id=? ORDER BY id", (item_id,)).fetchall()
+    item = lib.get_item(conn, item_id)
+    return (chunks, [tuple(v) for v in vecs], [tuple(f) for f in facts],
+            item["extracted_at"], item["status"], item["text_source"])
+
+
+def test_reprocess_pdfs_write_failure_rolls_back(ctx, conn, monkeypatch):
+    monkeypatch.setattr(ingest, "_extract", lambda c, item_id: None)
+    item_id = ingest.add_file(ctx, "r.pdf", _pdf_text([P1, P2]), instrument_id=None)["item_id"]
+    ingest.join_all()
+    old = _old_cross_page(conn, item_id)
+    lib.put_vectors(conn, "fake-trigram", [(old, embed.to_blob(
+        embed.get_embedder().embed(["x"])[0]))])
+    _add_fact(conn, item_id, old, "thirty two percent", 1)
+    before = _rows(conn, item_id)
+    _no_llm(monkeypatch)
+
+    def boom(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(lib, "put_vectors", boom)
+    assert ingest.reprocess_pdfs(ctx) == {"queued": 1}
+    ingest.join_all()
+    assert _rows(conn, item_id) == before
+    assert before[1] and before[2]
+    assert conn.execute("SELECT COUNT(*) FROM library_fts WHERE rowid=?", (old,)).fetchone()[0] == 1
+
+
+def test_reprocess_pdfs_skips_item_changed_before_write(ctx, conn, monkeypatch):
+    monkeypatch.setattr(ingest, "_extract", lambda c, item_id: None)
+    item_id = ingest.add_file(ctx, "r.pdf", _pdf_text([P1, P2]), instrument_id=None)["item_id"]
+    ingest.join_all()
+    old = _old_cross_page(conn, item_id)
+    _no_llm(monkeypatch)
+    from panel.library import chunk as chunk_mod
+
+    real = chunk_mod.chunk
+
+    def changing(*a, **k):
+        lib.set_status(conn, item_id, "pending")  # e.g. a retry/sync while parsing
+        return real(*a, **k)
+
+    monkeypatch.setattr(chunk_mod, "chunk", changing)
+    monkeypatch.setattr(ingest, "_enqueue", lambda *a, **k: None)
+    assert ingest._reprocess(ctx, ctx.workspace_id, item_id) == "skipped"
+    assert [c["id"] for c in _chunks(conn, item_id)] == [old]

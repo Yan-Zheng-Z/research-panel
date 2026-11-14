@@ -562,14 +562,15 @@ def _text_source(chunks: list[dict]) -> str:
 
 def _remap_facts(conn, item_id: int, facts: list[dict], ids: list[int],
                  chunks: list[dict]) -> None:
-    """Re-insert snapshotted facts, pointing each at the first new chunk whose body
-    contains its quote (chunk NULL and old page kept when none does)."""
+    """Re-insert snapshotted facts, pointing each at a new chunk whose body contains its
+    quote: one on the fact's old page if any, else the first match (chunk NULL and old
+    page kept when none does)."""
     for f in facts:
         cid, page = None, f["page"]
-        for i, ch in zip(ids, chunks):
-            if f["quote"] and f["quote"] in ch["body"]:
-                cid, page = i, ch.get("page")
-                break
+        hits = [(i, ch.get("page")) for i, ch in zip(ids, chunks)
+                if f["quote"] and f["quote"] in ch["body"]]
+        if hits:  # prefer a chunk on the fact's old page, else the first match
+            cid, page = next((h for h in hits if h[1] == f["page"]), hits[0])
         conn.execute(
             "INSERT INTO library_facts (item_id, chunk_id, metric, value, unit, period, "
             "subject, quote, page, model, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -606,18 +607,25 @@ def _reprocess(ctx, ws: str, item_id: int) -> str:
             if not _same(ctx, ws):
                 log.info("library reprocess write discarded: workspace changed item=%s", item_id)
                 return "stopped"
-            facts = [dict(r) for r in ctx.conn.execute(
-                "SELECT * FROM library_facts WHERE item_id=? ORDER BY id", (item_id,))]
-            extracted = ctx.conn.execute(
-                "SELECT extracted_at FROM library_items WHERE id=?", (item_id,)).fetchone()[0]
-            ids = lib.replace_chunks(ctx.conn, item_id, chunks)
-            lib.put_vectors(ctx.conn, model, [(c, embed.to_blob(v)) for c, v in zip(ids, vecs)])
-            _remap_facts(ctx.conn, item_id, facts, ids, chunks)
-            ctx.conn.execute(
-                "UPDATE library_items SET text_source=?, extracted_at=? WHERE id=?",
-                (_text_source(chunks), extracted, item_id),
-            )
-            ctx.conn.commit()
+            now = lib.get_item(ctx.conn, item_id)
+            if now is None or now["status"] != "indexed":
+                return "skipped"  # deleted / requeued while we parsed: leave it alone
+            try:  # chunks, vectors and facts are swapped in one transaction
+                facts = [dict(r) for r in ctx.conn.execute(
+                    "SELECT * FROM library_facts WHERE item_id=? ORDER BY id", (item_id,))]
+                extracted = now["extracted_at"]
+                ids = lib.replace_chunks(ctx.conn, item_id, chunks, commit=False)
+                lib.put_vectors(ctx.conn, model,
+                                [(c, embed.to_blob(v)) for c, v in zip(ids, vecs)], commit=False)
+                _remap_facts(ctx.conn, item_id, facts, ids, chunks)
+                ctx.conn.execute(
+                    "UPDATE library_items SET text_source=?, extracted_at=? WHERE id=?",
+                    (_text_source(chunks), extracted, item_id),
+                )
+                ctx.conn.commit()
+            except Exception:
+                ctx.conn.rollback()
+                raise
     except Exception as e:  # noqa: BLE001 - one bad item never stops the queue
         log.info("library reprocess failed item=%s error=%s", item_id, type(e).__name__)
         return "failed"

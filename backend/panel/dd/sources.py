@@ -59,14 +59,14 @@ class _Facts:
     notes: dict[str, str] = field(default_factory=dict)
 
 
-def _latest(items: list[dict]) -> dict | None:
+def latest_item(items: list[dict]) -> dict | None:
     return max(items, key=lambda i: (i.get("added_at") or "", i["id"])) if items else None
 
 
 def _product(conn, subject: dict) -> _Product:
     nav = lib.list_items(conn, dd_subject_ids=[subject["id"]], dd_role="nav", limit=1000)
     custody = lib.list_items(conn, dd_subject_ids=[subject["id"]], dd_role="custody", limit=1000)
-    return _Product(subject, _latest(nav), custody)
+    return _Product(subject, latest_item(nav), custody)
 
 
 def _read_rows(ws_dir, item: dict) -> list[list[str]]:

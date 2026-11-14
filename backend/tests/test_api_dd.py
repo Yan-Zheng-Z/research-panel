@@ -176,7 +176,7 @@ def test_nav_preview_and_save_columns(client, ctx):
     item = _nav_item(ctx, sid)
     p = client.get(f"/api/dd/subjects/{sid}/nav-preview").json()
     assert p["item_id"] == item and len(p["rows"]) == 4 and p["saved"] is None
-    assert p["detected"] is not None
+    assert p["detected"] == {"header_row": 0, "date": 0, "value": 1, "value_name": "单位净值"}
     body = {"item_id": item, "header_row": 0, "date": 0, "value": 1}
     assert client.put(f"/api/dd/subjects/{sid}/nav-columns", json=body).status_code == 200
     saved = client.get(f"/api/dd/subjects/{sid}/nav-preview").json()["saved"]
@@ -215,3 +215,45 @@ def test_export_running_report_409(client, ctx, tmp_path):
     dest = tmp_path / "x.docx"
     r = client.post(f"/api/dd/reports/{rid}/export", json={"format": "docx", "dest": str(dest)})
     assert r.status_code == 409 and not dest.exists()
+
+
+def test_nav_columns_workspace_switch_409(client, ctx, monkeypatch):
+    from panel.api import dd as dd_api
+    sid = _product(client, _manager(client)["id"])["id"]
+    item = _nav_item(ctx, sid)
+    real = dd_api._read_nav
+
+    def switching(c, it):
+        rows = real(c, it)
+        c.workspace_id = "other"
+        return rows
+
+    monkeypatch.setattr(dd_api, "_read_nav", switching)
+    r = client.put(f"/api/dd/subjects/{sid}/nav-columns",
+                   json={"item_id": item, "header_row": 0, "date": 0, "value": 1})
+    ctx.workspace_id = "personal"
+    assert r.status_code == 409 and r.json()["message"] == "工作空间已切换，请重试"
+    with ctx.lock:
+        assert repo.get_subject(ctx.conn, sid)["nav_columns"] is None
+
+
+def test_nav_columns_rejects_foreign_or_non_nav_item(client, ctx):
+    m = _manager(client)
+    a = _product(client, m["id"], "甲")["id"]
+    b = _product(client, m["id"], "乙")["id"]
+    other = _nav_item(ctx, b)
+    custody = _nav_item(ctx, a, data=CSV + b"x,1\n", role="custody")
+    body = {"header_row": 0, "date": 0, "value": 1}
+    for iid in (other, custody):
+        r = client.put(f"/api/dd/subjects/{a}/nav-columns", json={"item_id": iid, **body})
+        assert r.status_code == 404
+
+
+def test_nav_preview_unreadable_422(client, ctx):
+    sid = _product(client, _manager(client)["id"])["id"]
+    item = _nav_item(ctx, sid)
+    with ctx.lock:
+        sha = lib.get_item(ctx.conn, item)["sha256"]
+    lib.raw_path(workspace_dir(ctx.data_root, ctx.workspace_id), sha, "csv").unlink()
+    r = client.get(f"/api/dd/subjects/{sid}/nav-preview")
+    assert r.status_code == 422 and r.json()["message"] == "净值表未能识别"

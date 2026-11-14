@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from panel.dd import nav_table, render, repo, service
 from panel.dd.public import BENCHMARKS
-from panel.dd.sources import _latest
+from panel.dd.sources import latest_item
 from panel.errors import ApiError
 from panel.instruments import repo as instruments
 from panel.library import export
@@ -226,7 +226,7 @@ def nav_preview(sid: int, request: Request):
     ctx = request.app.state.ctx
     subject = _subject(ctx, sid)
     with ctx.lock:
-        item = _latest(lib.list_items(ctx.conn, dd_subject_ids=[sid], dd_role="nav", limit=1000))
+        item = latest_item(lib.list_items(ctx.conn, dd_subject_ids=[sid], dd_role="nav", limit=1000))
     if item is None:
         raise ApiError(404, "尚未上传净值表")
     rows = _read_nav(ctx, item)
@@ -241,6 +241,7 @@ def put_nav_columns(sid: int, body: NavColumnsBody, request: Request):
     ctx = request.app.state.ctx
     _subject(ctx, sid)
     with ctx.lock:
+        ws = ctx.workspace_id
         item = lib.get_item(ctx.conn, body.item_id)
     if item is None or item.get("dd_subject_id") != sid or item.get("dd_role") != "nav":
         raise ApiError(404, "净值表不存在")
@@ -255,6 +256,8 @@ def put_nav_columns(sid: int, body: NavColumnsBody, request: Request):
     cols = {"item_id": body.item_id, "header_row": body.header_row,
             "date": body.date, "value": body.value}
     with ctx.lock:
+        if ctx.workspace_id != ws or ctx.conn is None:
+            raise ApiError(409, "工作空间已切换，请重试")
         if repo.get_subject(ctx.conn, sid) is None:
             raise ApiError(404, NO_SUBJECT)
         repo.update_subject(ctx.conn, sid, nav_columns=cols)

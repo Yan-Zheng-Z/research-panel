@@ -61,8 +61,9 @@ def chunk(blocks: list[Block], *, title: str, target=(500, 800), overlap=100) ->
     are character offsets into it. For text chunks body == doc[start:end] (the overlap
     prefix is included, so start precedes the new content). For split table chunks the
     range covers the rows included; body additionally repeats the header row.
-    Text blocks merge within the same heading, across page breaks (the chunk keeps
-    its starting page; overlap crosses pages too); tables are standalone chunks and never take or give overlap. A chunk that
+    Text blocks merge within the same heading AND the same page (blocks without a page,
+    e.g. docx/text, merge with each other), so a chunk and its overlap never cross a page
+    and the chunk's page is exactly where its text is; tables are standalone chunks and never take or give overlap. A chunk that
     mixes OCR and native text is marked ocr=1.
     """
     mn, mx = target
@@ -91,7 +92,8 @@ def chunk(blocks: list[Block], *, title: str, target=(500, 800), overlap=100) ->
             continue
         j = i
         while (j < len(blocks) and blocks[j].kind == "text"
-               and blocks[j].heading == b.heading):
+               and blocks[j].heading == b.heading
+               and blocks[j].page == b.page):
             j += 1
         # pieces of this group: (start, end, ocr)
         pieces = []
@@ -107,7 +109,7 @@ def chunk(blocks: list[Block], *, title: str, target=(500, 800), overlap=100) ->
                 return
             s, e = cur[0][0], cur[-1][1]
             if prev_end is not None and overlap > 0:
-                s = max(prev_end - overlap, 0)
+                s = max(prev_end - overlap, bases[i])
             emit(doc[s:e], s, e, cur[0][3], b.heading, "text", any(p[2] for p in cur))
             prev_end = cur[-1][1]
             cur = []
@@ -116,7 +118,7 @@ def chunk(blocks: list[Block], *, title: str, target=(500, 800), overlap=100) ->
             if cur:
                 s0 = cur[0][0]
                 if prev_end is not None and overlap > 0:
-                    s0 = max(prev_end - overlap, 0)
+                    s0 = max(prev_end - overlap, bases[i])
                 if p[1] - s0 > mx:
                     flush()
             cur.append(p)

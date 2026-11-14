@@ -78,9 +78,21 @@ def test_table_long_row_hard_cut():
 
 
 def test_merge_across_pages_same_heading():
+    # 只有没有页码的块（docx/文本）才跨块合并；有页码的块不跨页合并
+    cs = chunk([T("第一段短文字。"), T("第二段短文字。")], title="t")
+    assert len(cs) == 1 and cs[0]["page"] is None
     cs = chunk([T("第一页短文字。", page=1, heading="章"), T("第二页短文字。", page=2, heading="章")], title="t")
-    assert len(cs) == 1 and cs[0]["page"] == 1
-    cs = chunk([T("跨页的一句话前半", page=1), T("后半结束。", page=2)], title="t")
-    assert len(cs) == 1 and "前半" in cs[0]["body"] and "后半" in cs[0]["body"]
+    assert [c["page"] for c in cs] == [1, 2]
     cs = chunk([T("甲。", page=1, heading="A"), T("乙。", page=2, heading="B")], title="t")
     assert len(cs) == 2
+
+
+def test_text_chunks_do_not_cross_pages():
+    p1 = [T("第一页内容%d。" % k + "甲" * 60, page=1, heading="章") for k in range(12)]
+    p2 = [T("第二页内容%d。" % k + "乙" * 60, page=2, heading="章") for k in range(12)]
+    cs = chunk(p1 + p2, title="t")
+    assert {c["page"] for c in cs} == {1, 2}
+    for c in cs:
+        has1, has2 = "第一页" in c["body"], "第二页" in c["body"]
+        assert has1 != has2
+        assert c["page"] == (1 if has1 else 2)

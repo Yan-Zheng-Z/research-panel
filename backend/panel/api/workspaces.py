@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from panel import net, settings_store, workspaces
 from panel.errors import ApiError
+from panel.library import ingest
 
 router = APIRouter()
 
@@ -41,4 +42,5 @@ def activate(ws_id: str, request: Request):
         ctx.switch_workspace(ws_id)
         workspaces.set_current(ctx.data_root, ws_id)
         net.apply(settings_store.get_all(ctx.conn))
+    ingest.resume_pending(ctx)  # this workspace's unfinished library items
     return {"ok": True, "workspace": ws_id}

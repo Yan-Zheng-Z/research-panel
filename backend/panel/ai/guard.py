@@ -39,6 +39,13 @@ _SCALE = {"万亿": 1e12, "亿": 1e8, "万": 1e4, "千": 1e3}
 _SENTENCE_END = re.compile(r"[。！？；\n]")
 _SPLIT_SENTENCES = re.compile(r"(?<=[。！？；\n])")
 _CITATION = re.compile(r"\[(\d+)\]")
+_RANGE_DASH = "-–—~～"
+_CITE_ITEM = rf"\d+(?:\s*[{_RANGE_DASH}]\s*\d+)?"
+_CITE_GROUP = re.compile(
+    rf"[\[【［]\s*({_CITE_ITEM}(?:\s*[,，、]\s*{_CITE_ITEM})*)\s*[\]】］]"
+)
+_THOUSANDS = re.compile(r"(?<!\d)\d{1,3},\d{3}(?!\d)")
+_CITE_RANGE = re.compile(rf"(\d+)\s*[{_RANGE_DASH}]\s*(\d+)")
 _CITATION_MASK = re.compile(r"\[\s*\d+(?:\s*[,，]\s*\d+)*\s*\]")
 
 # List / template numbering that is not content: "1." / "1、" / "（1）" at line start,
@@ -68,6 +75,59 @@ _NUMBER_RE = re.compile(
     r"))?",
     re.IGNORECASE,
 )
+
+
+def normalize_citations(text: str) -> str:
+    """Rewrite ``[1, 2]`` / ``[1-3]`` / ``【1】`` style citations to ``[1][2][3]``.
+
+    Plain ``[12]``, ``〔F1-2〕`` placeholders, ``〔1〕`` and non-digit brackets are left
+    alone; ranges wider than 20 (or reversed), and numbers >= 1000 (years) stay unchanged.
+    """
+    if not text:
+        return text
+
+    def repl(m: re.Match) -> str:
+        if _THOUSANDS.search(m.group(1)):
+            return m.group(0)
+        ids: list[int] = []
+        for part in re.split(r"[,，、]", m.group(1)):
+            r = _CITE_RANGE.fullmatch(part.strip())
+            if r:
+                a, b = int(r.group(1)), int(r.group(2))
+                if a > b or b - a > 20:
+                    return m.group(0)
+                ids.extend(range(a, b + 1))
+            else:
+                ids.append(int(part.strip()))
+        if any(i >= 1000 for i in ids) or any(
+            re.fullmatch(r"0\d*", n) for n in re.findall(r"\d+", m.group(1))
+        ):
+            return m.group(0)
+        return "".join(f"[{i}]" for i in ids)
+
+    return _CITE_GROUP.sub(repl, text)
+
+
+def normalize_citations_mapped(text: str) -> tuple[str, list[int]]:
+    """:func:`normalize_citations` plus ``back``: ``back[i]`` is the index in ``text`` of
+    character ``i`` of the result (``back[len(result)] == len(text)``). Characters inside a
+    rewritten bracket map to that bracket's start."""
+    out: list[str] = []
+    back: list[int] = []
+    pos = 0
+    for m in _CITE_GROUP.finditer(text or ""):
+        out.append(text[pos:m.start()])
+        back.extend(range(pos, m.start()))
+        rewritten = normalize_citations(m.group(0))
+        out.append(rewritten)
+        back.extend([m.start()] * len(rewritten) if rewritten != m.group(0)
+                    else range(m.start(), m.end()))
+        pos = m.end()
+    text = text or ""
+    out.append(text[pos:])
+    back.extend(range(pos, len(text)))
+    back.append(len(text))
+    return "".join(out), back
 
 
 @dataclass

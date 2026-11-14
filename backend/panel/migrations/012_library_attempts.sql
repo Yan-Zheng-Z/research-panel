@@ -1,0 +1,1 @@
+ALTER TABLE library_items ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;

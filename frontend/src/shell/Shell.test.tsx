@@ -11,6 +11,9 @@ vi.mock('../api/client', () => ({
     if (path === '/api/workspaces') {
       return { workspaces: [{ id: 'w1', name: '个人', created_at: '2026-01-01' }], current: 'w1' }
     }
+    if (path === '/api/library/items') return { items: [] }
+    if (path === '/api/library/status') return { state: 'idle', queue: 0, current: null, done: 0, failed: 0 }
+    if (path === '/api/watchlist' || path === '/api/positions') return []
     return {}
   }),
 }))
@@ -46,8 +49,16 @@ test('workspace name always shown', async () => {
 
 test('ai sidebar collapse persists in rp.layout', async () => {
   renderShell()
-  expect(screen.getByText('AI 工作区将在第 5 阶段提供')).toBeInTheDocument()
+  expect(screen.getByText('综合工作区')).toBeInTheDocument()
+  expect(screen.getByPlaceholderText('向 AI 提问')).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: '收起 AI 侧栏' }))
-  expect(screen.queryByText('AI 工作区将在第 5 阶段提供')).toBeNull()
+  expect(screen.queryByPlaceholderText('向 AI 提问')).toBeNull()
   expect(JSON.parse(localStorage.getItem('rp.layout')!).sidebarCollapsed).toBe(true)
+})
+
+test('library module shows the library page, not a placeholder', async () => {
+  renderShell()
+  await userEvent.click(screen.getByRole('button', { name: '资料库' }))
+  expect(await screen.findByPlaceholderText('搜索资料库')).toBeInTheDocument()
+  expect(screen.queryByText(/该功能将在/)).toBeNull()
 })

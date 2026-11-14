@@ -72,7 +72,10 @@ def _one_call(
     max_tokens: int,
     on_delta,
     effort: str = "none",
+    on_live=None,
 ) -> ChatResult:
+    # 只在调用方要实时增量时才传 on_live：现有调用与测试替身的参数保持不变
+    extra = {"on_live": on_live} if on_live is not None else {}
     return llm_client.chat(
         settings,
         api_key,
@@ -82,6 +85,7 @@ def _one_call(
         on_delta=on_delta,
         reasoning_effort=effort or None,
         timeout_s=THINKING_TIMEOUT.get(effort, DEFAULT_TIMEOUT),
+        **extra,
     )
 
 
@@ -132,12 +136,17 @@ def call(
     input_budget: int,
     use_cache: bool = True,
     on_delta=None,
+    on_live=None,
 ) -> ChatResult:
     """Return a model answer, enforcing budget, cache and the daily token cap.
 
     ``on_delta`` is a progress callback: it receives the deltas of the accepted
     attempt only (after that attempt finished), so a truncation retry never repeats
     text. A cache hit emits no deltas; callers must always render the returned text.
+
+    ``on_live`` is the real-time feed (Q94): every delta as it arrives, ``None`` when
+    an attempt is void (network retry in the client, truncation retry here), and the
+    whole cached text once on a cache hit.
     """
     with ctx.lock:
         ctx.ensure_connection()
@@ -157,6 +166,7 @@ def call(
                 "（调用方应先用 guard.select_sources 裁剪资料）"
             )
 
+        cached: ChatResult | None = None
         if use_cache:
             row = conn.execute(
                 "SELECT model, text, prompt_tokens, completion_tokens FROM llm_cache WHERE key=?",
@@ -170,7 +180,7 @@ def call(
                     (clock.stamp(), scene, row["model"]),
                 )
                 conn.commit()
-                return ChatResult(
+                cached = ChatResult(
                     text=row["text"],
                     model=effective,
                     served_model=row["model"],
@@ -181,10 +191,15 @@ def call(
                 )
 
         cap = int(settings.get("llm.daily_token_cap", 0))
-        if cap > 0:
+        if cached is None and cap > 0:
             used = usage_totals(conn, clock.today_cn().isoformat())["tokens"]
             if used >= cap:
                 raise LlmError("quota")
+
+    if cached is not None:
+        if on_live is not None:
+            on_live(cached.text)  # 回调可能很慢（推给前端）：放在锁外
+        return cached
 
     def attempt(limit: int) -> tuple[ChatResult, list[str]]:
         deltas: list[str] = []
@@ -196,6 +211,7 @@ def call(
             limit,
             deltas.append if on_delta is not None else None,
             effort,
+            on_live,
         )
         return result, deltas
 
@@ -207,6 +223,8 @@ def call(
             log.info("llm retry skipped: daily cap reached scene=%s model=%s", scene, effective)
         else:
             retry_limit = min(max_tokens * 2, MAX_OUTPUT_TOKENS)
+            if on_live is not None:
+                on_live(None)  # 截断的那次作废，实时显示从头再来
             result, buffered = attempt(retry_limit)
             recorded = _record_attempt(ctx, workspace_id, scene, messages, result) and recorded
 

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   },
   patchError: null as null | { message: string; field: string },
   calls: [] as string[],
+  rebuild: { state: 'idle', done: 0, total: 0, error: null, model: null } as Record<string, unknown>,
 }))
 
 vi.mock('../api/client', () => {
@@ -34,6 +35,12 @@ vi.mock('../api/client', () => {
         if (mocks.patchError) throw new ApiError(422, mocks.patchError.message, mocks.patchError.field)
         return { ...mocks.settings, ...JSON.parse(init.body!) }
       }
+      if (path === '/api/library/rebuild/status') return mocks.rebuild
+      if (path === '/api/library/check')
+        return { items: 4, chunks: 40, vectors: 38, fts: 40, missing_vectors: [1, 2], orphan_vectors: 0, orphan_fts: 1, missing_files: [], empty_items: [] }
+      if (path === '/api/library/repair')
+        return { orphans_removed: 1, vectors_added: 0, vectors_skipped: 2, vectors_error: '向量模型文件缺失，请重新安装', failed_items: [], requeued: [7] }
+      if (path === '/api/library/reprocess-pdfs') return { queued: 3 }
       if (path === '/api/settings') return mocks.settings
       if (path === '/api/llm/usage') return mocks.usage
       if (path === '/api/system/info') return { data_root: 'C:\\data', workspace_dir: 'C:\\data\\personal', workspace_id: 'personal' }
@@ -64,6 +71,7 @@ beforeEach(() => {
   }
   mocks.patchError = null
   mocks.calls = []
+  mocks.rebuild = { state: 'idle', done: 0, total: 0, error: null, model: null }
 })
 
 test('refresh below 15 shows backend validation message', async () => {
@@ -186,4 +194,39 @@ test('设置页保存提醒阈值', async () => {
   await waitFor(() =>
     expect(mocks.calls).toContain('PATCH /api/settings {"alerts.daily_move_pct":7,"alert.manager_change.enabled":false}'),
   )
+})
+
+test('设置页检查资料库并修复', async () => {
+  renderPage()
+  await userEvent.click(await screen.findByRole('button', { name: '检查资料库' }))
+  expect(await screen.findByText(/条目 4/)).toBeInTheDocument()
+  expect(screen.getByText(/缺少向量 2/)).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: '一键修复' }))
+  expect(await screen.findByText(/向量模型文件缺失，请重新安装/)).toBeInTheDocument()
+  expect(screen.getByText(/重新排队 1/)).toBeInTheDocument()
+  expect(mocks.calls).toContain('POST /api/library/repair')
+})
+
+test('入库时抽取关键数字开关随保存提交', async () => {
+  renderPage()
+  await userEvent.click(await screen.findByRole('switch', { name: '入库时抽取关键数字' }))
+  await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
+  await waitFor(() => expect(mocks.calls).toContain('PATCH /api/settings {"library.extract.enabled":false}'))
+})
+
+test('重新处理全部 PDF：确认后调用接口并显示已加入份数', async () => {
+  renderPage()
+  expect(await screen.findByText(/按新的分页规则重新切分已入库的 PDF/)).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: '重新处理全部 PDF' }))
+  expect(mocks.calls).not.toContain('POST /api/library/reprocess-pdfs')
+  await userEvent.click(await screen.findByRole('button', { name: '开始处理' }))
+  await waitFor(() => expect(mocks.calls).toContain('POST /api/library/reprocess-pdfs'))
+  expect(await screen.findByText('已加入 3 份')).toBeInTheDocument()
+})
+
+test('已有重建在进行时禁用按钮并显示进度', async () => {
+  mocks.rebuild = { state: 'running', done: 3, total: 10, error: null, model: 'm' }
+  renderPage()
+  expect(await screen.findByText('重建中：3 / 10')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /重建向量索引/ })).toBeDisabled()
 })

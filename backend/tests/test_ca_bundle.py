@@ -5,7 +5,15 @@ import pytest
 from panel import net
 
 
+def _need_ascii_tmp(tmp_path):
+    # On this machine the venv Python cannot write to %TEMP%, so pytest falls back to the
+    # project folder, whose path is Chinese; these two tests need an ASCII temp path.
+    if not str(tmp_path).isascii():
+        pytest.skip("pytest 临时目录路径含中文（本机 Python 无法写入系统 Temp），无法测试英文路径")
+
+
 def test_ca_bundle_moved_to_ascii_path(tmp_path, monkeypatch):
+    _need_ascii_tmp(tmp_path)
     monkeypatch.setenv("CURL_CA_BUNDLE", "")
     monkeypatch.setenv("SSL_CERT_FILE", "")
     src = tmp_path / "操作面板" / "cacert.pem"; src.parent.mkdir(); src.write_text("PEM")
@@ -16,6 +24,7 @@ def test_ca_bundle_moved_to_ascii_path(tmp_path, monkeypatch):
 
 
 def test_ca_bundle_ascii_source_used_in_place(tmp_path, monkeypatch):
+    _need_ascii_tmp(tmp_path)
     monkeypatch.setenv("CURL_CA_BUNDLE", "")
     monkeypatch.setenv("SSL_CERT_FILE", "")
     src = tmp_path / "cacert.pem"; src.write_text("PEM")

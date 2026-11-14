@@ -11,10 +11,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from panel import logsafe, net, settings_store, workspaces
 from panel.api import archive as archive_api
 from panel.api import briefing as briefing_api
+from panel.api import chat as chat_api
 from panel.api import docs as docs_api
 from panel.api import funds as funds_api
 from panel.api import instruments as instruments_api
 from panel.api import ledger as ledger_api
+from panel.api import library as library_api
 from panel.api import llm as llm_api
 from panel.api import market as market_api
 from panel.api import industry as industry_api
@@ -26,6 +28,7 @@ from panel.api import system as system_api
 from panel.api import workspaces as workspaces_api
 from panel.context import AppContext
 from panel.errors import ApiError
+from panel.library import ingest
 
 
 def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
@@ -36,6 +39,7 @@ def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
     logsafe.install(logging.getLogger("panel"))
     with ctx.lock:
         net.apply(settings_store.get_all(ctx.conn))
+    ingest.resume_pending(ctx)  # pending items left by the last run (queues are memory-only)
     app.include_router(workspaces_api.router)
     app.include_router(settings_api.router)
     app.include_router(instruments_api.router)
@@ -48,6 +52,8 @@ def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
     app.include_router(briefing_api.router)
     app.include_router(reports_api.router)
     app.include_router(docs_api.router)
+    app.include_router(library_api.router)
+    app.include_router(chat_api.router)
     app.include_router(quotes_api.router)
     app.include_router(llm_api.router)
     app.include_router(system_api.router)

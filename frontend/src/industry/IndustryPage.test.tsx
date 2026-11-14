@@ -19,7 +19,7 @@ const report = { date: '2026-11-05', title: '半导体周报', industry: '半导
 let detail: Record<string, unknown>
 
 function setup() {
-  apiMock.mockImplementation(async (path: string) => (path === '/api/industry' ? list : detail))
+  apiMock.mockImplementation(async (path: string) => (path === '/api/industry' ? list : path === '/api/library/research' ? { item_id: 1, duplicate: false } : detail))
   render(
     <QueryClientProvider client={new QueryClient()}>
       <IndustryPage />
@@ -117,4 +117,13 @@ it('详情中某块失败的文字不用红色', async () => {
   await userEvent.click(await screen.findByText('半导体'))
   const msg = await screen.findByText(/资金流表中没有该行业/)
   expect(msg.closest('[style*="207, 19, 34"], [style*="#cf1322"]')).toBeNull()
+})
+
+it('行业研报行存入资料库', async () => {
+  setup()
+  await userEvent.click(await screen.findByText('半导体'))
+  await userEvent.click(await screen.findByRole('button', { name: '存入资料库' }))
+  expect(await screen.findByText('已存入')).toBeInTheDocument()
+  const call = apiMock.mock.calls.find((c) => c[0] === '/api/library/research')!
+  expect(JSON.parse(call[1].body)).toEqual({ pdf_url: 'http://x/a.pdf', title: '半导体周报', date: '2026-11-05', industry: '半导体' })
 })

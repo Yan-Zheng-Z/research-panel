@@ -152,6 +152,65 @@ def _smoke_report(ok: bool, message: str) -> int:
     return 0 if ok else 1
 
 
+def _smoke_library_models() -> str | None:
+    """Check the bundled embedding model and OCR engine; return a failure message or None."""
+    try:
+        from panel.library import embed
+
+        vec = embed.get_embedder().embed(["向量模型自检"])
+        if tuple(vec.shape) != (1, embed.DIM):
+            return f"SMOKE FAIL: embed shape {tuple(vec.shape)}"
+    except Exception as e:  # noqa: BLE001
+        return f"SMOKE FAIL: embed ({type(e).__name__}: {e})"
+    try:
+        import io
+
+        from PIL import Image, ImageDraw, ImageFont
+
+        from panel.library import ocr
+
+        font_path = "C:/Windows/Fonts/msyh.ttc"
+        try:
+            font = ImageFont.truetype(font_path, 40)
+        except OSError:
+            font = ImageFont.load_default(size=40)
+        img = Image.new("RGB", (320, 90), "white")
+        ImageDraw.Draw(img).text((20, 20), "1309.04", fill="black", font=font)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        text = "".join(ocr.get_engine()(buf.getvalue()))
+        if "1309.04" not in text:
+            return "SMOKE FAIL: ocr text mismatch"
+    except Exception as e:  # noqa: BLE001
+        return f"SMOKE FAIL: ocr ({type(e).__name__}: {e})"
+    return None
+
+
+def _smoke_library_files() -> str | None:
+    """Render a tiny docx / pdf (fonts, python-docx, fpdf2) and parse them back
+    (python-docx, pypdf); return a failure message naming the check, or None."""
+    from panel.library import export, parse
+
+    want = "营业收入 120 亿元"
+    rendered = {}
+    for kind, render, magic in (("docx", export.to_docx, b"PK"), ("pdf", export.to_pdf, b"%PDF")):
+        try:
+            data = render("资料自检", want, [])
+        except Exception as e:  # noqa: BLE001
+            return f"SMOKE FAIL: export {kind} ({type(e).__name__}: {e})"
+        if not data.startswith(magic):
+            return f"SMOKE FAIL: export {kind} (bad header)"
+        rendered[kind] = data
+    for kind, data in rendered.items():
+        try:
+            text = "\n".join(b.text for b in parse.parse(kind, data, ocr=lambda _img: []))
+        except Exception as e:  # noqa: BLE001
+            return f"SMOKE FAIL: parse {kind} ({type(e).__name__}: {e})"
+        if "120" not in text:
+            return f"SMOKE FAIL: parse {kind} (text mismatch)"
+    return None
+
+
 def smoke() -> int:
     """Start only the backend on a throw-away data root and probe the main APIs."""
     import os
@@ -180,6 +239,9 @@ def smoke() -> int:
                 import akshare  # noqa: F401  (packaged build must bundle it fully)
             except Exception as e:  # noqa: BLE001
                 return _smoke_report(False, f"SMOKE FAIL: akshare import ({e!r})")
+            failed = _smoke_library_models() or _smoke_library_files()
+            if failed:
+                return _smoke_report(False, failed)
             root = load_data_root()
             ws = workspaces.get_current(root)
             token = secrets.token_urlsafe(32)

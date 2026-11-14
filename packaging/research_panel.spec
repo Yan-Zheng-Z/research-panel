@@ -14,6 +14,10 @@ ROOT = Path(SPECPATH).parent
 datas = collect_data_files("akshare")
 # AKShare imports py_mini_racer (V8): it needs its snapshot/ICU data and mini_racer.dll
 datas += collect_data_files("py_mini_racer")
+# Phase 5a: RapidOCR ships its own models/config inside the package; embedding model is bundled under models/
+datas += collect_data_files("rapidocr_onnxruntime")
+datas += collect_data_files("tokenizers")
+datas += [(str(ROOT / "packaging" / "cache" / "models" / "bge-small-zh-v1.5"), "models/bge-small-zh-v1.5")]
 datas += [(str(ROOT / "backend" / "panel" / "migrations"), "panel/migrations")]
 datas += [(str(ROOT / "frontend" / "dist"), "web")]
 
@@ -21,6 +25,7 @@ datas += [(str(ROOT / "frontend" / "dist"), "web")]
 # (_ctypes, _sqlite3, _bz2, _lzma, pyexpat, _ssl) depend on DLLs in
 # <base>/Library/bin which PyInstaller cannot resolve; bundle them explicitly.
 binaries = collect_dynamic_libs("py_mini_racer")
+binaries += collect_dynamic_libs("onnxruntime")
 _conda_bin = Path(sys.base_prefix) / "Library" / "bin"
 if _conda_bin.is_dir():
     for _name in (
@@ -58,6 +63,8 @@ a = Analysis(
     excludes=[],
     noarchive=False,
 )
+# opencv's ffmpeg DLL is large and unused (no video)
+a.binaries = [b for b in a.binaries if not Path(b[0]).name.lower().startswith("opencv_videoio_ffmpeg")]
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

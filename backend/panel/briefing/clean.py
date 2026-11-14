@@ -48,7 +48,7 @@ def _clean_text(
     """Return ``(cleaned text, checks of the cleaned text, numbers removed)``."""
     # 先把模型写的〔F编号〕换成程序数值 + 来源编号（数字由程序填写，Q52–Q54）
     text, unknown = facts.fill(text, list(by_id.values()))
-    text, dropped = _drop_clauses_citing_missing(text, by_id)
+    text, dropped = drop_clauses_citing_missing(text, by_id)
     cleaned, checks, removed = _verify_and_strip(text, by_id, fallback)
     return cleaned, checks, removed + unknown + dropped
 
@@ -56,7 +56,7 @@ def _clean_text(
 _CLAUSE = re.compile(r"[^，,；;。！？\n]*[，,；;。！？\n]?")
 
 
-def _drop_clauses_citing_missing(text: str, by_id: dict[int, guard.Source]) -> tuple[str, int]:
+def drop_clauses_citing_missing(text: str, by_id: dict[int, guard.Source]) -> tuple[str, int]:
     """引用了不存在的来源编号的分句是编造的：整句删掉，而不只是删其中的数字（Q60）。
 
     Returns ``(text, numbers removed with the dropped clauses)``.
@@ -71,6 +71,9 @@ def _drop_clauses_citing_missing(text: str, by_id: dict[int, guard.Source]) -> t
         kept.append(clause)
     out = "".join(kept)
     return (out.rstrip("，,；;、") if out != text else text), dropped
+
+
+_drop_clauses_citing_missing = drop_clauses_citing_missing  # 旧名，保留兼容
 
 
 def _verify_and_strip(

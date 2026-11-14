@@ -1,6 +1,7 @@
 """Notes and file attachments for instruments."""
 
 import hashlib
+import html as html_lib
 import re
 import uuid
 from pathlib import Path
@@ -42,6 +43,37 @@ def save_note(conn, iid: int, html: str) -> dict:
     )
     conn.commit()
     return {"html": html, "updated_at": now}
+
+
+def _has_ai_section(html: str, message_id: int) -> bool:
+    """True when the note already holds the AI section of this message, whatever the
+    attribute order or spacing the editor used when it re-serialised the HTML."""
+    if not html or "data-message" not in html:
+        return False
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "lxml")
+    return any(
+        (sec.get("data-message") or "").strip() == str(message_id)
+        for sec in soup.find_all("section", attrs={"data-source": "ai"})
+    )
+
+
+def append_ai_note(conn, iid: int, text: str, message_id: int) -> bool:
+    """Append an AI answer to the instrument's note as ``<section data-source="ai"
+    data-message="<id>">``. ``text`` is plain text: it is HTML-escaped here, one ``<p>``
+    per line. Library indexing skips these sections (Q96). Saving the same message twice
+    is a no-op (returns False)."""
+    marker = f'data-source="ai" data-message="{int(message_id)}"'
+    note = get_note(conn, iid)
+    current = note["html"] if note else ""
+    if _has_ai_section(current, int(message_id)):
+        return False
+    body = "".join(
+        f"<p>{html_lib.escape(line)}</p>" for line in (text or "").splitlines() if line.strip()
+    )
+    save_note(conn, iid, current + f"<section {marker}>{body}</section>")
+    return True
 
 
 def safe_filename(name: str) -> str:

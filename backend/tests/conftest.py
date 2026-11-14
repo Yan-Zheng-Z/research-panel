@@ -26,6 +26,13 @@ def _join_briefing_threads(timeout: float = 10.0) -> None:
     for t in threads:
         if t is not None and t.is_alive():
             t.join(timeout)
+    from panel.library import check, ingest
+
+    from panel.api import chat as chat_api
+
+    chat_api.join_all(timeout)
+    ingest.join_all(timeout)
+    check.join_rebuild(timeout)
 
 
 @pytest.fixture(autouse=True)
@@ -216,14 +223,54 @@ def _no_market_network(request, monkeypatch):
     """午报/复盘取数函数默认禁止联网；需要数据的测试再 monkeypatch 一次（后者生效）。
 
     test_market_sources 在 akshare 层打补丁并直接调用这些函数，所以跳过它。"""
-    if request.module.__name__.endswith(("test_market_sources", "test_fund_universe_sources", "test_industry_sources")):
+    if request.module.__name__.endswith(("test_market_sources", "test_fund_universe_sources", "test_industry_sources", "test_web_fetch")):
         return
-    from panel.data import fund_universe_sources, industry_sources, market_sources
+    from panel.data import fund_universe_sources, industry_sources, market_sources, web_fetch
 
     def blocked(*args, **kwargs):
         raise RuntimeError("测试中禁止联网")
 
-    for module in (market_sources, fund_universe_sources, industry_sources):
+    for module in (market_sources, fund_universe_sources, industry_sources, web_fetch):
         for name in dir(module):
             if name.startswith("fetch_") and callable(getattr(module, name)):
                 monkeypatch.setattr(module, name, blocked)
+
+
+@pytest.fixture(autouse=True)
+def _fake_ocr(monkeypatch):
+    """Normal tests never construct the real RapidOCR."""
+    from panel.library import ocr
+
+    monkeypatch.setattr(ocr, "get_engine", lambda: (lambda image: ["假OCR文字"]))
+
+
+class _FakeEmbedder:
+    """Char-trigram hash -> 512-d, L2-normalised, deterministic. Similar texts score higher."""
+
+    model_id = "fake-trigram"
+
+    def embed(self, texts):
+        import zlib
+
+        import numpy as np
+
+        out = np.zeros((len(texts), 512), dtype=np.float32)
+        for i, t in enumerate(texts):
+            s = f"  {t} "
+            for j in range(len(s) - 2):
+                out[i, zlib.crc32(s[j : j + 3].encode("utf-8")) % 512] += 1.0
+            n = float(np.linalg.norm(out[i]))
+            if n:
+                out[i] /= n
+        return out
+
+
+@pytest.fixture(autouse=True)
+def _fake_embedder(request, monkeypatch):
+    """Normal tests never load the real embedding model (the real-model module opts out)."""
+    if request.module.__name__.endswith("test_library_real_models"):
+        return
+    from panel.library import embed
+
+    fake = _FakeEmbedder()
+    monkeypatch.setattr(embed, "get_embedder", lambda: fake)

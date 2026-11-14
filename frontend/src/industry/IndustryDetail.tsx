@@ -8,6 +8,7 @@ import { Chart } from '../charts/Chart'
 import { fixed as fmt, pnlColor } from '../format'
 import { BlockMeta } from '../monitor/AlertsPanel'
 import { openUrl } from '../archive/stock/util'
+import { SaveToLibraryButton } from '../library/SaveToLibraryButton'
 
 export function indexOption(rows: IndustryIndexRow[]): EChartsOption {
   return {
@@ -102,6 +103,12 @@ export function IndustryDetail({ name, onBack }: { name: string; onBack: () => v
                   },
                   { title: '机构', dataIndex: 'org' },
                   { title: '评级', dataIndex: 'rating' },
+                  {
+                    title: '资料库',
+                    key: 'library',
+                    render: (_: unknown, r) =>
+                      r.pdf_url ? <SaveToLibraryButton pdfUrl={r.pdf_url} title={r.title} date={r.date} industry={name} /> : null,
+                  },
                 ]}
               />
             )}

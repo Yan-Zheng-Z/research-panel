@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Alert, AutoComplete, Button, Card, Form, Input, InputNumber, Popconfirm, Radio, Select, Space, Switch, Table, Typography } from 'antd'
+import { Alert, AutoComplete, Button, Card, Form, Input, InputNumber, Popconfirm, Progress, Radio, Select, Space, Switch, Table, Typography } from 'antd'
 import { api, ApiError } from '../api/client'
+import type { LibraryCheck, LibraryRebuild, LibraryRepair } from '../api/types'
 
 type Settings = Record<string, unknown> & { has_api_key?: boolean }
 type SystemInfo = { data_root: string; workspace_dir: string; workspace_id: string }
@@ -34,6 +35,7 @@ const DEFAULTS: Record<string, unknown> = {
   'alert.manager_change.enabled': true,
   'alert.scheme.enabled': true,
   'report.weekly.time': '16:00',
+  'library.extract.enabled': true,
   'startup.autostart': false,
   'startup.minimize_to_tray': true,
 }
@@ -174,6 +176,64 @@ export function SettingsPage() {
     onError: (e) => setDataMsg({ type: 'error', text: errText(e) }),
   })
 
+  const [libCheck, setLibCheck] = useState<LibraryCheck | null>(null)
+  const [libRepair, setLibRepair] = useState<LibraryRepair | null>(null)
+  const [libMsg, setLibMsg] = useState('')
+  const [rebuilding, setRebuilding] = useState(false)
+  const rebuildStatus = useQuery({
+    queryKey: ['library-rebuild-status'],
+    queryFn: () => api<LibraryRebuild>('/api/library/rebuild/status'),
+    refetchInterval: (q) => (q.state.data?.state === 'running' ? 2000 : false),
+  })
+  const rb = rebuildStatus.data
+  const rebuildRunning = rb?.state === 'running' || (rebuilding && !rb)
+
+  const checkLib = useMutation({
+    mutationFn: () => api<LibraryCheck>('/api/library/check'),
+    onSuccess: (r) => {
+      setLibCheck(r)
+      setLibMsg('')
+    },
+    onError: (e) => setLibMsg(errText(e)),
+  })
+  const repairLib = useMutation({
+    mutationFn: () => api<LibraryRepair>('/api/library/repair', { method: 'POST' }),
+    onSuccess: (r) => {
+      setLibRepair(r)
+      setLibMsg('')
+      checkLib.mutate()
+    },
+    onError: (e) => setLibMsg(errText(e)),
+  })
+  const rebuildLib = useMutation({
+    mutationFn: () => api<LibraryRebuild>('/api/library/rebuild', { method: 'POST', body: JSON.stringify({}) }),
+    onSuccess: (r) => {
+      setLibMsg('')
+      qc.setQueryData(['library-rebuild-status'], r)
+      setRebuilding(true)
+    },
+    onError: (e) => setLibMsg(errText(e)),
+  })
+  const [reprocessed, setReprocessed] = useState<number | null>(null)
+  const reprocessLib = useMutation({
+    mutationFn: () => api<{ queued: number }>('/api/library/reprocess-pdfs', { method: 'POST' }),
+    onSuccess: (r) => {
+      setLibMsg('')
+      setReprocessed(r.queued)
+    },
+    onError: (e) => setLibMsg(errText(e)),
+  })
+
+  const libProblems = libCheck
+    ? [
+        libCheck.missing_vectors.length > 0 && `缺少向量 ${libCheck.missing_vectors.length}`,
+        libCheck.orphan_vectors > 0 && `多余向量 ${libCheck.orphan_vectors}`,
+        libCheck.orphan_fts > 0 && `多余全文索引 ${libCheck.orphan_fts}`,
+        libCheck.missing_files.length > 0 && `原文件缺失 ${libCheck.missing_files.length}`,
+        libCheck.empty_items.length > 0 && `无内容条目 ${libCheck.empty_items.length}`,
+      ].filter(Boolean)
+    : []
+
   const item = (label: string, k: string, control: ReactNode, extra?: ReactNode) => (
     <Form.Item label={label} {...fieldErr(k)} extra={extra}>
       {control}
@@ -293,6 +353,77 @@ export function SettingsPage() {
             {toggle('基金经理变更提醒', 'alert.manager_change.enabled')}
             {toggle('筛选方案新命中提醒', 'alert.scheme.enabled')}
             {item('周报 / 月报时间', 'report.weekly.time', <Input aria-label="周报时间" value={get('report.weekly.time')} onChange={(e) => set('report.weekly.time', e.target.value)} placeholder="16:00" style={{ width: 120 }} />, '周 / 月最后一个交易日的生成时间')}
+          </Card>
+
+          <Card title="资料库" size="small">
+            {toggle('入库时抽取关键数字', 'library.extract.enabled')}
+            <Form.Item label="检查与修复">
+              <Space wrap>
+                <Button loading={checkLib.isPending} onClick={() => checkLib.mutate()}>
+                  检查资料库
+                </Button>
+                {libCheck && libProblems.length > 0 && (
+                  <Button type="primary" loading={repairLib.isPending} onClick={() => repairLib.mutate()}>
+                    一键修复
+                  </Button>
+                )}
+                <Button loading={rebuildRunning} disabled={rebuildRunning} onClick={() => rebuildLib.mutate()}>
+                  重建向量索引
+                </Button>
+                <Popconfirm
+                  title="重新处理全部 PDF？"
+                  description="处理在后台进行，期间可照常使用。"
+                  okText="开始处理"
+                  cancelText="取消"
+                  onConfirm={() => reprocessLib.mutate()}
+                >
+                  <Button loading={reprocessLib.isPending} disabled={reprocessLib.isPending}>
+                    重新处理全部 PDF
+                  </Button>
+                </Popconfirm>
+                {reprocessed !== null && <Typography.Text type="secondary">已加入 {reprocessed} 份</Typography.Text>}
+              </Space>
+            </Form.Item>
+            <Form.Item label=" " colon={false}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                按新的分页规则重新切分已入库的 PDF，出处页码会更准确；不重新抽取关键数字，不消耗额度。
+              </Typography.Text>
+            </Form.Item>
+            {libCheck && (
+              <Form.Item label=" " colon={false}>
+                <Space direction="vertical" size={2}>
+                  <Typography.Text>
+                    条目 {libCheck.items}，片段 {libCheck.chunks}，向量 {libCheck.vectors}，全文索引 {libCheck.fts}
+                  </Typography.Text>
+                  {libProblems.length === 0 ? <Typography.Text type="success">未发现问题</Typography.Text> : <Typography.Text type="warning">发现问题：{libProblems.join('，')}</Typography.Text>}
+                </Space>
+              </Form.Item>
+            )}
+            {libRepair && (
+              <Form.Item label=" " colon={false}>
+                <Space direction="vertical" size={2}>
+                  <Typography.Text>
+                    已清理多余索引 {libRepair.orphans_removed}，补向量 {libRepair.vectors_added}，重新排队 {libRepair.requeued.length}，失败 {libRepair.failed_items.length}
+                  </Typography.Text>
+                  {libRepair.vectors_error && <Typography.Text type="warning">{libRepair.vectors_error}</Typography.Text>}
+                </Space>
+              </Form.Item>
+            )}
+            {(rebuilding || rb?.state === 'running') && rb && (
+              <Form.Item label=" " colon={false}>
+                {rb.state === 'error' ? (
+                  <Typography.Text type="warning">{rb.error ?? '重建失败'}</Typography.Text>
+                ) : (
+                  <Space direction="vertical" size={2} style={{ width: 300 }}>
+                    <Progress percent={rb.total > 0 ? Math.round((rb.done / rb.total) * 100) : rb.state === 'done' ? 100 : 0} size="small" />
+                    <Typography.Text type="secondary">
+                      {rb.state === 'done' ? '向量索引重建完成' : `重建中：${rb.done} / ${rb.total}`}
+                    </Typography.Text>
+                  </Space>
+                )}
+              </Form.Item>
+            )}
+            {libMsg && <Alert type="warning" showIcon message={libMsg} />}
           </Card>
 
           <Card title="启动" size="small">

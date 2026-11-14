@@ -80,10 +80,11 @@ def _unsign(raw: str, before: str) -> str:
 def fill(text: str, sources: list[guard.Source]) -> tuple[str, int]:
     """Replace every placeholder with ``raw[sid]``; drop unknown ones. Returns ``(text, removed)``.
 
-    Also normalizes ``〔7〕`` citations to ``[7]`` (the model sometimes copies the bracket style).
+    Also normalizes citations first: ``〔7〕`` / ``【7】`` / ``[1, 2]`` / ``[1-3]`` become ``[7]`` / ``[1][2]`` / ``[1][2][3]``.
     """
     if not text:
         return text, 0
+    text = guard.normalize_citations(text)
     text = _BRACKET_CITATION.sub(r"[\1]", text)
     if "〔F" not in text:
         return text, 0

@@ -362,3 +362,19 @@ def test_search_filters_by_dd_subject(client, ctx):
     assert {c["item_id"] for c in both} == {inside, outside}
     r = client.get("/api/library/search", params={"q": "营业收入", "dd_subject_id": sid}).json()["chunks"]
     assert r and {c["item_id"] for c in r} == {inside}
+
+
+def test_reupload_as_nav_sets_role_and_flags_other_subject(client, ctx):
+    s1, s2 = _subject(ctx), _subject(ctx, "乙管理人")
+    first = _upload(client, dd_subject_id=str(s1)).json()["item_id"]
+    assert client.get(f"/api/library/items/{first}").json()["dd_role"] is None
+    again = _upload(client, dd_subject_id=str(s1), dd_role="nav").json()
+    assert again == {"item_id": first, "duplicate": True}
+    assert client.get(f"/api/library/items/{first}").json()["dd_role"] == "nav"
+    plain = _upload(client, dd_subject_id=str(s1)).json()  # re-upload as plain keeps the role
+    assert plain == {"item_id": first, "duplicate": True}
+    assert client.get(f"/api/library/items/{first}").json()["dd_role"] == "nav"
+    other = _upload(client, dd_subject_id=str(s2), dd_role="custody").json()
+    assert other == {"item_id": first, "duplicate": True, "linked_elsewhere": True}
+    d = client.get(f"/api/library/items/{first}").json()
+    assert d["dd_subject_id"] == s1 and d["dd_role"] == "nav"

@@ -223,8 +223,8 @@ def test_nav_columns_workspace_switch_409(client, ctx, monkeypatch):
     item = _nav_item(ctx, sid)
     real = dd_api._read_nav
 
-    def switching(c, it):
-        rows = real(c, it)
+    def switching(c, it, ws):
+        rows = real(c, it, ws)
         c.workspace_id = "other"
         return rows
 
@@ -257,3 +257,35 @@ def test_nav_preview_unreadable_422(client, ctx):
     lib.raw_path(workspace_dir(ctx.data_root, ctx.workspace_id), sha, "csv").unlink()
     r = client.get(f"/api/dd/subjects/{sid}/nav-preview")
     assert r.status_code == 422 and r.json()["message"] == "净值表未能识别"
+
+
+def test_nav_preview_hides_detection_with_too_few_points(client, ctx):
+    sid = _product(client, _manager(client)["id"])["id"]
+    data = "日期,单位净值\n2026-01-02,1.00\n合计,x\n".encode("utf-8")
+    _nav_item(ctx, sid, data=data)
+    p = client.get(f"/api/dd/subjects/{sid}/nav-preview").json()
+    assert p["detected"] is None and len(p["rows"]) == 3
+
+
+def test_nav_preview_detects_yuan_header(client, ctx):
+    sid = _product(client, _manager(client)["id"])["id"]
+    data = "成立日期,净值日期,单位净值(元)\n2020-05-06,2026-01-02,1.00\n2020-05-06,2026-01-03,1.01\n".encode()
+    _nav_item(ctx, sid, data=data)
+    p = client.get(f"/api/dd/subjects/{sid}/nav-preview").json()
+    assert p["detected"] == {"header_row": 0, "date": 1, "value": 2, "value_name": "单位净值"}
+
+
+def test_read_nav_uses_workspace_read_under_lock(client, ctx, monkeypatch):
+    from panel.api import dd as dd_api
+    sid = _product(client, _manager(client)["id"])["id"]
+    _nav_item(ctx, sid)
+    seen = []
+    real = dd_api._read_nav
+
+    def spy(c, it, ws):
+        seen.append(ws)
+        return real(c, it, ws)
+
+    monkeypatch.setattr(dd_api, "_read_nav", spy)
+    assert client.get(f"/api/dd/subjects/{sid}/nav-preview").status_code == 200
+    assert seen == [ctx.workspace_id]

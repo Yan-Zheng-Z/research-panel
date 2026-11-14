@@ -220,3 +220,40 @@ def test_old_versions_kept(ctx, monkeypatch):
     assert repo.get_report(ctx.conn, first)["status"] == "done"
     refs = {r["ref"] for r in ctx.conn.execute("SELECT ref FROM library_archive WHERE kind='dd'")}
     assert refs == {f"{sid}:{first}", f"{sid}:{second}"}
+
+
+def _store_params(ctx, **params):
+    from panel import clock
+    ctx.ensure_connection()
+    with ctx.lock:
+        ctx.conn.execute(
+            "INSERT INTO templates (id, kind, name, params_json, builtin, updated_at)"
+            " VALUES ('dd.fund', 'dd', '基金尽调', ?, 1, ?)",
+            (json.dumps(params, ensure_ascii=False), clock.stamp()),
+        )
+        ctx.conn.commit()
+
+
+def test_template_switches_reach_gather(ctx, monkeypatch):
+    from panel.dd import public
+    _store_params(ctx, include_library=False, include_holdings=False,
+                  include_personnel_notices=False)
+    searched, loaded = [], []
+    monkeypatch.setattr(service.sources.search, "search_ctx",
+                        lambda *a, **k: searched.append(1) or {"chunks": []})
+    monkeypatch.setattr(public, "refresh_block",
+                        lambda ctx, inst, name: loaded.append(name) or {"status": "error"})
+    monkeypatch.setattr(service.generate, "run", lambda ctx, g, t, **kw: _content())
+    with ctx.lock:
+        cur = ctx.conn.execute(
+            "INSERT INTO instruments (kind, code, name) VALUES ('fund','110011','测试基金')")
+        ctx.conn.commit()
+        pub = repo.create_subject(ctx.conn, kind="public", name="测试基金",
+                                  instrument_id=cur.lastrowid)["id"]
+    mgr = _subject(ctx)
+    for sid in (mgr, pub):
+        assert service.generate_in_background(ctx, sid, confirmed=True) is not None
+        assert _wait(ctx, sid)["state"] == "done"
+    assert searched == []
+    assert not {"holdings", "industry", "announcements"} & set(loaded)
+    assert "nav" in loaded

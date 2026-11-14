@@ -18,7 +18,7 @@ vi.mock('../api/client', () => ({
   api: vi.fn(async (path: string, init?: { method?: string }) => {
     if (path === '/api/dd/subjects' && init?.method === 'POST') return { id: 42 }
     if (path === '/api/library/archive') return [{ id: 9, kind: 'dd', ref: '1', title: '某基金 尽调报告', archived_at: '2026-11-10T09:30:00' }, { id: 10, kind: 'close', ref: '2026-11-10', title: '复盘 11-10', archived_at: '2026-11-10T16:30:00' }]
-    if (path === '/api/library/archive/9') return { id: 9, kind: 'dd', ref: '1', title: '某基金 尽调报告', archived_at: '2026-11-10T09:30:00', payload: { text: '尽调结论正文', citations: [], subject_id: 1, report_id: 3 } }
+    if (path === '/api/library/archive/9') return { id: 9, kind: 'dd', ref: '1', title: '某基金 尽调报告', archived_at: '2026-11-10T09:30:00', payload: { text: '尽调结论正文', citations: [{ id: 1, title: '基金概况', time: '2026-11-01', url: null }, { id: 2, title: '年报.pdf', time: null, url: null, item_id: 4, page: 3 }], subject_id: 1, report_id: 3 } }
     if (path === '/api/market/status') return { trading_day: true, session: 'closed', now: '', next_open: null, calendar: null }
     if (path === '/api/settings') return { 'refresh.intraday_seconds': 30 }
     if (path === '/api/quotes') return []
@@ -130,5 +130,8 @@ it('archive area shows dd items read-only', async () => {
   expect(screen.getAllByRole('button', { name: /恢\s*复/ })).toHaveLength(1)
   await userEvent.click(screen.getAllByRole('button', { name: /查\s*看/ })[0])
   expect(await screen.findByText('尽调结论正文')).toBeInTheDocument()
+  expect(screen.getByText('出处')).toBeInTheDocument()
+  expect(screen.getByText('[1] 基金概况 2026-11-01')).toBeInTheDocument()
+  expect(screen.getByText('[2] 年报.pdf 第 3 页')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /恢\s*复/ })).toBeNull()
 })

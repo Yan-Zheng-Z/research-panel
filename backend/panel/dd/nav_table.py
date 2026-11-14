@@ -7,7 +7,8 @@ import io
 import re
 
 _EXCEL_EPOCH = dt.date(1899, 12, 30)
-_VALUE_PRIORITY = ("单位净值", "累计净值", "复权净值")
+_VALUE_PRIORITY = ("单位净值", "累计净值", "复权净值", "净值")
+_DATE_PRIORITY = ("净值日期", "估值日期")
 _EPS = 1e-9
 
 
@@ -36,6 +37,7 @@ def read_rows(data: bytes, ext: str) -> list[list[str]]:
             wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
             try:
                 for ws in wb.worksheets:
+                    ws.reset_dimensions()  # stored dimensions can be wrong; read every row
                     rows = [[_cell(v) for v in r] for r in ws.iter_rows(values_only=True)]
                     if any(c.strip() for r in rows for c in r):
                         return rows
@@ -69,6 +71,9 @@ def _parse_date(s: str) -> str | None:
         m = re.fullmatch(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})", s)
         if m:
             return dt.date(int(m[1]), int(m[2]), int(m[3])).isoformat()
+        m = re.fullmatch(r"(\d{4})年(\d{1,2})月(\d{1,2})日?", s)
+        if m:
+            return dt.date(int(m[1]), int(m[2]), int(m[3])).isoformat()
         if re.fullmatch(r"\d{8}", s):
             return dt.date(int(s[:4]), int(s[4:6]), int(s[6:])).isoformat()
         if re.fullmatch(r"\d{5}(\.0+)?", s):
@@ -91,10 +96,28 @@ def _parse_num(s: str) -> float | None:
     return v if v == v and abs(v) != float("inf") else None
 
 
+def _norm_header(c: str) -> str:
+    """'基金单位净值(元)' -> '单位净值'; '份额净值' -> '净值'."""
+    t = re.sub(r"\s+", "", c or "")
+    t = re.sub(r"[(（]元[)）]$", "", t)
+    return re.sub(r"^(基金|份额)", "", t)
+
+
+def _date_column(cells: list[str]) -> int | None:
+    """净值日期/估值日期 first, then an exact 日期/date, then any other 日期 header."""
+    for name in _DATE_PRIORITY:
+        if name in cells:
+            return cells.index(name)
+    exact = next((j for j, c in enumerate(cells) if c == "日期" or c.lower() == "date"), None)
+    if exact is not None:
+        return exact
+    return next((j for j, c in enumerate(cells) if "日期" in c), None)
+
+
 def detect_columns(rows: list[list[str]]) -> dict | None:
     for i, row in enumerate(rows[:15]):
-        cells = [(c or "").strip() for c in row]
-        date_idx = next((j for j, c in enumerate(cells) if "日期" in c or c.lower() == "date"), None)
+        cells = [_norm_header(c) for c in row]
+        date_idx = _date_column(cells)
         if date_idx is None:
             continue
         for name in _VALUE_PRIORITY:
@@ -131,17 +154,20 @@ def _daily_valuation(rows: list[list[str]]) -> dict | None:
     if value is None:
         return None
     date = None
+    labelled = False
     for row in rows:
         for j, c in enumerate(row):
-            if "估值日期" in (c or ""):
-                tail = re.split(r"[:：]", c, maxsplit=1)
-                cands = ([tail[1]] if len(tail) > 1 else []) + list(row[j + 1:])
+            c = c or ""
+            if "估值日期" in c:
+                labelled = True
+                rest = c[c.index("估值日期") + 4:].strip().lstrip(":：").strip()
+                cands = [rest] + list(row[j + 1:])
                 date = next((d for d in (_parse_date(x) for x in cands) if d), None)
                 if date:
                     break
         if date:
             break
-    if date is None:
+    if date is None and not labelled:  # only a sheet without the label falls back to a scan
         for row in rows[:10]:
             date = next((d for d in (_parse_date(x) for x in row) if d), None)
             if date:

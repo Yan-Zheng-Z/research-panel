@@ -68,14 +68,24 @@ def _touch(conn, item_id: int, via: str) -> None:
     conn.commit()
 
 
-def _link_dd(conn, item_id: int, dd_subject_id, dd_role) -> None:
-    """Attach an existing item to a due-diligence subject, only if it has no link yet."""
+def _link_dd(conn, item_id: int, dd_subject_id, dd_role) -> bool:
+    """Attach an existing item to a due-diligence subject (or set/replace its role for the
+    same subject). Never moves an item off another subject; returns True in that case."""
     if dd_subject_id is None:
-        return
-    conn.execute(
+        return False
+    cur = conn.execute(
         "UPDATE library_items SET dd_subject_id=?, dd_role=COALESCE(?, dd_role) "
-        "WHERE id=? AND dd_subject_id IS NULL", (dd_subject_id, dd_role, item_id))
+        "WHERE id=? AND (dd_subject_id IS NULL OR dd_subject_id=?)",
+        (dd_subject_id, dd_role, item_id, dd_subject_id))
     conn.commit()
+    return cur.rowcount == 0
+
+
+def _dup(item_id: int, duplicate: bool, elsewhere: bool) -> dict:
+    out = {"item_id": item_id, "duplicate": duplicate}
+    if elsewhere:
+        out["linked_elsewhere"] = True
+    return out
 
 
 def _item_by_sha(conn, sha: str) -> int | None:
@@ -156,12 +166,13 @@ def add_file(
         existing = _item_by_sha(ctx.conn, sha)
         if existing is not None:
             _touch(ctx.conn, existing, kind)
-            _link_dd(ctx.conn, existing, dd_subject_id, dd_role)
-            return {"item_id": existing, "duplicate": True}
+            elsewhere = _link_dd(ctx.conn, existing, dd_subject_id, dd_role)
+            return _dup(existing, True, elsewhere)
         doc = ctx.conn.execute(
             "SELECT id, instrument_id, title, filename FROM documents WHERE sha256=? "
             "ORDER BY id LIMIT 1", (sha,),
         ).fetchone()
+        elsewhere = False
         if doc is not None:
             item_id, created = lib.upsert_item(
                 ctx.conn, **meta,
@@ -171,11 +182,11 @@ def add_file(
                 ext=_ext(doc["filename"]) or ext, size=len(data),
             )
             if not created:
-                _link_dd(ctx.conn, item_id, dd_subject_id, dd_role)
+                elsewhere = _link_dd(ctx.conn, item_id, dd_subject_id, dd_role)
     if doc is not None:
         if created:
             _enqueue(ctx, ws, [item_id])
-        return {"item_id": item_id, "duplicate": not created}
+        return _dup(item_id, not created, elsewhere)
 
     path = lib.raw_path(_ws_dir(ctx, ws), sha, ext)  # file I/O stays outside the lock
     if not path.exists():
@@ -192,10 +203,10 @@ def add_file(
             sha256=sha, ext=ext, size=len(data),
         )
         if not created:
-            _link_dd(ctx.conn, item_id, dd_subject_id, dd_role)
+            elsewhere = _link_dd(ctx.conn, item_id, dd_subject_id, dd_role)
     if created:
         _enqueue(ctx, ws, [item_id])
-    return {"item_id": item_id, "duplicate": not created}
+    return _dup(item_id, not created, elsewhere)
 
 
 def _web_settings(ctx) -> tuple[str, dict]:

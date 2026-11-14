@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   nav404: false,
   details: {} as Record<number, Record<string, unknown>>,
   deleteError: null as string | null,
+  uploadResult: null as Record<string, unknown> | null,
 }))
 
 vi.mock('../api/client', () => {
@@ -35,6 +36,7 @@ vi.mock('../api/client', () => {
       return mocks.nav
     }
     if (/^\/api\/dd\/subjects\/\d+$/.test(path)) return mocks.details[Number(path.split('/').pop())] ?? mocks.detail
+    if (path === '/api/library/files' && mocks.uploadResult) return mocks.uploadResult
     return { ok: true, item_id: 5 }
   }
   return { ApiError, api: vi.fn(handle), apiBlob: vi.fn(), apiUpload: vi.fn(async (path: string, form: FormData) => handle(path, { method: 'POST', body: form })) }
@@ -60,6 +62,7 @@ function renderPage(subjectId?: number) {
 beforeEach(() => {
   mocks.calls = []
   mocks.deleteError = null
+  mocks.uploadResult = null
   mocks.nav = null
   mocks.nav404 = false
   mocks.details = {}
@@ -217,4 +220,35 @@ test('column choices reset when the NAV table is replaced', async () => {
   mocks.nav = { ...undetected, item_id: 6 }
   await userEvent.upload(screen.getByLabelText('选择净值表文件'), new File(['x'], 'nav2.csv', { type: 'text/csv' }))
   await waitFor(() => expect(screen.getByLabelText('日期列').closest('.ant-select')!.textContent).toBe('日期列'))
+})
+
+test('detected columns can be re-picked', async () => {
+  mocks.detail = { subject: mocks.subjects[1], children: [], reports: [], status, materials: [navMaterial] }
+  mocks.nav = { ...undetected, rows: [['日期', '净值', '单位净值'], ['2026-01-01', '1.0', '1.0']], detected: { header_row: 0, date: 0, value: 2, value_name: '单位净值' } }
+  renderPage(2)
+  await userEvent.click(await screen.findByRole('button', { name: '重新选择列' }))
+  expect(await screen.findByText('请指定净值表的列')).toBeInTheDocument()
+  await userEvent.click(screen.getByLabelText('净值列'))
+  await userEvent.click((await screen.findAllByTitle('净值')).at(-1)!)
+  await userEvent.click(screen.getByRole('button', { name: /保\s*存/ }))
+  await waitFor(() => expect(mocks.calls.some((c) => c.method === 'PUT')).toBe(true))
+  expect(mocks.calls.find((c) => c.method === 'PUT')!.body).toEqual({ item_id: 5, header_row: 0, date: 0, value: 1 })
+})
+
+test('re-pick can be cancelled', async () => {
+  mocks.detail = { subject: mocks.subjects[1], children: [], reports: [], status, materials: [navMaterial] }
+  mocks.nav = { ...undetected, saved: { item_id: 5, header_row: 0, date: 0, value: 1 } }
+  renderPage(2)
+  await userEvent.click(await screen.findByRole('button', { name: '重新选择列' }))
+  await screen.findByText('请指定净值表的列')
+  await userEvent.click(screen.getByRole('button', { name: '取消重新选择' }))
+  expect(screen.queryByText('请指定净值表的列')).toBeNull()
+})
+
+test('upload of a file owned by another subject says so', async () => {
+  mocks.uploadResult = { item_id: 5, duplicate: true, linked_elsewhere: true }
+  renderPage(2)
+  await screen.findByRole('button', { name: '上传净值表' })
+  await userEvent.upload(screen.getByLabelText('选择净值表文件'), new File(['x'], 'nav.csv', { type: 'text/csv' }))
+  expect(await screen.findByText('nav.csv：已归属其他尽调对象')).toBeInTheDocument()
 })

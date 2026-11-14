@@ -54,6 +54,12 @@ export function Shell() {
   // 与 WorkspaceSwitcher 共用缓存；切换工作空间时让设置页重新挂载，丢弃未保存的修改
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: () => api<WorkspaceList>('/api/workspaces') })
   const currentWs = workspaces.data?.current ?? ''
+  // 尽调对象的 id 只在原工作空间有意义：切换后清掉选中项
+  const [ddWs, setDdWs] = useState(currentWs)
+  if (ddWs !== currentWs) {
+    setDdWs(currentWs)
+    if (ddWs) setDdSubject(undefined)
+  }
 
   const update = useCallback((patch: Partial<Layout>) => {
     setLayout((prev) => {

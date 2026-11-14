@@ -53,8 +53,9 @@ export function Materials({ subject, materials }: { subject: DdSubject; material
         if (role) form.append('dd_role', role)
         if (instrumentId != null) form.append('instrument_id', String(instrumentId))
         try {
-          const r = await apiUpload<{ item_id: number; duplicate?: boolean }>('/api/library/files', form)
-          if (r.duplicate) out.push(`${f.name}：已在资料库中`)
+          const r = await apiUpload<{ item_id: number; duplicate?: boolean; linked_elsewhere?: boolean }>('/api/library/files', form)
+          if (r.linked_elsewhere) out.push(`${f.name}：已归属其他尽调对象`)
+          else if (r.duplicate) out.push(`${f.name}：已在资料库中`)
         } catch (e) {
           out.push(`${f.name}：${err(e, '上传失败')}`)
         }
@@ -69,14 +70,14 @@ export function Materials({ subject, materials }: { subject: DdSubject; material
 
   const addUrl = useMutation({
     mutationFn: () =>
-      api<{ item_id: number; duplicate?: boolean }>('/api/library/url', {
+      api<{ item_id: number; duplicate?: boolean; linked_elsewhere?: boolean }>('/api/library/url', {
         method: 'POST',
         body: JSON.stringify({ url: url.trim(), dd_subject_id: subject.id, ...(instrumentId != null ? { instrument_id: instrumentId } : {}) }),
       }),
     onSuccess: (r) => {
       setUrlOpen(false)
       setUrl('')
-      setNotes(r.duplicate ? ['该网页已在资料库中'] : [])
+      setNotes(r.linked_elsewhere ? ['该网页已归属其他尽调对象'] : r.duplicate ? ['该网页已在资料库中'] : [])
       refresh()
     },
   })

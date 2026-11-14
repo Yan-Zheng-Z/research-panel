@@ -211,8 +211,9 @@ def get_report(rid: int, request: Request):
 
 # ------------------------------------------------------------------ NAV table
 
-def _read_nav(ctx, item: dict) -> list[list[str]]:
-    ws_dir = workspace_dir(ctx.data_root, ctx.workspace_id)
+def _read_nav(ctx, item: dict, ws: str) -> list[list[str]]:
+    """Rows of the NAV file; ``ws`` is the workspace read under the lock with ``item``."""
+    ws_dir = workspace_dir(ctx.data_root, ws)
     try:
         path = lib.raw_path(ws_dir, item["sha256"], item["ext"] or "bin")
         return nav_table.read_rows(path.read_bytes(), item["ext"] or "")
@@ -226,13 +227,17 @@ def nav_preview(sid: int, request: Request):
     ctx = request.app.state.ctx
     subject = _subject(ctx, sid)
     with ctx.lock:
+        ws = ctx.workspace_id
         item = latest_item(lib.list_items(ctx.conn, dd_subject_ids=[sid], dd_role="nav", limit=1000))
     if item is None:
         raise ApiError(404, "尚未上传净值表")
-    rows = _read_nav(ctx, item)
+    rows = _read_nav(ctx, item, ws)
     saved = subject.get("nav_columns")
+    detected = nav_table.detect_columns(rows)
+    if detected is not None and len(nav_table.series(rows, detected)) < 2:
+        detected = None  # a detection that yields no usable series must let the user pick
     return {"item_id": item["id"], "rows": rows[:PREVIEW_ROWS],
-            "detected": nav_table.detect_columns(rows),
+            "detected": detected,
             "saved": saved if saved and saved.get("item_id") == item["id"] else None}
 
 
@@ -245,7 +250,7 @@ def put_nav_columns(sid: int, body: NavColumnsBody, request: Request):
         item = lib.get_item(ctx.conn, body.item_id)
     if item is None or item.get("dd_subject_id") != sid or item.get("dd_role") != "nav":
         raise ApiError(404, "净值表不存在")
-    rows = _read_nav(ctx, item)
+    rows = _read_nav(ctx, item, ws)
     if not 0 <= body.header_row < len(rows):
         raise ApiError(422, "表头行超出范围", field="header_row")
     width = len(rows[body.header_row])

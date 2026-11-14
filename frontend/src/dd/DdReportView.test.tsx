@@ -224,3 +224,13 @@ test('done is picked up for the launched report even if running was never seen',
   await userEvent.click(await screen.findByRole('button', { name: /重新生成/ }))
   expect(await screen.findByText('新检查点')).toBeInTheDocument()
 })
+
+test('an interrupted running row is shown as interrupted, not as generating', async () => {
+  mocks.reports = [row(3, '2026-11-10T09:30:00', 'running')]
+  mocks.record = record([], { status: 'running' })
+  mocks.statuses = [{ state: 'error', report_id: 3, progress: null, message: '上次生成被中断' }]
+  renderView()
+  await waitFor(() => expect(screen.getAllByText(/上次生成被中断/).length).toBeGreaterThanOrEqual(2))
+  expect(screen.queryByText('这一版还在生成中。')).toBeNull()
+  expect(screen.queryByText(/生成中/)).toBeNull()
+})

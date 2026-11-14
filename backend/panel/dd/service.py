@@ -109,7 +109,7 @@ def _run(ctx, sid: int, rid: int, expected_ws: str, state: dict) -> None:
                 return
         base = dict(state["placeholder"])
         try:
-            gathered = sources.gather(ctx, sid, state["template"], today=clock.today_cn())
+            gathered = sources.gather(ctx, sid, state["template"]["params"], today=clock.today_cn())
             content = generate.run(
                 ctx, gathered, state["template"], model=state["model"], expected_ws=expected_ws,
                 on_progress=lambda text: state.__setitem__("progress", text),

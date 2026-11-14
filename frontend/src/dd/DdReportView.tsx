@@ -211,6 +211,13 @@ export function DdReportView({ subjectId }: { subjectId: number }) {
   const [exported, setExported] = useState<string | null>(null)
 
   const running = status.data?.state === 'running'
+  // 后端已不在生成、库里却还留着 running 的版本：那一版是上次被中断的
+  const interrupted = (id: number): string | null => {
+    if (!status.data || (running && status.data.report_id === id)) return null
+    return (status.data.report_id === id ? status.data.message : null) ?? '上次生成被中断'
+  }
+  const statusLabel = (r: { id: number; status: string }) =>
+    r.status === 'done' ? '' : `（${r.status === 'error' ? '失败' : r.status === 'running' ? (interrupted(r.id) ?? '生成中') : r.status}）`
   const prev = useRef<string | undefined>(undefined)
   const launched = useRef<number | null>(null)
   useEffect(() => {
@@ -344,7 +351,7 @@ export function DdReportView({ subjectId }: { subjectId: number }) {
             style={{ minWidth: 190 }}
             value={selectedId}
             onChange={setPicked}
-            options={rows.map((r) => ({ value: r.id, label: `${when(r.created_at)}${r.status === 'done' ? '' : `（${r.status === 'error' ? '失败' : r.status === 'running' ? '生成中' : r.status}）`}` }))}
+            options={rows.map((r) => ({ value: r.id, label: `${when(r.created_at)}${statusLabel(r)}` }))}
           />
         )}
         <Button size="small" disabled={!canExport} onClick={() => void startExport('docx')}>
@@ -412,6 +419,8 @@ export function DdReportView({ subjectId }: { subjectId: number }) {
           <ReportBody report={rec} />
         ) : rec.status === 'error' ? (
           <Alert type="warning" showIcon title={rec.error ?? '这一版生成失败，可重新生成'} />
+        ) : interrupted(rec.id) ? (
+          <div className="g-muted">{interrupted(rec.id)}，可重新生成。</div>
         ) : (
           <div className="g-muted">这一版还在生成中。</div>
         )

@@ -254,6 +254,25 @@ test('导出：没有桥接时输入路径，文件已存在需确认覆盖', as
   vi.mocked(api).mockImplementation(base)
 })
 
+test('导出：在保存位置里按回车等同点导出，只调用一次', async () => {
+  mocks.messages = [assistant()]
+  renderPanel()
+  await userEvent.click(await screen.findByRole('button', { name: '导出 Word' }))
+  await userEvent.type(screen.getByRole('textbox', { name: '保存位置' }), 'C:\\out\\b.docx{Enter}')
+  await waitFor(() => expect(mocks.calls.filter((c) => c.path.endsWith('/export'))).toHaveLength(1))
+  expect(mocks.calls.filter((c) => c.path.endsWith('/export'))[0].body).toMatchObject({ format: 'docx', dest: 'C:\\out\\b.docx' })
+  expect(screen.queryByRole('textbox', { name: '保存位置' })).toBeNull()
+})
+
+test('导出：保存位置为空时按回车不导出', async () => {
+  mocks.messages = [assistant()]
+  renderPanel()
+  await userEvent.click(await screen.findByRole('button', { name: '导出 Word' }))
+  await userEvent.type(screen.getByRole('textbox', { name: '保存位置' }), '   {Enter}')
+  expect(screen.getByRole('textbox', { name: '保存位置' })).toBeInTheDocument()
+  expect(mocks.calls.filter((c) => c.path.endsWith('/export'))).toHaveLength(0)
+})
+
 test('拖入文件上传并加入对话', async () => {
   renderPanel()
   const side = await screen.findByTestId('chat-panel')

@@ -169,7 +169,9 @@ def _question_title(ctx, message: dict, conversation: dict) -> str:
         rows = chat_repo.messages(ctx.conn, message["conversation_id"], include_excluded=True)
     asked = [r["content"] for r in rows if r["role"] == "user" and r["id"] < message["id"]]
     text = (asked[-1] if asked else conversation["title"]).strip().replace("\n", " ")
-    return text[:30] or "AI 问答"
+    if len(text) > 30:
+        return text[:29] + "…"  # Q126: show that the question was cut
+    return text or "AI 问答"
 
 
 # ------------------------------------------------------------------ conversations

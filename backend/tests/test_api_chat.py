@@ -422,3 +422,18 @@ def test_normalize_citations_mapped_offsets():
     for ch in "xyz":
         assert text[back[out.index(ch)]] == ch
     assert back[len(out)] == len(text)
+
+
+def test_question_title_marks_truncation(ctx):
+    cid = _conv(ctx)
+    long_q = "一" * 30 + "？"
+    with ctx.lock:
+        chat_repo.add_message(ctx.conn, cid, "user", long_q)
+        mid = chat_repo.add_message(ctx.conn, cid, "assistant", "答")
+        chat_repo.add_message(ctx.conn, cid, "user", "二" * 30)
+        mid2 = chat_repo.add_message(ctx.conn, cid, "assistant", "答")
+        conv = chat_repo.get_conversation(ctx.conn, cid)
+    t = chat_api._question_title(ctx, {"id": mid, "conversation_id": cid}, conv)
+    assert len(t) == 30 and t == "一" * 29 + "…"
+    t2 = chat_api._question_title(ctx, {"id": mid2, "conversation_id": cid}, conv)
+    assert t2 == "二" * 30

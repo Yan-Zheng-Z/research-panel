@@ -145,6 +145,14 @@ export function MessageView({ message, general, onOpenSource, onChanged }: Props
     await runChecked(undefined, (c) => doExport(fmt, path, c, false))
   }
 
+  // 导出按钮和保存位置里的回车共用：同样的校验、导出中不重复提交
+  const submitDest = () => {
+    if (!exportFmt || !dest.trim() || busy) return
+    const fmt = exportFmt
+    setExportFmt(null)
+    void exportTo(fmt, dest)
+  }
+
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(message.content)
@@ -271,17 +279,19 @@ export function MessageView({ message, general, onOpenSource, onChanged }: Props
 
       {exportFmt && (
         <Space.Compact style={{ width: '100%', marginTop: 6 }}>
-          <Input aria-label="保存位置" placeholder={`保存位置，例如 C:\\Users\\我\\Desktop\\回答.${exportFmt}`} value={dest} onChange={(e) => setDest(e.target.value)} />
-          <Button
-            type="primary"
-            aria-label="导出"
-            disabled={!dest.trim()}
-            onClick={() => {
-              const fmt = exportFmt
-              setExportFmt(null)
-              void exportTo(fmt, dest)
+          <Input
+            aria-label="保存位置"
+            placeholder={`保存位置，例如 C:\\Users\\我\\Desktop\\回答.${exportFmt}`}
+            value={dest}
+            onChange={(e) => setDest(e.target.value)}
+            onPressEnter={(e) => {
+              // 输入法组字时的回车是确认候选词，不是导出
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
+              e.preventDefault()
+              submitDest()
             }}
-          >
+          />
+          <Button type="primary" aria-label="导出" disabled={!dest.trim() || busy} onClick={submitDest}>
             导出
           </Button>
           <Button onClick={() => setExportFmt(null)}>取消</Button>

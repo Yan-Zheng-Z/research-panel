@@ -117,9 +117,7 @@ def test_saved_columns_override_detection(ctx, conn):
         [d.isoformat(), 1.0, round(v + 1, 4)] for d, v in pts]
     item = _upload(ctx, prod, "净值.xlsx", _xlsx(rows), "nav")
     flat = _gather(ctx, prod)  # detection uses the flat 单位净值 column
-    assert flat.by_checkpoint["3-3"] == [] or "最大回撤(%)" not in flat.sources[
-        flat.by_checkpoint["3-3"][0] - 1].fields or float(
-        flat.sources[flat.by_checkpoint["3-3"][0] - 1].fields["最大回撤(%)"]) == 0.0
+    assert float(flat.sources[flat.by_checkpoint["3-3"][0] - 1].fields["最大回撤(%)"]) == 0.0
     cols = {"item_id": item, "header_row": 0, "date": 0, "value": 2, "value_name": "累计净值"}
     prod = repo.update_subject(conn, prod["id"], nav_columns=cols)
     g = _gather(ctx, prod)
@@ -178,12 +176,11 @@ def test_library_hits_scoped_to_subject(ctx, conn):
     text = "托管行估值表与净值核对记录 风控规则与单票上限 基金经理的任职经历与历史业绩".encode()
     _upload(ctx, a, "甲资料.txt", text)
     _upload(ctx, other, "别人资料.txt", text + b" other")
+    _upload(ctx, mgr, "管理人资料.txt", text + b" mgr")
     g = _gather(ctx, b, {})
     titles = [s.title for s in g.sources if s.kind == "library"]
-    assert any("甲资料" not in t for t in titles) or titles == []
-    assert not any("别人资料" in t for t in titles)
-    # product b's scope is itself + manager: a's material is not included
-    assert not any("甲资料" in t for t in titles)
+    # product b's scope is itself + its manager: the manager's material, not a sibling's or another manager's
+    assert titles and all("管理人资料" in t for t in titles)
     gm = _gather(ctx, mgr, {})
     lib = [s for s in gm.sources if s.kind == "library"]
     assert lib and all("别人资料" not in s.title for s in lib)
@@ -241,6 +238,29 @@ def test_sources_numbered_from_one(ctx, conn):
     _upload(ctx, prod, "净值.xlsx", _nav_xlsx(), "nav")
     _upload(ctx, prod, "资料.txt", "风控规则 托管行估值表 基金经理任职经历 净值核对".encode())
     g = _gather(ctx, prod, {})
+    kinds = {s.kind for s in g.sources}
+    assert kinds == {"data", "library"}
     assert [s.id for s in g.sources] == list(range(1, len(g.sources) + 1))
     assert g.sources and all(i in {s.id for s in g.sources}
                              for ids in g.by_checkpoint.values() for i in ids)
+
+
+def test_manager_notes_name_every_product_lacking_data(ctx, conn):
+    mgr = _manager(conn)
+    a, b, c = (_product(conn, mgr, n) for n in ("产品甲", "产品乙", "产品丙"))
+    _upload(ctx, a, "甲.xlsx", _nav_xlsx(), "nav")
+    _upload(ctx, c, "丙.xlsx", _xlsx([["名称", "数量"], ["a", 1]]), "nav")
+    g = _gather(ctx, mgr)
+    assert [x["name"] for x in g.groups["3-3"]] == ["产品甲"]
+    note = g.notes["3-3"]
+    assert "产品乙：尚未上传净值表" in note and "产品丙：净值表未能识别，请在尽调页选择列" in note
+    assert "产品甲：" not in note.replace("产品甲：尚未上传托管估值表", "")
+    assert "产品甲：尚未上传托管估值表" in g.notes["4-1"]
+
+
+def test_single_point_nav_is_unreadable(ctx, conn):
+    prod = _product(conn, _manager(conn))
+    _upload(ctx, prod, "净值.xlsx", _nav_xlsx(_nav_points()[:1]), "nav")
+    g = _gather(ctx, prod)
+    assert g.notes["3-3"] == "净值表未能识别，请在尽调页选择列"
+    assert g.by_checkpoint["3-3"] == [] and g.errors == {}

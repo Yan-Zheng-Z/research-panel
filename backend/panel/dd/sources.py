@@ -92,7 +92,7 @@ def _nav_series(ws_dir, product: _Product) -> tuple[list[dict] | None, str | Non
     except Exception as e:  # the user's own file; log the type only
         log.info("nav table unreadable: %s", type(e).__name__)
         return None, NOTE_BAD_NAV
-    return (pts, None) if pts else (None, NOTE_BAD_NAV)
+    return (pts, None) if len(pts) >= 2 else (None, NOTE_BAD_NAV)
 
 
 def _custody_source(ws_dir, product: _Product, nav: list[dict], label: str):
@@ -215,8 +215,6 @@ def gather(ctx, subject_id: int, template: dict, *, today: date) -> Gathered:
                 have = g.errors.setdefault(cid, [])
                 have += [n for n in names if n not in have]
         for cid in perf:
-            if data.get(cid):
-                continue
             notes = [f"{name}：{f.notes[cid]}" for name, f in facts_by if cid in f.notes]
             if notes:
                 g.notes[cid] = "；".join(notes)

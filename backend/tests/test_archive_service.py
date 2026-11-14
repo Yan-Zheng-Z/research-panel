@@ -264,7 +264,7 @@ def test_specs_registry():
         "nav", "overview", "holdings", "industry", "announcements", "ranking",
     }
     assert set(names["fund"]) == {"nav", "overview", "ranking", "holdings", "industry", "announcements"}
-    assert names["market"] == ["index_kline", "managers"]
+    assert names["market"] == ["index_kline", "managers", "style_index"]
     spec = datasets.spec_for("stock", "kline")
     assert spec.daily and spec.max_age == timedelta(days=1)
     assert datasets.spec_for("stock", "research").max_age == timedelta(days=7)

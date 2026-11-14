@@ -134,6 +134,8 @@ SPECS: dict[str, list[Spec]] = {
     "market": [
         Spec("index_kline", lambda i: akshare_stock.fetch_index_kline("sh" + i["code"]), DAY, True),
         Spec("managers", lambda i: akshare_fund.fetch_manager_table(), DAY, True),
+        # code is the full index symbol ("sz399370"), unlike index_kline (Q129)
+        Spec("style_index", lambda i: akshare_stock.fetch_index_kline(i["code"]), DAY, True),
     ],
 }
 

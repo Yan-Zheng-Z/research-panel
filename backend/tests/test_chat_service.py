@@ -229,3 +229,14 @@ def test_missing_embedding_model_skips_library_and_keeps_answering(keyed, monkey
     monkeypatch.setattr(search, "search_ctx", lambda *a, **k: {"facts": [], "chunks": []})
     out2, _ = _ask(keyed, cid, "营业收入是多少")
     assert out2["type"] == "done" and out2["warnings"] == []
+
+
+def test_chat_verified_accepts_comma_citations():
+    from panel.ai import guard
+    sources = [
+        guard.Source(1, "news", "年报", None, "公司营收18.6亿元。"),
+        guard.Source(2, "news", "快讯", None, "同比增长23.4%。"),
+    ]
+    text, deleted = chat_service._verified("营收18.6亿元，同比增长23.4%[1, 2]。", sources)
+    assert "18.6亿元" in text and "23.4%" in text
+    assert deleted == 0

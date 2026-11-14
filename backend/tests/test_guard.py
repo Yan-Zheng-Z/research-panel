@@ -273,3 +273,34 @@ def test_format_sources_budget_counts_placeholders():
 
 def test_system_prompt_mentions_placeholders():
     assert "〔F编号〕" in guard.SYSTEM_PROMPT
+
+
+def test_normalize_citations_comma_list():
+    n = guard.normalize_citations
+    assert n("营收18.6亿元[1, 2]。") == "营收18.6亿元[1][2]。"
+    assert n("a[1,2]b[3 ， 4]c[5、6]") == "a[1][2]b[3][4]c[5][6]"
+
+
+def test_normalize_citations_range():
+    n = guard.normalize_citations
+    for dash in "-–—~～":
+        assert n(f"x[1{dash}3]") == "x[1][2][3]"
+    assert n("x[1, 3-5]") == "x[1][3][4][5]"
+
+
+def test_normalize_citations_fullwidth():
+    n = guard.normalize_citations
+    assert n("x【1】y［2］") == "x[1]y[2]"
+    assert n("x【1,2】") == "x[1][2]"
+    assert n("x【1-2】") == "x[1][2]"
+
+
+def test_normalize_citations_leaves_placeholders_and_plain():
+    n = guard.normalize_citations
+    for s in ("x[12]", "〔F1-2〕", "〔1〕", "共3-5家，增长12%", "[2026年]报告", "[2026-2027]"):
+        assert n(s) == s
+
+
+def test_normalize_citations_range_too_wide_unchanged():
+    assert guard.normalize_citations("x[1-30]") == "x[1-30]"
+    assert guard.normalize_citations("x[5-3]") == "x[5-3]"

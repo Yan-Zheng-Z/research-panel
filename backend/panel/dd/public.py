@@ -73,16 +73,14 @@ def index_series(ctx, symbol: str) -> tuple[list[dict] | None, str | None]:
 
 
 def _nav_series(rows: list[dict]) -> list[dict]:
-    """Accumulated NAV when a row has it, else unit NAV."""
-    out = []
-    for r in rows:
-        v = r.get("acc")
-        if v is None or v != v:
-            v = r.get("unit")
-        if v is None or v != v:
-            continue
-        out.append({"date": r["date"], "value": float(v)})
-    return out
+    """One NAV basis for the whole series: accumulated NAV only when every row has a
+    usable value, else unit NAV for all rows (mixing bases creates false returns)."""
+    def ok(v):
+        return v is not None and v == v
+
+    use_acc = bool(rows) and all(ok(r.get("acc")) for r in rows)
+    key = "acc" if use_acc else "unit"
+    return [{"date": r["date"], "value": float(r[key])} for r in rows if ok(r.get(key))]
 
 
 _AMOUNT = re.compile(r"([\d,]+(?:\.\d+)?)\s*(万亿|亿|万)?\s*元")
@@ -151,22 +149,22 @@ def nav_facts(series, bench, style: dict, *, scale_points: list[dict] | None = N
         out.setdefault(cid, []).append(
             guard.Source(id=0, kind="data", title=prefix + title, time=time, text=text, fields=fields))
 
+    last = pts[-1][0]
+    recent = [{"date": d, "value": v} for d, v in pts if d >= _minus_months(last, 60)]
+    dd = metrics.drawdown_recovery(recent)
+    if dd["max_dd"] is not None:
+        fields = {"最大回撤(%)": _pct(dd["max_dd"])}
+        if dd["recover_days"] is not None:
+            fields["修复天数"] = str(dd["recover_days"])
+            tail = f"，{dd['recover_date']}回到高点，自谷底起到回到高点的天数见修复天数"
+        elif dd["max_dd"] < 0:
+            tail = "，截至最新净值尚未回到高点"
+        else:
+            tail = ""
+        add("3-3", "近5年最大回撤及修复天数",
+            f"近 5 年净值最大回撤及修复天数；高点 {dd['peak_date']}，谷底 {dd['trough_date']}{tail}。",
+            fields)
     if bench:
-        last = pts[-1][0]
-        recent = [{"date": d, "value": v} for d, v in pts if d >= _minus_months(last, 60)]
-        dd = metrics.drawdown_recovery(recent)
-        if dd["max_dd"] is not None:
-            fields = {"最大回撤(%)": _pct(dd["max_dd"])}
-            if dd["recover_days"] is not None:
-                fields["修复天数"] = str(dd["recover_days"])
-                tail = f"，{dd['recover_date']}回到高点，自谷底起到回到高点的天数见修复天数"
-            elif dd["max_dd"] < 0:
-                tail = "，截至最新净值尚未回到高点"
-            else:
-                tail = ""
-            add("3-3", "近5年最大回撤及修复天数",
-                f"近 5 年净值最大回撤及修复天数；高点 {dd['peak_date']}，谷底 {dd['trough_date']}{tail}。",
-                fields)
         crashes = metrics.crash_periods(bench)
         perf = metrics.period_performance(series, crashes, bench)
         for c, p in list(zip(crashes, perf))[-CRASH_LIMIT:]:
@@ -238,8 +236,21 @@ def _fund_names(group: list[dict]) -> str:
     return "、".join(f"{g.get('fund_name')}（{g.get('fund_code')}）" for g in group[:20])
 
 
-def _manager_facts(rows, code: str) -> tuple[list[guard.Source], list[guard.Source]]:
+def _amount_yi(text) -> float | None:
+    """亿元 value of an amount string such as "100亿元" / "5000万元"."""
+    m = _AMOUNT.search(text) if isinstance(text, str) else None
+    if not m:
+        return None
+    try:
+        value = float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    return value * {"万亿": 10000.0, "亿": 1.0, "万": 0.0001, None: 1e-8}[m.group(2)]
+
+
+def _manager_facts(rows, code: str, overview=None) -> tuple[list[guard.Source], list[guard.Source]]:
     s11, s14 = [], []
+    fund = _parse_net_assets(_overview_dict(overview).get("net_assets"))
     for r, group in _manager_sources(rows, code):
         n = len(group)
         who = f"{r.get('name')}（{r.get('company')}）"
@@ -248,10 +259,16 @@ def _manager_facts(rows, code: str) -> tuple[list[guard.Source], list[guard.Sour
             text=(f"{who}，累计从业时间 {r.get('tenure')}，现任基金总规模 {r.get('aum')}，"
                   f"现任基金最佳回报 {r.get('best_return')}；现任基金：{_fund_names(group)}。"),
             fields={"现任管理产品数": str(n)}))
+        fields = {"同时管理产品数": str(n)}
+        text = f"{who}同时管理的产品数量，现任基金总规模 {r.get('aum')}。"
+        total = _amount_yi(r.get("aum"))
+        if fund and total and total > 0:
+            fields["本基金占其管理总规模(%)"] = _num(fund[1] / total * 100)
+            text += (f"本基金净资产规模 {fund[1]:.2f} 亿元（截止 {fund[0]}），"
+                     f"经理现任基金总规模 {total:.2f} 亿元（经理表当前值，无截止日期）。")
         s14.append(guard.Source(
-            id=0, kind="data", title=f"基金经理 {r.get('name')} 的管理产品数", time=None,
-            text=f"{who}同时管理的产品数量，现任基金总规模 {r.get('aum')}。",
-            fields={"同时管理产品数": str(n)}))
+            id=0, kind="data", title=f"基金经理 {r.get('name')} 的管理产品数与规模占比", time=None,
+            text=text, fields=fields))
     return s11, s14
 
 
@@ -357,7 +374,7 @@ def gather_public(ctx, instrument: dict, template: dict, *, today: date) -> Fact
     need("1-1", N_MGR)
     need("1-4", N_MGR)
     if managers is not None:
-        s11, s14 = _manager_facts(managers, code)
+        s11, s14 = _manager_facts(managers, code, overview)
         if s11:
             by["1-1"], by["1-4"] = s11, s14
     # 1-2
@@ -387,6 +404,11 @@ def gather_public(ctx, instrument: dict, template: dict, *, today: date) -> Fact
         for cid, srcs in computed.items():
             if cid not in facts.errors:
                 by[cid] = srcs
+            elif cid == "3-3" and N_NAV not in facts.errors[cid]:
+                # benchmark missing: the drawdown only needs NAV, keep it
+                dd_only = [x for x in srcs if "最大回撤(%)" in (x.fields or {})]
+                if dd_only:
+                    by[cid] = dd_only
     # 5-1
     need("5-1", N_OVERVIEW)
     if overview is not None:

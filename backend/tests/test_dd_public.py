@@ -127,7 +127,7 @@ def test_failed_index_reports_index_name(ctx, blocks):
     assert facts.errors["3-3"] == ["指数行情"]
     assert facts.errors["2-2"] == ["指数行情"]
     assert facts.errors["4-3"] == ["指数行情"]
-    assert "3-3" not in facts.by_checkpoint
+    assert all("最大回撤(%)" in s.fields for s in facts.by_checkpoint["3-3"])  # drawdown needs no benchmark
 
 
 def _snap(ctx, day, net_assets):
@@ -194,3 +194,30 @@ def test_label_prefixes_titles():
     assert all(s.title.startswith("产品甲") for ss in out.values() for s in ss)
     plain = public.nav_facts(series, bench, style)
     assert not any(s.title.startswith("产品甲") for ss in plain.values() for s in ss)
+
+
+def test_manager_share_of_aum_in_1_4(ctx, blocks):
+    facts = _gather(ctx)
+    s = facts.by_checkpoint["1-4"][0]
+    assert s.fields["本基金占其管理总规模(%)"] == "12.34"  # 12.34 / 100
+    assert "2026-09-30" in s.text
+    blocks[(CODE, "overview")] = _ok({"custodian": "某银行", "net_assets": "未知"})
+    s = _gather(ctx).by_checkpoint["1-4"][0]
+    assert "本基金占其管理总规模(%)" not in s.fields
+
+
+def test_nav_basis_not_mixed(ctx, blocks):
+    rows = _nav_rows()
+    rows[10]["acc"] = None
+    rows = [dict(r) for r in rows]
+    series = public._nav_series(rows)
+    assert [p["value"] for p in series] == [r["unit"] for r in rows]
+    full = public._nav_series(_nav_rows())
+    assert full[0]["value"] == pytest.approx(_nav_rows()[0]["unit"] * 1.5)
+
+
+def test_drawdown_without_benchmark():
+    series = [{"date": d, "value": v} for d, v in _closes(0.9)]
+    out = public.nav_facts(series, None, {})
+    assert "最大回撤(%)" in out["3-3"][0].fields
+    assert len(out["3-3"]) == 1 and "4-3" not in out

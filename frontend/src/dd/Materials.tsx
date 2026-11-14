@@ -9,7 +9,17 @@ const err = (e: unknown, fallback: string) => (e instanceof Error && e.message ?
 
 function statusTag(m: DdMaterial) {
   if (m.status === 'indexed') return <Tag color="success">已入库</Tag>
-  if (m.status === 'failed') return <Tag color="warning">解析失败</Tag>
+  if (m.status === 'failed')
+    return (
+      <span>
+        <Tag color="warning">解析失败</Tag>
+        {m.error && (
+          <span className="g-muted" style={{ fontSize: 12 }}>
+            {m.error}
+          </span>
+        )}
+      </span>
+    )
   return <Tag>待处理</Tag>
 }
 
@@ -125,7 +135,7 @@ export function Materials({ subject, materials }: { subject: DdSubject; material
           { title: '标题', dataIndex: 'title' },
           { title: '用途', key: 'role', width: 110, render: (_: unknown, m) => (m.dd_role ? (ROLE_LABEL[m.dd_role] ?? m.dd_role) : '资料') },
           { title: '加入时间', dataIndex: 'added_at', width: 150, render: (v: string) => v.slice(0, 16).replace('T', ' ') },
-          { title: '状态', key: 'status', width: 100, render: (_: unknown, m) => statusTag(m) },
+          { title: '状态', key: 'status', width: 180, render: (_: unknown, m) => statusTag(m) },
         ]}
       />
       <Modal

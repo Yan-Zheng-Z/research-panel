@@ -1,23 +1,35 @@
 import { useState } from 'react'
 import { Alert, Button, Select, Space, Table } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '../api/client'
+import { ApiError, api } from '../api/client'
 import type { DdNavColumns, DdNavPreview, DdSubject } from '../api/types'
 
 const err = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback)
 
 export function NavColumns({ subject, hasNav }: { subject: DdSubject; hasNav: boolean }) {
-  const qc = useQueryClient()
-  const [headerRow, setHeaderRow] = useState(0)
-  const [date, setDate] = useState<number | undefined>()
-  const [value, setValue] = useState<number | undefined>()
-
   const preview = useQuery({
     queryKey: ['dd', 'nav', subject.id],
     queryFn: () => api<DdNavPreview>(`/api/dd/subjects/${subject.id}/nav-preview`),
     enabled: hasNav,
     retry: false,
   })
+  if (!hasNav) return null
+  // 还没有净值表（404）不算错误，保持安静
+  if (preview.isError) {
+    if (preview.error instanceof ApiError && preview.error.status === 404) return null
+    return <Alert style={{ marginTop: 12 }} type="warning" showIcon message={err(preview.error, '净值表未能识别')} />
+  }
+  const p = preview.data
+  if (!p || p.detected != null || p.saved != null) return null
+  // 换了净值表（item_id 变化）或换了对象，选择状态重新开始
+  return <Picker key={`${subject.id}:${p.item_id}`} subject={subject} p={p} />
+}
+
+function Picker({ subject, p }: { subject: DdSubject; p: DdNavPreview }) {
+  const qc = useQueryClient()
+  const [headerRow, setHeaderRow] = useState(0)
+  const [date, setDate] = useState<number | undefined>()
+  const [value, setValue] = useState<number | undefined>()
   const save = useMutation({
     mutationFn: (itemId: number) =>
       api<DdNavColumns>(`/api/dd/subjects/${subject.id}/nav-columns`, {
@@ -29,11 +41,6 @@ export function NavColumns({ subject, hasNav }: { subject: DdSubject; hasNav: bo
       void qc.invalidateQueries({ queryKey: ['dd', 'nav', subject.id] })
     },
   })
-
-  if (!hasNav) return null
-  if (preview.isError) return <Alert style={{ marginTop: 12 }} type="warning" showIcon message={err(preview.error, '净值表未能识别')} />
-  const p = preview.data
-  if (!p || p.detected != null || p.saved != null) return null
 
   const header = p.rows[headerRow] ?? []
   const width = Math.max(...p.rows.map((r) => r.length), 0)

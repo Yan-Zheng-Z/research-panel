@@ -48,8 +48,8 @@ export function DdPage({ subjectId }: { subjectId?: number }) {
             </h3>
             {d.subject.benchmark && <div className="g-muted">比较指数：{d.subject.benchmark}</div>}
             {d.subject.note && <div className="g-muted">备注：{d.subject.note}</div>}
-            <Materials subject={d.subject} materials={d.materials} />
-            {d.subject.kind === 'product' && <NavColumns subject={d.subject} hasNav={d.materials.some((m) => m.dd_role === 'nav')} />}
+            <Materials key={d.subject.id} subject={d.subject} materials={d.materials} />
+            {d.subject.kind === 'product' && <NavColumns key={d.subject.id} subject={d.subject} hasNav={d.materials.some((m) => m.dd_role === 'nav')} />}
             <div data-testid="dd-report-area" style={{ marginTop: 16 }} className="g-muted">
               报告区（第 10 项接入）
             </div>

@@ -175,7 +175,7 @@ def test_grounded_without_valid_citation_becomes_missing(ctx, monkeypatch):
         item = _cp(content, cid)
         assert item["status"] == "missing", cid
         assert item["reason"] == generate.NO_CITATION
-    assert "99" not in (_cp(content, "1-3")["text"] or "")
+        assert item["text"] is None and item["checks"] == []  # unsourced text never shown
     assert _cp(content, "1-4")["status"] == "grounded"
 
 
@@ -320,6 +320,42 @@ def test_workspace_change_propagates(ctx, monkeypatch):
     monkeypatch.setattr(llm_service, "call", FakeModel())
     with pytest.raises(generate.WorkspaceChanged):
         generate.run(ctx, _gathered(), {"params": {}}, expected_ws="other")
+
+
+def test_workspace_change_before_summary_propagates(ctx, monkeypatch):
+    ctx.ensure_connection()
+
+    def switch(prompt):
+        ctx.workspace_id = "other"  # user switches workspace while the review runs
+        return [{"index": 1, "consistent": True, "reason": "一致"}]
+
+    fake = FakeModel(review=switch)
+    monkeypatch.setattr(llm_service, "call", fake)
+    try:
+        with pytest.raises(generate.WorkspaceChanged):
+            generate.run(ctx, _gathered(), {"params": {}}, expected_ws="personal")
+    finally:
+        ctx.workspace_id = "personal"
+    assert "dd_review" in fake.scenes and "dd_summary" not in fake.scenes
+
+
+def test_summary_skips_conclusions_flagged_by_review(ctx, monkeypatch):
+    review = [{"index": 1, "consistent": False, "reason": "夸大"}]
+    content, fake = _run(ctx, monkeypatch, review=review)
+    summary_prompt = fake.prompts[fake.scenes.index("dd_summary")]
+    conclusions = summary_prompt.split("【已核实结论】")[1]
+    assert "- 1-1 " not in conclusions
+    assert "- 1-2 " in conclusions
+    assert _cp(content, "1-1")["status"] == "grounded"  # status unchanged
+
+    def only_one(prompt):  # a single grounded conclusion, flagged -> no summary call
+        return [_grounded(cid) if cid == "1-1" else {"id": cid, "status": "待补充"}
+                for cid in _part_ids(prompt)]
+
+    parts = {key: only_one for key, _ in framework.PARTS}
+    content, fake = _run(ctx, monkeypatch, parts=parts, review=review)
+    assert "dd_summary" not in fake.scenes
+    assert content["summary"] == {"text": generate.NO_GROUNDED_SUMMARY, "checks": []}
 
 
 def test_review_uses_dd_review_scene(ctx, monkeypatch):

@@ -172,8 +172,11 @@ class _Tally:
         cleaned = cleaned.strip()
         if not cleaned:
             return None, []
-        self.checks.extend(checks)
         return cleaned, checks
+
+    def keep(self, checks: list[dict]) -> None:
+        """Count the checks of a text that stays in the report."""
+        self.checks.extend(checks)
 
     def summary(self) -> dict:
         objs = [
@@ -186,7 +189,7 @@ class _Tally:
 def _checkpoint(cp, gathered, *, public: bool, sent: bool, failure: str | None,
                 answer: dict | None, by_id: dict, tally: _Tally) -> dict:
     own = list(gathered.by_checkpoint.get(cp.id) or [])
-    text, checks, missing = None, [], None
+    text, checks, missing, missing_checks = None, [], None, []
     program = None
     if failure is not None:
         status, program = "missing", failure
@@ -197,19 +200,24 @@ def _checkpoint(cp, gathered, *, public: bool, sent: bool, failure: str | None,
         status = _status((answer or {}).get("status"))
         if answer is not None:
             text, checks = tally.clean(_str(answer.get("text")), by_id)
-            missing, _ = tally.clean(_str(answer.get("missing")), by_id)
+            missing, missing_checks = tally.clean(_str(answer.get("missing")), by_id)
         if status is None:
             status, program = "missing", NO_RESULT
         elif status == "grounded":
             cited = set(consistency.cited_ids(text or ""))
             if not cited & set(own):
+                # an unsourced "有依据" sentence is not shown at all
                 status, program = "missing", NO_CITATION
+                text, checks = None, []
     errors = gathered.errors.get(cp.id) or []
     if errors:
         if status == "grounded":
             status = "missing"
         program = FETCH_ERROR + "、".join(errors)
     reasons = [r for r in (program, gathered.notes.get(cp.id)) if r]
+    tally.keep(checks)
+    if status == "missing":
+        tally.keep(missing_checks)
     questions = []
     if status == "interview" or (status == "missing" and cp.ask_when_missing):
         questions = [cp.question]
@@ -279,6 +287,7 @@ def _summary(ctx, grounded: list[dict], gathered, *, model, usage, expected_ws, 
     cleaned, checks = tally.clean(text, {source.id: source for source in selected})
     if cleaned is None:
         raise _OutputError(UNPARSEABLE)
+    tally.keep(checks)
     return {"text": cleaned, "checks": checks}
 
 
@@ -361,16 +370,21 @@ def run(ctx, gathered, template: dict, *, model=None, expected_ws=None, on_progr
                         "reason": verdict["reason"],
                     }
 
+    # conclusions the review flagged as inconsistent stay out of the summary
+    usable = [
+        item for item in grounded
+        if (item["consistency"] or {}).get("consistent") is not False
+    ]
     summary, summary_error = None, None
     if fatal is not None:
         summary_error = fatal
-    elif not grounded:
+    elif not usable:
         summary = {"text": NO_GROUNDED_SUMMARY, "checks": []}
     else:
         _progress(on_progress, "摘要")
         try:
             summary = _summary(
-                ctx, grounded, gathered,
+                ctx, usable, gathered,
                 model=model, usage=usage, expected_ws=expected_ws, tally=tally,
             )
         except LlmError as exc:

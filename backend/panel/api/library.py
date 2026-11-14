@@ -242,6 +242,14 @@ def rebuild(request: Request, body: RebuildBody | None = None):
         raise _model_missing(e) from None
 
 
+@router.post("/api/library/reprocess-pdfs")
+def reprocess_pdfs(request: Request):
+    try:
+        return ingest.reprocess_pdfs(request.app.state.ctx)
+    except embed.ModelMissing as e:
+        raise _model_missing(e) from None
+
+
 @router.get("/api/library/rebuild/status")
 def rebuild_status(request: Request):
     return check.rebuild_status(request.app.state.ctx)

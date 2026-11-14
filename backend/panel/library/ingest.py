@@ -337,16 +337,19 @@ def sync_existing(ctx, instrument_id: int | None = None) -> int:
 
 def _q(ws: str) -> dict:
     return _queues.setdefault(
-        ws, {"queue": deque(), "current": None, "thread": None, "done": 0, "failed": 0}
+        ws, {"queue": deque(), "current": None, "thread": None, "done": 0, "failed": 0,
+             "reprocess": set()}
     )
 
 
-def _enqueue(ctx, ws: str, ids: list[int]) -> None:
+def _enqueue(ctx, ws: str, ids: list[int], *, reprocess: bool = False) -> None:
     with _qlock:
         q = _q(ws)
         for i in ids:
             if i != q["current"] and i not in q["queue"]:
                 q["queue"].append(i)
+                if reprocess:
+                    q["reprocess"].add(i)
         t = q["thread"]
         if t is not None and t.is_alive():
             return
@@ -376,6 +379,22 @@ def retry(ctx, item_id) -> dict:
         lib.set_status(ctx.conn, int(item_id), "pending")
     _enqueue(ctx, ws, [int(item_id)])
     return {"item_id": int(item_id), "status": "pending"}
+
+
+def reprocess_pdfs(ctx) -> dict:
+    """Queue every indexed PDF item for re-chunking + re-embedding without extraction
+    (Q127). Raises ``embed.ModelMissing`` up front, like rebuild. -> {"queued": n}."""
+    ctx.ensure_connection()
+    embed.get_embedder()
+    with ctx.lock:
+        ws = ctx.workspace_id
+        ids = [r[0] for r in ctx.conn.execute(
+            "SELECT id FROM library_items WHERE status='indexed' AND lower(ext)='pdf' "
+            "AND origin IN ('raw','document') ORDER BY id")]
+    if ids:
+        _enqueue(ctx, ws, ids, reprocess=True)
+    log.info("library reprocess pdfs queued=%s", len(ids))
+    return {"queued": len(ids)}
 
 
 def _worker_alive(ws: str) -> bool:
@@ -448,11 +467,14 @@ def _worker(ctx, ws: str) -> None:
                     return
                 item_id = q["queue"].popleft()
                 q["current"] = item_id
-            result = _process(ctx, ws, item_id)
+                again = item_id in q["reprocess"]
+                q["reprocess"].discard(item_id)
+            result = _reprocess(ctx, ws, item_id) if again else _process(ctx, ws, item_id)
             with _qlock:
                 q["current"] = None
                 if result == "stopped":
                     q["queue"].clear()  # unfinished items stay pending in that workspace
+                    q["reprocess"].clear()
                     q["thread"] = None
                     return
                 if result == "indexed":
@@ -536,6 +558,71 @@ def _text_source(chunks: list[dict]) -> str:
     if flags == {True}:
         return "ocr"
     return "mixed" if True in flags else "native"
+
+
+def _remap_facts(conn, item_id: int, facts: list[dict], ids: list[int],
+                 chunks: list[dict]) -> None:
+    """Re-insert snapshotted facts, pointing each at the first new chunk whose body
+    contains its quote (chunk NULL and old page kept when none does)."""
+    for f in facts:
+        cid, page = None, f["page"]
+        for i, ch in zip(ids, chunks):
+            if f["quote"] and f["quote"] in ch["body"]:
+                cid, page = i, ch.get("page")
+                break
+        conn.execute(
+            "INSERT INTO library_facts (item_id, chunk_id, metric, value, unit, period, "
+            "subject, quote, page, model, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (item_id, cid, f["metric"], f["value"], f["unit"], f["period"], f["subject"],
+             f["quote"], page, f["model"], f["created_at"]),
+        )
+
+
+def _reprocess(ctx, ws: str, item_id: int) -> str:
+    """Re-chunk + re-embed an indexed item, keeping its facts; no LLM, no attempts.
+    A failure leaves the old chunks and status. -> "indexed" | "failed" | "skipped" | "stopped"."""
+    try:
+        with ctx.lock:
+            if not _same(ctx, ws):
+                return "stopped"
+            item = lib.get_item(ctx.conn, item_id)
+            if item is None or item["status"] != "indexed":
+                return "skipped"
+            load = _loader(ctx, ws, item)
+        blocks = load()
+        chunks = chunk_mod.chunk(blocks, title=item["title"])
+        if not chunks:
+            raise ParseError("未提取到文字")
+        embedder = embed.get_embedder()
+        model = embedder.model_id
+        vecs = []
+        for i in range(0, len(chunks), EMBED_SLICE):
+            with ctx.lock:
+                if not _same(ctx, ws):
+                    return "stopped"
+            part = chunks[i:i + EMBED_SLICE]
+            vecs.extend(embedder.embed([c["header"] + "\n" + c["body"] for c in part]))
+        with ctx.lock:
+            if not _same(ctx, ws):
+                log.info("library reprocess write discarded: workspace changed item=%s", item_id)
+                return "stopped"
+            facts = [dict(r) for r in ctx.conn.execute(
+                "SELECT * FROM library_facts WHERE item_id=? ORDER BY id", (item_id,))]
+            extracted = ctx.conn.execute(
+                "SELECT extracted_at FROM library_items WHERE id=?", (item_id,)).fetchone()[0]
+            ids = lib.replace_chunks(ctx.conn, item_id, chunks)
+            lib.put_vectors(ctx.conn, model, [(c, embed.to_blob(v)) for c, v in zip(ids, vecs)])
+            _remap_facts(ctx.conn, item_id, facts, ids, chunks)
+            ctx.conn.execute(
+                "UPDATE library_items SET text_source=?, extracted_at=? WHERE id=?",
+                (_text_source(chunks), extracted, item_id),
+            )
+            ctx.conn.commit()
+    except Exception as e:  # noqa: BLE001 - one bad item never stops the queue
+        log.info("library reprocess failed item=%s error=%s", item_id, type(e).__name__)
+        return "failed"
+    log.info("library reprocess done item=%s chunks=%s facts=%s", item_id, len(ids), len(facts))
+    return "indexed"
 
 
 def _process(ctx, ws: str, item_id: int) -> str:

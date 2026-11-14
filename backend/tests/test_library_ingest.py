@@ -8,6 +8,7 @@ from panel.docs import repo as docs_repo
 from panel.errors import ApiError
 from panel.library import embed, ingest
 from panel.library import repo as lib
+from panel.library.parse import ParseError
 from panel.workspaces import workspace_dir
 
 TEXT = "贵州茅台二〇二五年营业收入同比增长百分之十五。" * 10
@@ -587,3 +588,117 @@ def test_status_poll_does_not_loop_forever(ctx, conn, monkeypatch):
     ingest.join_all()
     item = lib.get_item(conn, item_id)
     assert item["status"] == "failed" and item["error"] == "多次处理失败，请重试"
+
+
+# ---- reprocess existing PDFs (Q127) ------------------------------------------------
+
+P1 = "Revenue grew fifteen percent in the year under review for the group."
+P2 = "Operating margin reached thirty two percent on stronger pricing power."
+
+
+def _no_llm(monkeypatch):
+    from panel.llm import service as llm_service
+
+    def boom(*a, **k):
+        raise AssertionError("reprocess must not call the LLM")
+
+    monkeypatch.setattr(llm_service, "call", boom)
+    monkeypatch.setattr(ingest, "_extract", boom)
+
+
+def _add_fact(conn, item_id, chunk_id, quote, page):
+    conn.execute(
+        "INSERT INTO library_facts (item_id, chunk_id, metric, value, unit, period, subject, "
+        "quote, page, model, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (item_id, chunk_id, "毛利率", "32", "%", "2025", "集团", quote, page,
+         "deepseek-flash", "2026-11-01 09:00:00"),
+    )
+    conn.commit()
+
+
+def _old_cross_page(conn, item_id):
+    """Simulate pre-fix chunks: one chunk spanning both pages, labelled page 1."""
+    lib.replace_chunks(conn, item_id, [{"header": "h", "body": P1 + "\n" + P2, "page": 1,
+                                        "block_kind": "text"}])
+    conn.execute("UPDATE library_items SET extracted_at='2026-11-01 09:00:00' WHERE id=?",
+                 (item_id,))
+    conn.commit()
+    return _chunks(conn, item_id)[0]["id"]
+
+
+def test_reprocess_pdfs_rechunks_and_keeps_facts(ctx, conn, monkeypatch):
+    monkeypatch.setattr(ingest, "_extract", lambda c, item_id: None)
+    item_id = ingest.add_file(ctx, "r.pdf", _pdf_text([P1, P2]), instrument_id=None)["item_id"]
+    ingest.join_all()
+    old = _old_cross_page(conn, item_id)
+    _add_fact(conn, item_id, old, "thirty two percent", 1)
+    _add_fact(conn, item_id, old, "not in any chunk", 1)
+    _no_llm(monkeypatch)
+
+    assert ingest.reprocess_pdfs(ctx) == {"queued": 1}
+    ingest.join_all()
+
+    chunks = _chunks(conn, item_id)
+    assert [c["page"] for c in chunks] == [1, 2]  # page-bounded again (ids may be reused)
+    assert [c["page"] for c in chunks if "thirty two" in c["body"]] == [2]
+    p2 = next(c for c in chunks if "thirty two" in c["body"])
+    facts = [dict(r) for r in conn.execute(
+        "SELECT * FROM library_facts WHERE item_id=? ORDER BY id", (item_id,))]
+    assert len(facts) == 2
+    assert facts[0]["chunk_id"] == p2["id"] and facts[0]["page"] == 2
+    assert facts[1]["chunk_id"] is None and facts[1]["page"] == 1
+    for f in facts:
+        assert (f["metric"], f["value"], f["unit"], f["period"], f["subject"], f["model"],
+                f["created_at"]) == ("毛利率", "32", "%", "2025", "集团", "deepseek-flash",
+                                     "2026-11-01 09:00:00")
+    item = lib.get_item(conn, item_id)
+    assert item["status"] == "indexed" and item["extracted_at"] == "2026-11-01 09:00:00"
+    assert _attempts(conn, item_id) == 0
+    ids, _ = lib.vectors(conn, "fake-trigram")
+    assert set(ids) == {c["id"] for c in chunks}
+
+
+def test_reprocess_pdfs_skips_non_pdf(ctx, conn, monkeypatch):
+    monkeypatch.setattr(ingest, "_extract", lambda c, item_id: None)
+    txt = ingest.add_file(ctx, "a.txt", TEXT.encode("utf-8"), instrument_id=None)["item_id"]
+    ingest.join_all()
+    before = _chunks(conn, txt)
+    _no_llm(monkeypatch)
+    assert ingest.reprocess_pdfs(ctx) == {"queued": 0}
+    ingest.join_all()
+    assert _chunks(conn, txt) == before
+
+
+def test_reprocess_pdfs_failure_keeps_old_chunks(ctx, conn, monkeypatch):
+    monkeypatch.setattr(ingest, "_extract", lambda c, item_id: None)
+    item_id = ingest.add_file(ctx, "r.pdf", _pdf_text([P1, P2]), instrument_id=None)["item_id"]
+    ingest.join_all()
+    old = _old_cross_page(conn, item_id)
+    _add_fact(conn, item_id, old, "thirty two percent", 1)
+    conn.execute("UPDATE library_items SET attempts=0 WHERE id=?", (item_id,))
+    conn.commit()
+    _no_llm(monkeypatch)
+
+    def broken(c, ws, item):
+        def load():
+            raise ParseError("PDF 无法解析")
+        return load
+
+    monkeypatch.setattr(ingest, "_loader", broken)
+    assert ingest.reprocess_pdfs(ctx) == {"queued": 1}
+    ingest.join_all()
+    assert [c["id"] for c in _chunks(conn, item_id)] == [old]
+    item = lib.get_item(conn, item_id)
+    assert item["status"] == "indexed" and item["error"] is None
+    assert _attempts(conn, item_id) == 0
+    assert conn.execute("SELECT chunk_id FROM library_facts WHERE item_id=?",
+                        (item_id,)).fetchone()[0] == old
+
+
+def test_reprocess_pdfs_model_missing_is_503(ctx, conn, monkeypatch):
+    def missing():
+        raise embed.ModelMissing("向量模型文件缺失，请重新安装")
+
+    monkeypatch.setattr(embed, "get_embedder", missing)
+    with pytest.raises(embed.ModelMissing):
+        ingest.reprocess_pdfs(ctx)

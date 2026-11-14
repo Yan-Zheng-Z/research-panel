@@ -289,3 +289,19 @@ def test_delete_while_processing_is_409(client, ctx, monkeypatch):
 def test_rebuild_non_string_model_422(client):
     r = client.post("/api/library/rebuild", json={"model": 5})
     assert r.status_code == 422
+
+
+def test_reprocess_pdfs_endpoint(client, monkeypatch):
+    from panel.library import embed, ingest
+
+    calls = []
+    monkeypatch.setattr(ingest, "reprocess_pdfs", lambda c: calls.append(1) or {"queued": 2})
+    r = client.post("/api/library/reprocess-pdfs")
+    assert r.status_code == 200 and r.json() == {"queued": 2} and calls == [1]
+
+    def missing(c):
+        raise embed.ModelMissing("向量模型文件缺失，请重新安装")
+
+    monkeypatch.setattr(ingest, "reprocess_pdfs", missing)
+    r = client.post("/api/library/reprocess-pdfs")
+    assert r.status_code == 503

@@ -214,6 +214,15 @@ export function SettingsPage() {
     },
     onError: (e) => setLibMsg(errText(e)),
   })
+  const [reprocessed, setReprocessed] = useState<number | null>(null)
+  const reprocessLib = useMutation({
+    mutationFn: () => api<{ queued: number }>('/api/library/reprocess-pdfs', { method: 'POST' }),
+    onSuccess: (r) => {
+      setLibMsg('')
+      setReprocessed(r.queued)
+    },
+    onError: (e) => setLibMsg(errText(e)),
+  })
 
   const libProblems = libCheck
     ? [
@@ -361,7 +370,24 @@ export function SettingsPage() {
                 <Button loading={rebuildRunning} disabled={rebuildRunning} onClick={() => rebuildLib.mutate()}>
                   重建向量索引
                 </Button>
+                <Popconfirm
+                  title="重新处理全部 PDF？"
+                  description="处理在后台进行，期间可照常使用。"
+                  okText="开始处理"
+                  cancelText="取消"
+                  onConfirm={() => reprocessLib.mutate()}
+                >
+                  <Button loading={reprocessLib.isPending} disabled={reprocessLib.isPending}>
+                    重新处理全部 PDF
+                  </Button>
+                </Popconfirm>
+                {reprocessed !== null && <Typography.Text type="secondary">已加入 {reprocessed} 份</Typography.Text>}
               </Space>
+            </Form.Item>
+            <Form.Item label=" " colon={false}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                按新的分页规则重新切分已入库的 PDF，出处页码会更准确；不重新抽取关键数字，不消耗额度。
+              </Typography.Text>
             </Form.Item>
             {libCheck && (
               <Form.Item label=" " colon={false}>

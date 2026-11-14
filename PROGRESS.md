@@ -1,11 +1,11 @@
 # 投研面板 · 交接进度（PROGRESS）
 
-> 最后更新：2026-11-12。给接手的 Agent 看：先读本文件，再读 `AGENTS.md`（工作规则）。
+> 最后更新：2026-11-15。给接手的 Agent 看：先读本文件，再读 `AGENTS.md`（工作规则）。
 > 本文件只记“现在到哪了、下一步做什么、有哪些坑”；需求细节以设计文档和计划为准，不在这里重复。
 
 ## 0. 一句话状态
 
-第 1–4 阶段已合并到本地 `master`（第 4 阶段合并提交 `fb97c35`，2026-11-11）。第 5 阶段分两步：**5a（资料库 + AI 工作区 + 导出）在分支 `phase5a-library` 上 14 个 Task 已完成，正在做整分支审查，等用户同意后才合并**；5b（模板管理、基金尽调、行业分析）未开始。**没有远程、没有推送过**。打包版已能在本机跑出 `SMOKE OK`；真实 DeepSeek Key 调用和手工点界面还没做。
+第 1–4 阶段和 5a（资料库 + AI 工作区 + 导出）已合并到本地 `master`（5a 用户 2026-11-15 同意合并）。5a 合并前做过：整分支审查与修复、坏文件重试上限、一次真实界面试用（独立测试实例 + 真实 Key）及其发现的两处修复、一轮小修。下一步：第 5b 阶段（模板管理、基金尽调、行业分析），**先和用户确认需求再写设计和计划**。**没有远程、没有推送过**。
 
 ## 1. 项目是什么
 
@@ -23,7 +23,7 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 | 2b | K 线 MACD + 5/15/30/60 分钟周期 | ✅ 已并入第 3 阶段 Task 9–10 并完成，不单独执行 | `docs/superpowers/plans/2026-10-30-phase2b-macd-minute-kline.md` | — |
 | 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ✅ **已完成并合并 master**；整分支审查与修复完成；打包 smoke 已验证 `SMOKE OK` | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | `docs/superpowers/phase3-decisions.md`（Q1–Q24） |
 | 4 | 监控（组合曲线、行业敞口、提醒、周报/月报）、基金筛选与对比、行业页 | ✅ 14 个 Task 完成，整分支审查修复 `aa3b498`；**未合并 master** | `docs/superpowers/plans/2026-11-10-phase4-monitor.md` | `docs/superpowers/phase3-decisions.md`（Q63–Q90） |
-| 5a | 资料库（上传 / 网址 / 研报入库、解析、本地 OCR、切块、本地向量 + 关键词混合检索、关键数字抽取、检查与重建）、AI 侧栏对话（逐字显示、出处跳转、只留核实数字）、Word / PDF 导出 | ✅ 14 个 Task 完成（分支 `phase5a-library`，最后 `63f318f`），整分支审查中；**未合并 master** | `docs/superpowers/plans/2026-11-11-phase5a-library-workspace.md` | `docs/superpowers/phase3-decisions.md`（Q91–Q115）；设计 `docs/superpowers/specs/2026-11-11-phase5a-library-workspace-design.md`（L1–L11） |
+| 5a | 资料库（上传 / 网址 / 研报入库、解析、本地 OCR、切块、本地向量 + 关键词混合检索、关键数字抽取、检查与重建）、AI 侧栏对话（逐字显示、出处跳转、只留核实数字）、Word / PDF 导出 | ✅ 14 个 Task + 整分支审查修复 + 试用修复 + 小修完成，**已合并 master**（2026-11-15） | `docs/superpowers/plans/2026-11-11-phase5a-library-workspace.md` | `docs/superpowers/phase3-decisions.md`（Q91–Q127）；设计 `docs/superpowers/specs/2026-11-11-phase5a-library-workspace-design.md`（L1–L11） |
 | 5b | 模板管理、基金尽调报告、行业页分析、标的行业研究 | 未开始 | — | — |
 
 ## 3. 当前 git 状态
@@ -74,7 +74,7 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 1. 第 3 阶段（含一日三报）已全部合并到 master（2026-11-10）。
 2. ✅ 基金尽调与行业研究设计已定稿：`docs/superpowers/specs/2026-11-10-dd-industry-design.md`（第 4 阶段先做基金指标计算和行业页数据，第 5 阶段做研报 / 网址抓取入库和两类 AI 报告）。第 5 阶段做资料库检索时**必须排除 `library_archive`（归档区）**（Q35）。
 3. 第 4 阶段计划：`docs/superpowers/plans/2026-11-10-phase4-monitor.md`（14 个 Task，分支 `phase4-monitor`，用户 2026-11-10 批准，子代理逐个做；账本 `.superpowers/sdd/2026-11-10-phase4-monitor/progress.md`）。Task 1 ✅ `9841ed8`；Task 2 ✅ `c5fc46a`（组合曲线用扣除资金进出的时间加权指数算回撤和对比基准）；Task 3 ✅ `0600816`；Task 4 ✅ `d12a690`；Task 5 ✅ `df4f971`（新浪规模表超过 1 万条时自动翻页）；Task 6 ✅ `19d9377`；Task 7 ✅ `24f18ac`（对比取数有超时、全市场刷新在后台）；Task 8 ✅ `5027d99`（沿用原有提醒设置）；Task 9 ✅ `115de33`；Task 10 ✅ `bd22dff`；Task 11 ✅ `b9e709e`；Task 12 ✅ `8fb25ea`；Task 13 ✅ `4dea7ca`。整分支审查修复 ✅ `aa3b498`（基金类型按大类匹配、回撤每轮只提醒一次、分红/拆分不扭曲曲线、行业页每块限时 20 秒、交易日收盘后自动刷新全市场数据、改方案条件后不误报）。Task 14 ✅（决定 Q63–Q86、打包冒烟）。2026-11-11 按用户要求把各轮审查暂缓的小问题全部处理（`5c16905`…`0c5a445`，决定 Q87–Q90）。已合并 master（`fb97c35`）。
-4. 第 5a 阶段：设计与计划用户 2026-11-11 定稿 / 批准，子代理逐个做，账本 `.superpowers/sdd/2026-11-11-phase5a-library-workspace/progress.md`。Task 1–14 ✅（`9ab464e` 依赖与表、`4f24d8a` 解析与 OCR、`9a3ab59` 切块、`83795db` 向量、`f808dba` 入库队列、`231d6af` 网页与研报、`d2801f3` 关键数字抽取、`e6a3143` 检索与检查、`ee4b899` 资料库接口、`27f3420` 问答服务、`87cfb44` 对话接口与导出、`91e3c0a` 资料库页面、`1c6250e` AI 侧栏、`63f318f` 打包）。打包后安装文件夹 331.5 MB（原 157 MB），免安装 zip 152.5 MB；`--smoke` 已含真实向量与 OCR 检查。下一步：整分支审查 → 修 → 打包冒烟 → 问用户是否合并；然后 5b（先与用户确认需求再写设计和计划）。新的 AI 场景：结构化数据一律走 `panel/ai/facts.py` 占位符，场景名不要以 `briefing` 开头（否则用晨报的思考强度）。
+4. 第 5a 阶段：设计与计划用户 2026-11-11 定稿 / 批准，子代理逐个做，账本 `.superpowers/sdd/2026-11-11-phase5a-library-workspace/progress.md`。Task 1–14 ✅（`9ab464e` 依赖与表、`4f24d8a` 解析与 OCR、`9a3ab59` 切块、`83795db` 向量、`f808dba` 入库队列、`231d6af` 网页与研报、`d2801f3` 关键数字抽取、`e6a3143` 检索与检查、`ee4b899` 资料库接口、`27f3420` 问答服务、`87cfb44` 对话接口与导出、`91e3c0a` 资料库页面、`1c6250e` AI 侧栏、`63f318f` 打包）。打包后安装文件夹 331.5 MB（原 157 MB），免安装 zip 152.5 MB；`--smoke` 已含真实向量与 OCR 检查。整分支审查修复 `e681925` `811e7b3` `a4c0f0b` `390a3a4`（决定 Q116–Q121）；坏文件最多自动处理 3 次 `421f7cd`（Q122，迁移 `012_library_attempts`）。2026-11-14 用独立测试实例（临时数据目录，默认空间同名 personal，所以会用到用户钥匙串里的真实 Key）+ 内置浏览器试用，发现并修复：模型写 `[1, 2]` / `[1-3]` / `【1】` 时整句数字被误删 `43cdf68` `1356576` `060f2c1`（Q123，编辑回答的核对也统一处理并把位置映射回原文）；PDF 切块跨页导致出处页码早一页 `b2ab474`（Q124）。小修：测试临时目录问题 `6030be0`（Q125）；导出框回车、标题截断加"…" `d60defe`（Q126）；设置页"重新处理全部 PDF"（不调用大模型、关键数字按原文重新挂到新切块、整块写入一个事务）`bf7fb93` `4fd73c5`（Q127）。已入库的旧 PDF 要点这个按钮才会用上新页码。下一步：5b（先与用户确认需求再写设计和计划）。新的 AI 场景：结构化数据一律走 `panel/ai/facts.py` 占位符，场景名不要以 `briefing` 开头（否则用晨报的思考强度）。
 5. 用户的总体要求仍是“一步一步来”：一次一个 Task，TDD，单独提交，不推送。
 
 ## 5. 第 3 阶段已定的关键事项（执行时别改）
@@ -119,7 +119,7 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 - 15:30 收盘后抓基金估算时当天净值通常还没公布，`actual_unit` 多为空；只能日后从净值历史回看。
 - 无法解析的模型输出也会进结果缓存，重新生成会多一次缓存命中 + 一次真实重试。
 - 快讯适配两个来源任一失败会整块失败（没有只保留健康源）。
-- 引用格式只认 `[1][3]`，不认 `[1,3]` / `[ 1 ]`。
+- ~~引用格式只认 `[1][3]`，不认 `[1,3]` / `[ 1 ]`。~~ 已修（Q123，2026-11-14）。
 - 旧数据库里已保存的 `deepseek-chat` 不会自动迁移到 `deepseek-flash`。
 - 快照的 valuation / ranking / overview / managers 没有按目标交易日绑定（Q19 已接受），补跑时可能写入“最新缓存”而不是当天值。
 - 晨报列表接口有 N+1 读取（≤60 行本地 SQLite，已接受）。
@@ -128,6 +128,12 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 - **pip 装包会卡死**：pip 会去读 Windows 凭据管理器然后一直不动。必须加 `--keyring-provider disabled` 并设环境变量 `PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring`（2026-11-11）。会话临时目录里不能建虚拟环境，探测用的环境放 `.superpowers/scratch/`。
 - **打包要从 bash 调 `powershell.exe -File packaging/build.ps1`**：在 PowerShell 5.1 里直接执行会把 vite 写到 stderr 的警告当成错误而中断。
 - 向量模型文件在 `packaging/cache/models/bge-small-zh-v1.5/`（已 git 忽略），`build.ps1` 按固定 sha256 校验，缺了才下载。
+- **本机项目 venv 的 Python 写不进系统 Temp**（沙箱内外都一样），`tempfile.gettempdir()` 退回到项目目录：pytest 的 `pytest-of-*`、冒烟的 `rp-smoke-*` 会出现在项目根目录（已 git 忽略，可删）；`test_ca_bundle` 两个用例因此跳过（Q125）。
+- `test_industry_api::test_industry_detail_bounded_when_source_hangs` 只在 Agent 沙箱里失败，沙箱外稳定通过（2026-11-15 连跑确认），不是代码问题。全量后端测试建议在沙箱外跑。
+- 前端全量 vitest 在本机并行负载下，`BriefingPage.test.tsx`“显示五个板块且顺序正确”和 `SettingsRemount.test.tsx` 偶尔超时（文件第一个用例冷启动渲染超过 `findByText` 默认 1 秒 / 用例默认 5 秒）；单独跑这两个文件 44/44 通过。未修。
+- Git Bash 自带的 curl 上传中文文件名会乱码（标题只剩扩展名、提示“不支持的文件类型”）；调试上传接口时用 `httpx`（见 `.superpowers/scratch/uitest/upload.py` 的写法），真实界面上传不受影响。
+- 试用界面的方法：`.superpowers/scratch/uitest/run_test_backend.py` 起独立后端（端口 8765、令牌固定、临时数据目录），内置浏览器打开 `http://127.0.0.1:8765/?token=uitest-token`。默认空间名和用户一样是 `personal`，会读到用户钥匙串里的真实 Key——只在用户同意时提问。
+- C 盘只保留一份安装（`%LOCALAPPDATA%\Programs\ResearchPanel`）和一份备份 `ResearchPanel-old`；用户从桌面 `操作面板\投研面板.lnk`（git 已忽略，本地 `.git/info/exclude`）启动。换新版：打包 → 复制到 `ResearchPanel-new` → 用户从托盘退出 → 删旧备份、当前版改名 `ResearchPanel-old`、新版改名 `ResearchPanel`。
 
 ## 7. 常用命令（在项目根目录执行）
 

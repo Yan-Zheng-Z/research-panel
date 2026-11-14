@@ -664,12 +664,45 @@ export type DdSubjectDetail = {
   status: DdStatus
 }
 
-/** 报告内容的单个检查点（字段由 Task 10 的报告页细化） */
+export type DdSource = {
+  id: number
+  kind: string
+  title: string
+  time: string | null
+  text: string
+  url: string | null
+  fields: Record<string, string | number | null> | null
+}
+
 export type DdCheckpoint = {
   id: string
-  title?: string
-  part?: string
-  [key: string]: unknown
+  title: string
+  status: 'grounded' | 'missing' | 'interview'
+  text: string | null
+  checks: NumberCheck[]
+  sources: number[]
+  missing: string | null
+  reason: string | null
+  questions: string[]
+  groups: { name: string; sources: number[] }[]
+  consistency: { consistent: boolean; reason: string | null } | null
+}
+
+export type DdPart = { key: string; title: string; error: string | null; checkpoints: DdCheckpoint[] }
+
+export type DdContent = {
+  summary: { text: string; checks: NumberCheck[] } | null
+  summary_error: string | null
+  parts: DdPart[]
+  checklists: {
+    materials: { checkpoint: string; text: string; note: string | null }[]
+    questions: { checkpoint: string; text: string }[]
+  }
+  consistency_done?: boolean
+  library_error?: string | null
+  library_refs?: Record<string, unknown>
+  verification?: unknown
+  usage?: { prompt_tokens?: number; completion_tokens?: number }
 }
 
 export type DdReport = {
@@ -680,11 +713,13 @@ export type DdReport = {
   model: string | null
   prompt_tokens: number | null
   completion_tokens: number | null
-  template: unknown
-  sources: unknown[]
-  content: { checkpoints?: DdCheckpoint[]; [key: string]: unknown }
+  template?: unknown
+  sources: DdSource[]
+  content: DdContent | null
   error: string | null
 }
+
+export type DdEstimate = { used: number; estimate: number; cap: number; confirm: boolean }
 
 export type DdNavPreview = {
   item_id: number

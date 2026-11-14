@@ -30,6 +30,7 @@ vi.mock('../api/client', () => {
     if (p === '/api/library/search') return mocks.search
     if (p === '/api/watchlist') return [{ id: 7, kind: 'stock', code: '600519', name: '茅台', exchange: 'SH', note: '', added_at: '' }]
     if (p === '/api/positions') return []
+    if (p === '/api/dd/subjects') return [{ id: 3, kind: 'public', name: '某某基金' }]
     return { ok: true }
   }
   return { ApiError, api: vi.fn(handle), apiBlob: vi.fn(), apiUpload: vi.fn(async (path: string) => handle(path, { method: 'POST' })) }
@@ -157,4 +158,12 @@ test('入库进行中每完成一份就刷新列表', async () => {
   renderPage()
   await screen.findByText('年报.pdf')
   await waitFor(() => expect(mocks.calls.filter((c) => c.startsWith('GET /api/library/items?')).length).toBeGreaterThanOrEqual(3))
+})
+
+test('library filters by dd subject', async () => {
+  renderPage()
+  await screen.findByText('年报.pdf')
+  await userEvent.click(screen.getByLabelText('尽调对象'))
+  await userEvent.click(await screen.findByText('某某基金'))
+  await waitFor(() => expect(mocks.calls.some((c) => c.startsWith('GET /api/library/items') && c.includes('dd_subject_id=3'))).toBe(true))
 })

@@ -6,12 +6,17 @@ import type { DdSubject, DdSubjectDetail } from '../api/types'
 import { SubjectList } from './SubjectList'
 import { Materials } from './Materials'
 import { NavColumns } from './NavColumns'
+import { DdReportView } from './DdReportView'
 
 const KIND_LABEL: Record<string, string> = { public: '公募基金', manager: '私募管理人', product: '私募产品' }
 
-export function DdPage({ subjectId }: { subjectId?: number }) {
-  const [selected, setSelected] = useState<number | undefined>(subjectId)
-  useEffect(() => setSelected(subjectId), [subjectId])
+export function DdPage({ subjectId, onSelect }: { subjectId?: number; onSelect?: (id: number | undefined) => void }) {
+  const [selected, setSelectedRaw] = useState<number | undefined>(subjectId)
+  useEffect(() => setSelectedRaw(subjectId), [subjectId])
+  const setSelected = (id: number | undefined) => {
+    setSelectedRaw(id)
+    onSelect?.(id)
+  }
 
   const subjects = useQuery({ queryKey: ['dd', 'subjects'], queryFn: () => api<DdSubject[]>('/api/dd/subjects') })
   const detail = useQuery({
@@ -49,10 +54,8 @@ export function DdPage({ subjectId }: { subjectId?: number }) {
             {d.subject.benchmark && <div className="g-muted">比较指数：{d.subject.benchmark}</div>}
             {d.subject.note && <div className="g-muted">备注：{d.subject.note}</div>}
             <Materials key={d.subject.id} subject={d.subject} materials={d.materials} />
-            {d.subject.kind === 'product' && <NavColumns key={d.subject.id} subject={d.subject} hasNav={d.materials.some((m) => m.dd_role === 'nav')} />}
-            <div data-testid="dd-report-area" style={{ marginTop: 16 }} className="g-muted">
-              报告区（第 10 项接入）
-            </div>
+            {d.subject.kind === 'product' && <NavColumns key={`nav-${d.subject.id}`} subject={d.subject} hasNav={d.materials.some((m) => m.dd_role === 'nav')} />}
+            <DdReportView key={`report-${d.subject.id}`} subjectId={d.subject.id} />
           </>
         )}
       </div>

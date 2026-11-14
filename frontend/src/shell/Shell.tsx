@@ -68,7 +68,6 @@ export function Shell() {
     setDdSubject(subjectId)
     setModuleRaw('dd')
   }
-  void openDd // 由档案页（第 10 项）调用；此处先备好
   const openArchive = (inst: Instrument, tab: string) => {
     select(inst)
     setArchiveTab(tab)
@@ -100,7 +99,7 @@ export function Shell() {
             <SettingsPage key={currentWs} />
           ) : module === 'archive' ? (
             selected ? (
-              <ArchivePage tab={archiveTab} />
+              <ArchivePage tab={archiveTab} onOpenDd={openDd} />
             ) : (
               <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}>
                 <Empty description="请在左侧选择一个标的" />
@@ -111,7 +110,7 @@ export function Shell() {
           ) : module === 'industry' ? (
             <IndustryPage />
           ) : module === 'dd' ? (
-            <DdPage subjectId={ddSubject} />
+            <DdPage subjectId={ddSubject} onSelect={setDdSubject} />
           ) : module === 'monitor' ? (
             <MonitorPage />
           ) : module === 'library' ? (

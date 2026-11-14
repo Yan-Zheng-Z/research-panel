@@ -11,7 +11,7 @@ import { ReportView } from './ReportView'
 export type ArchiveItem = { id: number; kind: string; ref: string; title: string; archived_at: string }
 
 /** 归档区里的三类报告：后端 kind → 界面名 */
-const KIND_LABEL: Record<string, string> = { briefing: '晨报', midday: '午报', close: '复盘' }
+const KIND_LABEL: Record<string, string> = { briefing: '晨报', midday: '午报', close: '复盘', dd: '尽调' }
 const KNOWN_KINDS = new Set(Object.keys(KIND_LABEL))
 export type ArchiveKind = 'briefing' | 'midday' | 'close'
 
@@ -28,7 +28,7 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string, kind: Ar
   })
   const detail = useQuery({
     queryKey: ['library-archive-item', viewing],
-    queryFn: () => api<ArchiveItem & { payload: BriefingRecord | ReportRecord }>(`/api/library/archive/${viewing}`),
+    queryFn: () => api<ArchiveItem & { payload: BriefingRecord | ReportRecord | { text: string } }>(`/api/library/archive/${viewing}`),
     enabled: viewing != null,
     retry: false,
   })
@@ -74,6 +74,8 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string, kind: Ar
               onRegenerate={noop}
               readOnly
             />
+          ) : detail.data.kind === 'dd' ? (
+            <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{(detail.data.payload as { text: string }).text}</div>
           ) : (
             <ReportView
               record={detail.data.payload as ReportRecord}
@@ -121,9 +123,11 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string, kind: Ar
             <Button size="small" onClick={() => setViewing(item.id)}>
               查看
             </Button>
-            <Button size="small" loading={restore.isPending && restore.variables?.id === item.id} onClick={() => restore.mutate(item)}>
-              恢复
-            </Button>
+            {item.kind !== 'dd' && (
+              <Button size="small" loading={restore.isPending && restore.variables?.id === item.id} onClick={() => restore.mutate(item)}>
+                恢复
+              </Button>
+            )}
             <Popconfirm
               title="彻底删除这份归档？"
               description="连同历史版本一起删除，不能恢复。"

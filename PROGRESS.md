@@ -5,7 +5,7 @@
 
 ## 0. 一句话状态
 
-第 1–4 阶段和 5a（资料库 + AI 工作区 + 导出）已合并到本地 `master`（5a 用户 2026-11-15 同意合并）。5a 合并前做过：整分支审查与修复、坏文件重试上限、一次真实界面试用（独立测试实例 + 真实 Key）及其发现的两处修复、一轮小修。下一步：第 5b 阶段（模板管理、基金尽调、行业分析），**先和用户确认需求再写设计和计划**。**没有远程、没有推送过**。
+第 1–4 阶段和 5a（资料库 + AI 工作区 + 导出）已合并到本地 `master`（5a 用户 2026-11-15 同意合并）。5a 合并前做过：整分支审查与修复、坏文件重试上限、一次真实界面试用（独立测试实例 + 真实 Key）及其发现的两处修复、一轮小修。第 5b 阶段拆成三块：① 基金尽调 → ② 行业研究 → ③ 模板管理。**① 基金尽调已在分支 `phase5b-dd` 完成**（11 个 Task + 整分支审查修复 + 界面走查修复，打包冒烟 `SMOKE OK`），**等用户同意后才合并 master**；新版程序在 `%LOCALAPPDATA%\Programs\ResearchPanel-new`，等用户从托盘退出后替换。② ③ 还没开始，各自先设计再计划。**没有远程、没有推送过**。
 
 ## 1. 项目是什么
 
@@ -24,7 +24,8 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 | 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ✅ **已完成并合并 master**；整分支审查与修复完成；打包 smoke 已验证 `SMOKE OK` | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | `docs/superpowers/phase3-decisions.md`（Q1–Q24） |
 | 4 | 监控（组合曲线、行业敞口、提醒、周报/月报）、基金筛选与对比、行业页 | ✅ 14 个 Task 完成，整分支审查修复 `aa3b498`；**未合并 master** | `docs/superpowers/plans/2026-11-10-phase4-monitor.md` | `docs/superpowers/phase3-decisions.md`（Q63–Q90） |
 | 5a | 资料库（上传 / 网址 / 研报入库、解析、本地 OCR、切块、本地向量 + 关键词混合检索、关键数字抽取、检查与重建）、AI 侧栏对话（逐字显示、出处跳转、只留核实数字）、Word / PDF 导出 | ✅ 14 个 Task + 整分支审查修复 + 试用修复 + 小修完成，**已合并 master**（2026-11-15） | `docs/superpowers/plans/2026-11-11-phase5a-library-workspace.md` | `docs/superpowers/phase3-decisions.md`（Q91–Q127）；设计 `docs/superpowers/specs/2026-11-11-phase5a-library-workspace-design.md`（L1–L11） |
-| 5b | 模板管理、基金尽调报告、行业页分析、标的行业研究 | 未开始 | — | — |
+| 5b-① | 基金尽调（公募 + 私募管理人 / 产品，五部分 16 个检查点、三种状态、两张清单、版本、归档、导出） | ✅ 11 个 Task + 整分支审查修复 + 走查修复完成，分支 `phase5b-dd`，**未合并 master** | `docs/superpowers/plans/2026-11-15-phase5b-fund-dd.md` | `docs/superpowers/phase3-decisions.md`（Q128–Q156）；设计 `docs/superpowers/specs/2026-11-15-phase5b-fund-dd-design.md`（U1–U8、B1–B12） |
+| 5b-②③ | 行业研究、模板管理 | 未开始 | — | — |
 
 ## 3. 当前 git 状态
 
@@ -75,7 +76,8 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 2. ✅ 基金尽调与行业研究设计已定稿：`docs/superpowers/specs/2026-11-10-dd-industry-design.md`（第 4 阶段先做基金指标计算和行业页数据，第 5 阶段做研报 / 网址抓取入库和两类 AI 报告）。第 5 阶段做资料库检索时**必须排除 `library_archive`（归档区）**（Q35）。
 3. 第 4 阶段计划：`docs/superpowers/plans/2026-11-10-phase4-monitor.md`（14 个 Task，分支 `phase4-monitor`，用户 2026-11-10 批准，子代理逐个做；账本 `.superpowers/sdd/2026-11-10-phase4-monitor/progress.md`）。Task 1 ✅ `9841ed8`；Task 2 ✅ `c5fc46a`（组合曲线用扣除资金进出的时间加权指数算回撤和对比基准）；Task 3 ✅ `0600816`；Task 4 ✅ `d12a690`；Task 5 ✅ `df4f971`（新浪规模表超过 1 万条时自动翻页）；Task 6 ✅ `19d9377`；Task 7 ✅ `24f18ac`（对比取数有超时、全市场刷新在后台）；Task 8 ✅ `5027d99`（沿用原有提醒设置）；Task 9 ✅ `115de33`；Task 10 ✅ `bd22dff`；Task 11 ✅ `b9e709e`；Task 12 ✅ `8fb25ea`；Task 13 ✅ `4dea7ca`。整分支审查修复 ✅ `aa3b498`（基金类型按大类匹配、回撤每轮只提醒一次、分红/拆分不扭曲曲线、行业页每块限时 20 秒、交易日收盘后自动刷新全市场数据、改方案条件后不误报）。Task 14 ✅（决定 Q63–Q86、打包冒烟）。2026-11-11 按用户要求把各轮审查暂缓的小问题全部处理（`5c16905`…`0c5a445`，决定 Q87–Q90）。已合并 master（`fb97c35`）。
 4. 第 5a 阶段：设计与计划用户 2026-11-11 定稿 / 批准，子代理逐个做，账本 `.superpowers/sdd/2026-11-11-phase5a-library-workspace/progress.md`。Task 1–14 ✅（`9ab464e` 依赖与表、`4f24d8a` 解析与 OCR、`9a3ab59` 切块、`83795db` 向量、`f808dba` 入库队列、`231d6af` 网页与研报、`d2801f3` 关键数字抽取、`e6a3143` 检索与检查、`ee4b899` 资料库接口、`27f3420` 问答服务、`87cfb44` 对话接口与导出、`91e3c0a` 资料库页面、`1c6250e` AI 侧栏、`63f318f` 打包）。打包后安装文件夹 331.5 MB（原 157 MB），免安装 zip 152.5 MB；`--smoke` 已含真实向量与 OCR 检查。整分支审查修复 `e681925` `811e7b3` `a4c0f0b` `390a3a4`（决定 Q116–Q121）；坏文件最多自动处理 3 次 `421f7cd`（Q122，迁移 `012_library_attempts`）。2026-11-14 用独立测试实例（临时数据目录，默认空间同名 personal，所以会用到用户钥匙串里的真实 Key）+ 内置浏览器试用，发现并修复：模型写 `[1, 2]` / `[1-3]` / `【1】` 时整句数字被误删 `43cdf68` `1356576` `060f2c1`（Q123，编辑回答的核对也统一处理并把位置映射回原文）；PDF 切块跨页导致出处页码早一页 `b2ab474`（Q124）。小修：测试临时目录问题 `6030be0`（Q125）；导出框回车、标题截断加"…" `d60defe`（Q126）；设置页"重新处理全部 PDF"（不调用大模型、关键数字按原文重新挂到新切块、整块写入一个事务）`bf7fb93` `4fd73c5`（Q127）。已入库的旧 PDF 要点这个按钮才会用上新页码。下一步：5b（先与用户确认需求再写设计和计划）。新的 AI 场景：结构化数据一律走 `panel/ai/facts.py` 占位符，场景名不要以 `briefing` 开头（否则用晨报的思考强度）。
-5. 用户的总体要求仍是“一步一步来”：一次一个 Task，TDD，单独提交，不推送。
+5. 第 5b 阶段 ① 基金尽调（分支 `phase5b-dd`，账本 `.superpowers/sdd/2026-11-15-phase5b-fund-dd/progress.md`）：Task 1 ✅ `123bca5` 迁移 013 与框架；Task 2 ✅ `b62e06c` 资料关联尽调对象；Task 3 ✅ `0dd0612` 净值表 / 托管估值表；Task 4 ✅ `0e49a00` `1afe35d` 公募取数；Task 5 ✅ `6b62836` `02e5515` 按检查点备来源；Task 6 ✅ `46f5acb` `fb3c489` 生成；Task 7 ✅ `34d9acb` 后台生成与归档；Task 8 ✅ `0a90318` `66e4e2c` 接口；Task 9 ✅ `52ca3d1` `ea00966` 尽调模块界面；Task 10 ✅ `85e65d9` `90449d8` 报告页、档案入口、归档区、资料库筛选；整分支审查修复 ✅ `aaf0154`；Task 11 ✅ `af63a35`（冒烟加尽调接口）`db703a5`（决定 Q128–Q156）；界面走查（假模型）发现净值表被当成资料引用，已修 `cccfd03`。测试：pytest 1168 passed / 4 skipped，vitest 267 passed，打包 `--smoke` 为 `SMOKE OK`。没有用真实 Key 生成过尽调报告。下一步：用户试用并同意后合并；然后 ② 行业研究。
+6. 用户的总体要求仍是“一步一步来”：一次一个 Task，TDD，单独提交，不推送。
 
 ## 5. 第 3 阶段已定的关键事项（执行时别改）
 
@@ -88,6 +90,10 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 - 打包相关的 Q21–Q24：Anaconda 的 OpenSSL DLL 必须显式收集；打包版 smoke 失败原因写 `smoke-result.txt`；CA 证书优先用 8.3 短路径，失败才复制到用户临时目录。详细理由见 `docs/superpowers/phase3-decisions.md`。
 
 ## 6. 环境与已知坑（踩过的，别再踩）
+
+- （2026-11-15）在 Agent 环境里用 `packaging/smoke_test.ps1`（`Start-Process -Wait`）跑新打包的 exe 会一直挂起、不出结果；直接从 bash 运行 `dist/ResearchPanel/ResearchPanel.exe --smoke` 则正常返回 `SMOKE OK`。冒烟请直接运行 exe。
+- （2026-11-15）尽调：净值表 / 托管估值表（资料的 `dd_role` 为 nav / custody）只给程序计算用，检索资料库给报告找出处时必须排除（`search_ctx(..., exclude_dd_roles=[...])`），否则每个检查点都会引用净值表。
+- （2026-11-15）界面走查尽调用 `.superpowers/scratch/uitest/run_dd_backend.py`（端口 8766，假模型，不会调用 DeepSeek），不要用会读真实 Key 的 `run_test_backend.py` 去点"生成报告"。
 
 | 问题 | 处理办法 |
 |------|----------|

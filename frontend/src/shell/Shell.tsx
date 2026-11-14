@@ -14,6 +14,7 @@ import { ArchivePage } from '../archive/ArchivePage'
 import { BriefingPage } from '../briefing/BriefingPage'
 import { MonitorPage } from '../monitor/MonitorPage'
 import { IndustryPage } from '../industry/IndustryPage'
+import { DdPage } from '../dd/DdPage'
 import { LibraryPage } from '../library/LibraryPage'
 import { useSelection } from '../state/selection'
 import { loadLayout, saveLayout, type Layout } from './layout'
@@ -44,6 +45,7 @@ export function Shell() {
   const { selected, select } = useSelection()
   const [module, setModuleRaw] = useState<ModuleId>('archive')
   const [archiveTab, setArchiveTab] = useState<string | undefined>()
+  const [ddSubject, setDdSubject] = useState<number | undefined>()
   const setModule = (m: ModuleId) => {
     setArchiveTab(undefined)
     setModuleRaw(m)
@@ -62,6 +64,11 @@ export function Shell() {
   }, [])
 
   const active = MODULES.find((m) => m.id === module)!
+  const openDd = (subjectId: number) => {
+    setDdSubject(subjectId)
+    setModuleRaw('dd')
+  }
+  void openDd // 由档案页（第 10 项）调用；此处先备好
   const openArchive = (inst: Instrument, tab: string) => {
     select(inst)
     setArchiveTab(tab)
@@ -103,6 +110,8 @@ export function Shell() {
             <BriefingPage />
           ) : module === 'industry' ? (
             <IndustryPage />
+          ) : module === 'dd' ? (
+            <DdPage subjectId={ddSubject} />
           ) : module === 'monitor' ? (
             <MonitorPage />
           ) : module === 'library' ? (

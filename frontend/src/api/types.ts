@@ -629,3 +629,66 @@ export type ChatMessage = {
 }
 
 export type ArchiveEntry = { id: number; kind: string; ref: string; title: string; archived_at: string }
+
+export type DdKind = 'public' | 'manager' | 'product'
+export type DdNavColumns = { item_id: number; header_row: number; date: number; value: number }
+
+export type DdSubject = {
+  id: number
+  kind: DdKind
+  name: string
+  instrument_id: number | null
+  parent_id: number | null
+  benchmark: string | null
+  note: string | null
+  nav_columns: DdNavColumns | null
+  last_report_at: string | null
+}
+
+export type DdStatus = {
+  state: 'idle' | 'running' | 'done' | 'error'
+  report_id: number | null
+  progress: unknown
+  message: string | null
+}
+
+export type DdReportRow = { id: number; status: string; created_at: string; error: string | null }
+
+export type DdMaterial = LibraryItem & { dd_subject_id?: number | null; dd_role?: 'nav' | 'custody' | null }
+
+export type DdSubjectDetail = {
+  subject: DdSubject
+  children: DdSubject[]
+  materials: DdMaterial[]
+  reports: DdReportRow[]
+  status: DdStatus
+}
+
+/** 报告内容的单个检查点（字段由 Task 10 的报告页细化） */
+export type DdCheckpoint = {
+  id: string
+  title?: string
+  part?: string
+  [key: string]: unknown
+}
+
+export type DdReport = {
+  id: number
+  subject_id: number
+  status: string
+  created_at: string
+  model: string | null
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  template: unknown
+  sources: unknown[]
+  content: { checkpoints?: DdCheckpoint[]; [key: string]: unknown }
+  error: string | null
+}
+
+export type DdNavPreview = {
+  item_id: number
+  rows: string[][]
+  detected: { header_row: number; date: number; value: number } | null
+  saved: DdNavColumns | null
+}

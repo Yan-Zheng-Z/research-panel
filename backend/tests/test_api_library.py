@@ -352,3 +352,13 @@ def test_same_file_uploaded_again_gets_linked(client, ctx):
     _upload(client, dd_subject_id=str(s2), dd_role="nav")  # never overwrite a different link
     d = client.get(f"/api/library/items/{first}").json()
     assert d["dd_subject_id"] == s1 and d["dd_role"] == "custody"
+
+
+def test_search_filters_by_dd_subject(client, ctx):
+    sid = _subject(ctx)
+    inside = _added(client, ctx, dd_subject_id=str(sid), dd_role="nav")
+    outside = _added(client, ctx, name="另一份.txt", data=TEXT + "另一份补充：营业收入同比增长。".encode("utf-8"))
+    both = client.get("/api/library/search", params={"q": "营业收入"}).json()["chunks"]
+    assert {c["item_id"] for c in both} == {inside, outside}
+    r = client.get("/api/library/search", params={"q": "营业收入", "dd_subject_id": sid}).json()["chunks"]
+    assert r and {c["item_id"] for c in r} == {inside}

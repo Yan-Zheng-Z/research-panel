@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { ConfigProvider } from 'antd'
+import { ConfigProvider, Modal } from 'antd'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { DdReportView } from './DdReportView'
 import { api, ApiError } from '../api/client'
@@ -12,6 +12,9 @@ const mocks = vi.hoisted(() => ({
   record: {} as Record<string, unknown>,
   estimate: { used: 10, estimate: 20, cap: 100, confirm: false },
   statuses: [] as Record<string, unknown>[],
+  byId: {} as Record<number, Record<string, unknown>>,
+  afterGenerate: null as (() => void) | null,
+  conflictOnce: false,
 }))
 
 vi.mock('../api/client', () => {
@@ -29,10 +32,17 @@ vi.mock('../api/client', () => {
     const method = init?.method ?? 'GET'
     mocks.calls.push({ path, method, body: init?.body ? JSON.parse(init.body) : undefined })
     if (/\/estimate$/.test(path)) return mocks.estimate
-    if (/\/generate$/.test(path)) return { report_id: 7 }
+    if (/\/generate$/.test(path)) {
+      if (mocks.conflictOnce && !init?.body?.includes('true')) {
+        mocks.conflictOnce = false
+        throw new ApiError(409, '需要确认', 'confirmed')
+      }
+      mocks.afterGenerate?.()
+      return { report_id: 7 }
+    }
     if (/\/status$/.test(path)) return mocks.statuses.length > 1 ? mocks.statuses.shift() : (mocks.statuses[0] ?? idle)
     if (/\/export$/.test(path)) return { path: 'x' }
-    if (/^\/api\/dd\/reports\/\d+$/.test(path)) return mocks.record
+    if (/^\/api\/dd\/reports\/\d+$/.test(path)) return mocks.byId[Number(path.split('/').pop())] ?? mocks.record
     if (/^\/api\/dd\/subjects\/\d+$/.test(path)) return { subject: { id: 1, kind: 'public', name: '某基金' }, children: [], materials: [], reports: mocks.reports, status: idle }
     return { ok: true }
   }
@@ -66,9 +76,14 @@ function renderView() {
 }
 
 beforeEach(() => {
+  Modal.destroyAll() // 静态确认框不在 React 树里，不会被自动清理
+  document.querySelectorAll('.ant-modal-root').forEach((n) => n.remove())
   mocks.calls = []
   mocks.reports = [row(3, '2026-11-10T09:30:00')]
   mocks.statuses = []
+  mocks.byId = {}
+  mocks.afterGenerate = null
+  mocks.conflictOnce = false
   mocks.estimate = { used: 10, estimate: 20, cap: 100, confirm: false }
   mocks.record = record([
     {
@@ -165,4 +180,47 @@ test('export asks for overwrite on conflict', async () => {
   await userEvent.click(await screen.findByRole('button', { name: /确认覆盖/ }))
   await waitFor(() => expect(mocks.calls.filter((c) => c.path.endsWith('/export')).at(-1)?.body).toEqual({ format: 'docx', dest: 'C:\\a\\r.docx', overwrite: true }))
   vi.mocked(api).mockImplementation(base)
+})
+
+test('double click on generate sends one estimate and one dialog', async () => {
+  mocks.estimate = { used: 60, estimate: 30, cap: 100, confirm: true }
+  renderView()
+  const btn = await screen.findByRole('button', { name: /重新生成/ })
+  await userEvent.dblClick(btn)
+  await screen.findByRole('dialog')
+  expect(mocks.calls.filter((c) => c.path.endsWith('/estimate'))).toHaveLength(1)
+  expect(screen.getAllByRole('dialog')).toHaveLength(1)
+  expect(screen.getByRole('button', { name: /重新生成/ })).toBeDisabled()
+})
+
+test('409 on confirmed re-asks with a dialog and resubmits with confirmed true', async () => {
+  mocks.conflictOnce = true
+  renderView()
+  await userEvent.click(await screen.findByRole('button', { name: /重新生成/ }))
+  const dialog = await screen.findByRole('dialog')
+  await userEvent.click(within(dialog).getByRole('button', { name: /确认生成/ }))
+  await waitFor(() => expect(mocks.calls.filter((c) => c.path.endsWith('/generate')).map((c) => c.body)).toEqual([{ confirmed: false }, { confirmed: true }]))
+})
+
+const newRecord = () => record([{ key: 'p1', title: '新部分', error: null, checkpoints: [cp({ id: 'n1', title: '新检查点' })] }], { id: 7, created_at: '2026-11-11T10:00:00' })
+
+test('running to done selects the new report', async () => {
+  mocks.statuses = [{ state: 'running', report_id: 7, progress: '第 1 部分', message: null }, { state: 'done', report_id: 7, progress: null, message: null }]
+  mocks.byId = { 7: newRecord() }
+  renderView()
+  await screen.findByText('正在生成：第 1 部分')
+  mocks.reports = [row(7, '2026-11-11T10:00:00'), row(3, '2026-11-10T09:30:00')]
+  expect(await screen.findByText('新检查点', undefined, { timeout: 5000 })).toBeInTheDocument()
+}, 10000)
+
+test('done is picked up for the launched report even if running was never seen', async () => {
+  mocks.statuses = [{ state: 'idle', report_id: null, progress: null, message: null }]
+  mocks.byId = { 7: newRecord() }
+  mocks.afterGenerate = () => {
+    mocks.statuses = [{ state: 'done', report_id: 7, progress: null, message: null }]
+    mocks.reports = [row(7, '2026-11-11T10:00:00'), row(3, '2026-11-10T09:30:00')]
+  }
+  renderView()
+  await userEvent.click(await screen.findByRole('button', { name: /重新生成/ }))
+  expect(await screen.findByText('新检查点')).toBeInTheDocument()
 })

@@ -166,4 +166,6 @@ test('library filters by dd subject', async () => {
   await userEvent.click(screen.getByLabelText('尽调对象'))
   await userEvent.click(await screen.findByText('某某基金'))
   await waitFor(() => expect(mocks.calls.some((c) => c.startsWith('GET /api/library/items') && c.includes('dd_subject_id=3'))).toBe(true))
+  await userEvent.type(screen.getByPlaceholderText('搜索资料库'), '营业收入{Enter}')
+  await waitFor(() => expect(mocks.calls.some((c) => c.startsWith('GET /api/library/search') && c.includes('dd_subject_id=3'))).toBe(true))
 })

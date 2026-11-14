@@ -32,7 +32,7 @@ export function DdPage({ subjectId, onSelect }: { subjectId?: number; onSelect?:
     <div style={{ display: 'flex', height: '100%', minHeight: 0 }}>
       <div style={{ width: 280, flex: 'none', borderRight: '1px solid rgba(128,128,128,.2)', overflow: 'auto', padding: 12 }}>
         {subjects.isError ? (
-          <Alert type="warning" showIcon message={subjects.error instanceof Error ? subjects.error.message : '加载失败'} />
+          <Alert type="warning" showIcon title={subjects.error instanceof Error ? subjects.error.message : '加载失败'} />
         ) : (
           <SubjectList subjects={list} selectedId={selected} onSelect={setSelected} onDeleted={(id) => id === selected && setSelected(undefined)} />
         )}
@@ -45,7 +45,7 @@ export function DdPage({ subjectId, onSelect }: { subjectId?: number; onSelect?:
         ) : detail.isLoading ? (
           <Spin />
         ) : detail.isError || !d ? (
-          <Alert type="warning" showIcon message={detail.error instanceof Error ? detail.error.message : '加载失败'} />
+          <Alert type="warning" showIcon title={detail.error instanceof Error ? detail.error.message : '加载失败'} />
         ) : (
           <>
             <h3 style={{ marginTop: 0 }}>

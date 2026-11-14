@@ -227,13 +227,15 @@ def search_library(
     request: Request, q: str = "", instrument_id: int | None = None,
     industry: str | None = None, kind: str | None = None,
     date_from: str | None = None, date_to: str | None = None,
+    dd_subject_id: int | None = None,
 ):
     ctx = request.app.state.ctx
     try:
         return search.search_ctx(
             ctx, q, instrument_id=instrument_id, industry=industry or None,
             kinds=[kind] if kind else None, date_from=date_from or None,
-            date_to=date_to or None)
+            date_to=date_to or None,
+            dd_subject_ids=[dd_subject_id] if dd_subject_id is not None else None)
     except embed.ModelMissing as e:
         raise _model_missing(e) from None
 

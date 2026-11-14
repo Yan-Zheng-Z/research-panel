@@ -212,9 +212,12 @@ export function DdReportView({ subjectId }: { subjectId: number }) {
 
   const running = status.data?.state === 'running'
   const prev = useRef<string | undefined>(undefined)
+  const launched = useRef<number | null>(null)
   useEffect(() => {
     const state = status.data?.state
-    if (prev.current === 'running' && state && state !== 'running') {
+    const finishedLaunched = launched.current != null && status.data?.report_id === launched.current && (state === 'done' || state === 'error')
+    if ((prev.current === 'running' && state && state !== 'running') || finishedLaunched) {
+      launched.current = null
       void qc.invalidateQueries({ queryKey: ['dd', 'subject', subjectId] })
       void qc.invalidateQueries({ queryKey: ['dd', 'subjects'] })
       if (status.data?.report_id != null) {
@@ -226,30 +229,36 @@ export function DdReportView({ subjectId }: { subjectId: number }) {
     prev.current = state
   }, [status.data, qc, subjectId])
 
+  // 从点击到整个流程结束都保持 starting，避免重复提交和弹出多个确认框
   const submit = async (confirmed: boolean) => {
     setStarting(true)
     setNote(null)
+    let reask = false
     try {
-      await api<{ report_id: number }>(`/api/dd/subjects/${subjectId}/generate`, { method: 'POST', body: JSON.stringify({ confirmed }) })
+      const r = await api<{ report_id: number }>(`/api/dd/subjects/${subjectId}/generate`, { method: 'POST', body: JSON.stringify({ confirmed }) })
+      launched.current = r?.report_id ?? null
       await qc.invalidateQueries({ queryKey: ['dd', 'status', subjectId] })
     } catch (e) {
       if (e instanceof ApiError && e.status === 409 && e.field === 'confirmed' && !confirmed) {
+        reask = true
         void estimateThenSubmit(true)
       } else {
         setNote(err(e, '生成失败'))
         void qc.invalidateQueries({ queryKey: ['dd', 'status', subjectId] })
       }
     } finally {
-      setStarting(false)
+      if (!reask) setStarting(false)
     }
   }
 
   const estimateThenSubmit = async (force = false) => {
+    setStarting(true)
     let est: DdEstimate
     try {
       est = await api<DdEstimate>(`/api/dd/subjects/${subjectId}/estimate`)
     } catch (e) {
       setNote(err(e, '无法估算用量'))
+      setStarting(false)
       return
     }
     if (est.confirm || force) {
@@ -265,6 +274,7 @@ export function DdReportView({ subjectId }: { subjectId: number }) {
         okText: '确认生成',
         cancelText: '取消',
         onOk: () => submit(true),
+        onCancel: () => setStarting(false),
       })
     } else {
       await submit(false)
@@ -324,7 +334,7 @@ export function DdReportView({ subjectId }: { subjectId: number }) {
     <section data-testid="dd-report-area" style={{ marginTop: 16 }}>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
         <h4 style={{ margin: 0 }}>尽调报告</h4>
-        <Button type="primary" size="small" loading={starting} disabled={running} onClick={() => void estimateThenSubmit()}>
+        <Button type="primary" size="small" loading={starting} disabled={running || starting} onClick={() => void estimateThenSubmit()}>
           {rows.length > 0 ? '重新生成' : '生成报告'}
         </Button>
         {rows.length > 0 && (

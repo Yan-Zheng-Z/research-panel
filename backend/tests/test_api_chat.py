@@ -398,3 +398,27 @@ def test_check_accepts_comma_citations_and_keeps_offsets(client, ctx):
     assert [u["raw"] for u in r["unverified"]] == ["99 亿元"]
     u = r["unverified"][0]
     assert text[u["start"]:u["end"]] == "99 亿元"
+
+
+def test_check_normalizes_citations_and_maps_offsets(client, ctx):
+    cid = _conv(ctx)
+    sources = [dict(SOURCE, id=i, text=t) for i, t in
+               ((1, "收入 10 亿元"), (2, "收入 10 亿元"), (3, "利润 20 亿元"), (4, "利润 20 亿元"))]
+    mid = _answer(ctx, cid, "占位。", sources=sources)
+    # the only citations are rewritten brackets; 30 亿元 has none, 40 亿元 cites a source without it
+    text = "A 10 亿元[1,2]，B 20 亿元[3-4]。C 30 亿元。D 40 亿元【1】"
+    r = client.post(f"/api/chat/messages/{mid}/check", json={"content": text}).json()
+    assert [u["raw"] for u in r["unverified"]] == ["30 亿元", "40 亿元"]
+    for u in r["unverified"]:
+        assert text[u["start"]:u["end"]] == u["raw"]
+
+
+def test_normalize_citations_mapped_offsets():
+    from panel.ai import guard as g
+    text = "x[1,2]y[3-4]z【5】"
+    out, back = g.normalize_citations_mapped(text)
+    assert out == "x[1][2]y[3][4]z[5]"
+    assert len(back) == len(out) + 1
+    for ch in "xyz":
+        assert text[back[out.index(ch)]] == ch
+    assert back[len(out)] == len(text)

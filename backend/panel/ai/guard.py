@@ -108,6 +108,28 @@ def normalize_citations(text: str) -> str:
     return _CITE_GROUP.sub(repl, text)
 
 
+def normalize_citations_mapped(text: str) -> tuple[str, list[int]]:
+    """:func:`normalize_citations` plus ``back``: ``back[i]`` is the index in ``text`` of
+    character ``i`` of the result (``back[len(result)] == len(text)``). Characters inside a
+    rewritten bracket map to that bracket's start."""
+    out: list[str] = []
+    back: list[int] = []
+    pos = 0
+    for m in _CITE_GROUP.finditer(text or ""):
+        out.append(text[pos:m.start()])
+        back.extend(range(pos, m.start()))
+        rewritten = normalize_citations(m.group(0))
+        out.append(rewritten)
+        back.extend([m.start()] * len(rewritten) if rewritten != m.group(0)
+                    else range(m.start(), m.end()))
+        pos = m.end()
+    text = text or ""
+    out.append(text[pos:])
+    back.extend(range(pos, len(text)))
+    back.append(len(text))
+    return "".join(out), back
+
+
 @dataclass
 class Source:
     id: int

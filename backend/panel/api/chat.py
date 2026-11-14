@@ -7,6 +7,7 @@ answer. Logs carry ids and counts only — never questions, answers or sources.
 """
 
 import json
+from dataclasses import replace
 import logging
 import os
 import queue
@@ -125,8 +126,17 @@ def _guard_sources(message: dict) -> list[guard.Source]:
 
 
 def _unverified(message: dict, content: str) -> list[guard.NumberCheck]:
-    checks = guard.verify(content, _guard_sources(message))
-    return [c for c in checks if c.status == "unverified"]
+    """Check the user's text like a model answer (citations normalized first, Q123);
+    offsets are mapped back to ``content`` so the editor highlights the right characters."""
+    text, back = guard.normalize_citations_mapped(content)
+    checks = guard.verify(text, _guard_sources(message))
+    out = []
+    for c in checks:
+        if c.status != "unverified":
+            continue
+        start, end = back[c.start], back[c.end - 1] + 1 if c.end > c.start else back[c.start]
+        out.append(replace(c, start=start, end=end, raw=content[start:end]))
+    return out
 
 
 def _confirmed(message: dict, content: str, confirm: bool) -> None:

@@ -6,6 +6,7 @@ from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
+from panel.dd import repo as dd_repo
 from panel.docs import repo as docs
 from panel.errors import ApiError
 from panel.instruments import repo as instruments
@@ -24,6 +25,8 @@ class UrlBody(BaseModel):
     url: str
     instrument_id: int | None = None
     industry: str | None = None
+    dd_subject_id: int | None = None
+    dd_role: str | None = None
 
 
 class ResearchBody(BaseModel):
@@ -55,6 +58,22 @@ def _require_instrument(ctx, iid: int | None) -> None:
             raise ApiError(404, "标的不存在")
 
 
+def _require_dd(ctx, subject_id: int | None, role: str | None) -> str | None:
+    """Validate the due-diligence link; returns the normalised role (empty -> None)."""
+    role = (role or "").strip() or None
+    if role is not None and role not in ("nav", "custody"):
+        raise ApiError(422, "资料用途只能是净值表或托管估值表", field="dd_role")
+    if subject_id is None:
+        if role is not None:
+            raise ApiError(422, "指定资料用途时必须同时指定尽调对象", field="dd_role")
+        return None
+    ctx.ensure_connection()
+    with ctx.lock:
+        if dd_repo.get_subject(ctx.conn, subject_id) is None:
+            raise ApiError(404, "尽调对象不存在", field="dd_subject_id")
+    return role
+
+
 def _model_missing(e: embed.ModelMissing) -> ApiError:
     return ApiError(503, str(e)[:100] or "向量模型文件缺失，请重新安装")
 
@@ -63,6 +82,7 @@ def _model_missing(e: embed.ModelMissing) -> ApiError:
 def upload(
     request: Request, file: UploadFile = File(...),
     instrument_id: int | None = Form(None), industry: str | None = Form(None),
+    dd_subject_id: int | None = Form(None), dd_role: str | None = Form(None),
 ):
     ctx = request.app.state.ctx
     limit = ingest.MAX_FILE_BYTES
@@ -75,16 +95,20 @@ def upload(
     except parse_mod.ParseError as e:
         raise ApiError(422, str(e) or "不支持的文件类型", field="file") from None
     _require_instrument(ctx, instrument_id)
+    role = _require_dd(ctx, dd_subject_id, dd_role)
     return ingest.add_file(ctx, name, data, instrument_id=instrument_id,
-                           industry=industry or None)
+                           industry=industry or None, dd_subject_id=dd_subject_id,
+                           dd_role=role)
 
 
 @router.post("/api/library/url")
 def add_url(body: UrlBody, request: Request):
     ctx = request.app.state.ctx
     _require_instrument(ctx, body.instrument_id)
+    role = _require_dd(ctx, body.dd_subject_id, body.dd_role)
     return ingest.add_url(ctx, body.url, instrument_id=body.instrument_id,
-                          industry=body.industry or None)
+                          industry=body.industry or None, dd_subject_id=body.dd_subject_id,
+                          dd_role=role)
 
 
 @router.post("/api/library/research")
@@ -108,6 +132,7 @@ def sync(request: Request, body: SyncBody | None = None):
 def list_items(
     request: Request, instrument_id: int | None = None, kind: str | None = None,
     date_from: str | None = None, date_to: str | None = None, q: str | None = None,
+    dd_subject_id: int | None = None,
 ):
     ctx = request.app.state.ctx
     ctx.ensure_connection()
@@ -115,7 +140,8 @@ def list_items(
         items = lib.list_items(
             ctx.conn, instrument_id=instrument_id, kind=kind or None,
             date_from=date_from or None, date_to=date_to or None,
-            q_title=(q or "").strip() or None)
+            q_title=(q or "").strip() or None,
+            dd_subject_ids=[dd_subject_id] if dd_subject_id is not None else None)
     return {"items": items}
 
 

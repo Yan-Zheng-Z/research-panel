@@ -121,7 +121,8 @@ def test_smoke_probes_phase3_endpoints(monkeypatch, capsys):
 
     def fake_get(url, headers=None, timeout=None):
         seen.append((url, headers, timeout))
-        return httpx.Response(200, request=httpx.Request("GET", url))
+        body = [] if url.endswith("/api/dd/subjects") else {}
+        return httpx.Response(200, json=body, request=httpx.Request("GET", url))
 
     handle = _patch_smoke_deps(monkeypatch, fake_get)
     assert launcher.smoke() == 0
@@ -130,6 +131,7 @@ def test_smoke_probes_phase3_endpoints(monkeypatch, capsys):
         "/api/market/status",
         "/api/briefings",
         "/api/templates/briefing",
+        "/api/dd/subjects",
     ]
     tokens = {headers.get("X-Panel-Token") for _, headers, _ in seen}
     assert len(tokens) == 1 and next(iter(tokens))
@@ -138,11 +140,14 @@ def test_smoke_probes_phase3_endpoints(monkeypatch, capsys):
     assert "SMOKE OK" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("path", ["/api/briefings", "/api/templates/briefing"])
+@pytest.mark.parametrize(
+    "path", ["/api/briefings", "/api/templates/briefing", "/api/dd/subjects"]
+)
 def test_smoke_fails_when_phase3_probe_fails(monkeypatch, capsys, path):
     def fake_get(url, headers=None, timeout=None):
         status = 500 if url.endswith(path) else 200
-        return httpx.Response(status, request=httpx.Request("GET", url))
+        body = [] if url.endswith("/api/dd/subjects") else {}
+        return httpx.Response(status, json=body, request=httpx.Request("GET", url))
 
     handle = _patch_smoke_deps(monkeypatch, fake_get)
     assert launcher.smoke() == 1

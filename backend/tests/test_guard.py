@@ -304,3 +304,10 @@ def test_normalize_citations_leaves_placeholders_and_plain():
 def test_normalize_citations_range_too_wide_unchanged():
     assert guard.normalize_citations("x[1-30]") == "x[1-30]"
     assert guard.normalize_citations("x[5-3]") == "x[5-3]"
+
+
+def test_normalize_citations_leaves_thousands_separators():
+    n = guard.normalize_citations
+    for s in ("区间[1,000]", "[3,000, 3,200]", "x[01]", "x[0]", "x[1, 000]"):
+        assert n(s) == s
+    assert n("x[1, 2]") == "x[1][2]"

@@ -44,6 +44,7 @@ _CITE_ITEM = rf"\d+(?:\s*[{_RANGE_DASH}]\s*\d+)?"
 _CITE_GROUP = re.compile(
     rf"[\[【［]\s*({_CITE_ITEM}(?:\s*[,，、]\s*{_CITE_ITEM})*)\s*[\]】］]"
 )
+_THOUSANDS = re.compile(r"(?<!\d)\d{1,3},\d{3}(?!\d)")
 _CITE_RANGE = re.compile(rf"(\d+)\s*[{_RANGE_DASH}]\s*(\d+)")
 _CITATION_MASK = re.compile(r"\[\s*\d+(?:\s*[,，]\s*\d+)*\s*\]")
 
@@ -86,6 +87,8 @@ def normalize_citations(text: str) -> str:
         return text
 
     def repl(m: re.Match) -> str:
+        if _THOUSANDS.search(m.group(1)):
+            return m.group(0)
         ids: list[int] = []
         for part in re.split(r"[,，、]", m.group(1)):
             r = _CITE_RANGE.fullmatch(part.strip())
@@ -96,7 +99,9 @@ def normalize_citations(text: str) -> str:
                 ids.extend(range(a, b + 1))
             else:
                 ids.append(int(part.strip()))
-        if any(i >= 1000 for i in ids):
+        if any(i >= 1000 for i in ids) or any(
+            re.fullmatch(r"0\d*", n) for n in re.findall(r"\d+", m.group(1))
+        ):
             return m.group(0)
         return "".join(f"[{i}]" for i in ids)
 

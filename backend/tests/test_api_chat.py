@@ -388,3 +388,13 @@ def test_save_aborts_when_workspace_switched(client, ctx, monkeypatch, path):
     with ctx.lock:
         assert docs_repo.get_note(ctx.conn, iid) is None
         assert ctx.conn.execute("SELECT COUNT(*) FROM library_archive").fetchone()[0] == 0
+
+
+def test_check_accepts_comma_citations_and_keeps_offsets(client, ctx):
+    cid = _conv(ctx)
+    mid = _answer(ctx, cid, "占位。")
+    text = "营业收入为 120 亿元[1,1,1]，利润 99 亿元[1]。"
+    r = client.post(f"/api/chat/messages/{mid}/check", json={"content": text}).json()
+    assert [u["raw"] for u in r["unverified"]] == ["99 亿元"]
+    u = r["unverified"][0]
+    assert text[u["start"]:u["end"]] == "99 亿元"

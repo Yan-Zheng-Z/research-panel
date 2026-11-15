@@ -101,7 +101,7 @@ def _holdings(rows):
 
 def test_fund_industries_groups_and_unmatched(ctx, monkeypatch):
     rows = [("000001", "甲", 9.1), ("000002", "乙", 8.2), ("000003", "丙", 7.3),
-            ("000004", "丁", 6.4), ("000005", "戊", 5.5)]
+            ("000004", "丁", 6.4), ("000005", "戊", 5.5), ("000006", "己", float("nan"))]
     monkeypatch.setattr(resolve.akshare_fund, "fetch_holdings", lambda c, t: _holdings(rows))
     mapping = {"000001": "半导体", "000002": "半导体", "000003": "白酒", "000004": "银行"}
     monkeypatch.setattr(resolve, "stock_industry",
@@ -111,7 +111,8 @@ def test_fund_industries_groups_and_unmatched(ctx, monkeypatch):
     assert [i["name"] for i in out["industries"]] == ["半导体", "白酒", "银行"]
     assert out["industries"][0]["weight_pct"] == 17.3
     assert [s["code"] for s in out["industries"][0]["stocks"]] == ["000001", "000002"]
-    assert out["unmatched"] == [{"code": "000005", "name": "戊", "weight_pct": 5.5}]
+    assert out["unmatched"] == [{"code": "000005", "name": "戊", "weight_pct": 5.5},
+                                {"code": "000006", "name": "己", "weight_pct": 0.0}]
 
 
 def test_fund_stock_timeout_counts_as_unmatched(ctx, monkeypatch):
@@ -133,6 +134,31 @@ def test_fund_stock_timeout_counts_as_unmatched(ctx, monkeypatch):
         release.set()
     assert [i["name"] for i in out["industries"]] == ["白酒"]
     assert [s["code"] for s in out["unmatched"]] == ["000002"]
+
+
+def test_fund_many_hanging_stocks_bounded(ctx, monkeypatch):
+    import time
+
+    rows = [(f"00000{i}", f"股{i}", 9.0 - i) for i in range(1, 7)]
+    monkeypatch.setattr(resolve.akshare_fund, "fetch_holdings", lambda c, t: _holdings(rows))
+    monkeypatch.setattr(resolve, "STOCK_TIMEOUT_S", 0.3)
+    release = threading.Event()
+
+    def hang(ctx, code, names):
+        if code == "000001":
+            return {"industry": "白酒"}
+        release.wait(10)
+        return {"industry": "银行"}
+
+    monkeypatch.setattr(resolve, "stock_industry", hang)
+    start = time.monotonic()
+    try:
+        out = resolve.fund_industries(ctx, "110011", names=NAMES, today=date(2026, 11, 15))
+    finally:
+        release.set()
+    assert time.monotonic() - start < 0.3 * 2 + 0.5  # ceil(6/4) = 2 rounds
+    assert [i["name"] for i in out["industries"]] == ["白酒"]
+    assert len(out["unmatched"]) == 5
 
 
 def test_fund_holdings_failure_raises(ctx, monkeypatch):

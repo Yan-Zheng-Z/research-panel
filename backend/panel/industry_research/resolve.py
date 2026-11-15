@@ -3,8 +3,8 @@
 对应顺序：已记住（任何来源）→ 研报里的行业 → 公司资料里的行业 → 对不上（交给用户手选）。
 网络请求都在锁外；写库在锁内，且写前核对工作空间（切换了就不写，只返回结果）。"""
 
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
+import math
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date
 
 from panel import settings_store
@@ -21,6 +21,8 @@ TOP_INDUSTRIES = 3
 
 def _settings(ctx) -> dict:
     with ctx.lock:
+        if ctx.conn is None:
+            return {}
         return settings_store.get_all(ctx.conn)
 
 
@@ -81,17 +83,19 @@ def stock_industry(ctx, code: str, *, names: list[str]) -> dict:
 
 
 def choose(ctx, code: str, industry: str, *, names: list[str]) -> dict:
+    workspace_id = ctx.workspace_id
     if industry not in names:
         raise ValueError("没有这个同花顺行业")
-    _remember(ctx, ctx.workspace_id, code, industry, "user", None)
+    _remember(ctx, workspace_id, code, industry, "user", None)
     return {"industry": industry, "origin": "user", "source_name": None, "candidates": []}
 
 
 def _w(value) -> float:
     try:
-        return float(value)
+        f = float(value)
     except (TypeError, ValueError):
         return 0.0
+    return f if math.isfinite(f) else 0.0
 
 
 def fund_industries(ctx, fund_code: str, *, names: list[str], today: date) -> dict:
@@ -109,13 +113,12 @@ def fund_industries(ctx, fund_code: str, *, names: list[str], today: date) -> di
     pool = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="fund-ind")
     try:
         futures = [pool.submit(stock_industry, ctx, h["code"], names=names) for h in holdings]
+        budget = STOCK_TIMEOUT_S * math.ceil(len(futures) / MAX_WORKERS)
+        done, _pending = wait(futures, timeout=budget)
         results = []
         for fut in futures:
             try:
-                results.append(fut.result(timeout=STOCK_TIMEOUT_S).get("industry"))
-            except FutureTimeout:
-                fut.cancel()
-                results.append(None)
+                results.append(fut.result().get("industry") if fut in done else None)
             except Exception:  # noqa: BLE001
                 results.append(None)
     finally:

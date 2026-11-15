@@ -141,7 +141,7 @@ def put_template(body: dict, request: Request):
     ctx = request.app.state.ctx
     with ctx.lock:
         try:
-            return repo.save_template(ctx.conn, body)
+            return repo.save_template(ctx.conn, body, allow_model=True)
         except repo.TemplateError as e:
             raise ApiError(422, str(e), field=e.field)
 

@@ -99,7 +99,7 @@ def _parse_num(s: str) -> float | None:
 def _norm_header(c: str) -> str:
     """'基金单位净值(元)' -> '单位净值'; '份额净值' -> '净值'."""
     t = re.sub(r"\s+", "", c or "")
-    t = re.sub(r"[(（]元[)）]$", "", t)
+    t = re.sub(r"[(（][^()（）]*元[^()（）]*[)）]$", "", t)
     return re.sub(r"^(基金|份额)", "", t)
 
 

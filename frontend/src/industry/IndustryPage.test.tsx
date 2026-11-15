@@ -19,7 +19,15 @@ const report = { date: '2026-11-05', title: '半导体周报', industry: '半导
 let detail: Record<string, unknown>
 
 function setup() {
-  apiMock.mockImplementation(async (path: string) => (path === '/api/industry' ? list : path === '/api/library/research' ? { item_id: 1, duplicate: false } : detail))
+  apiMock.mockImplementation(async (path: string) => {
+    if (path === '/api/industry') return list
+    if (path === '/api/library/research') return { item_id: 1, duplicate: false }
+    if (path.startsWith('/api/industry-research/detail'))
+      return { subject: { name: '半导体' }, reports: [], status: { state: 'idle', report_id: null, progress: null, error: null }, library: { items: 2, ready: 1 } }
+    if (path.startsWith('/api/industry-research/status')) return { state: 'idle', report_id: null, progress: null, error: null }
+    if (path.startsWith('/api/industry-research/industry-stocks')) return []
+    return detail
+  })
   render(
     <QueryClientProvider client={new QueryClient()}>
       <IndustryPage />
@@ -44,7 +52,6 @@ it('行业列表按涨跌幅排序', async () => {
   await userEvent.click(screen.getByText('净流入(亿)'))
   await userEvent.click(screen.getByText('净流入(亿)'))
   expect(names()[0]).toBe('煤炭')
-  expect(screen.getByText('AI 行业分析将在第 5 阶段提供')).toBeInTheDocument()
 })
 
 it('点击行业显示详情和研报', async () => {
@@ -54,6 +61,14 @@ it('点击行业显示详情和研报', async () => {
   expect(screen.getByTestId('chart')).toBeInTheDocument()
   expect(screen.getByTestId('industry-flow')).toHaveTextContent('30.00 亿')
   expect(apiMock).toHaveBeenCalledWith('/api/industry/%E5%8D%8A%E5%AF%BC%E4%BD%93')
+})
+
+it('行业详情下方显示 AI 分析卡片和资料情况', async () => {
+  setup()
+  await userEvent.click(await screen.findByText('半导体'))
+  expect(await screen.findByText('AI 分析')).toBeInTheDocument()
+  expect(await screen.findByText(/资料库已有 2 篇该行业资料/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '把最近 5 篇研报加入资料库' })).toBeInTheDocument()
 })
 
 it('研报对不上时显示暂无', async () => {

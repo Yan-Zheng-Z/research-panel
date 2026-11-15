@@ -21,6 +21,8 @@ _DOWN_WORDS = ("跌", "下跌", "降", "下降", "减", "减少", "流出", "净
 # 这些字段是描述，不是数值：不加占位符（时间会被拆成两段、事件名里的“10月”不是数据，Q55）
 _NON_VALUE_KEYS = frozenset({"时间", "日期", "地区", "事件", "重要性", "统计日期"})
 _NEUTRAL_ENDINGS = ("涨跌", "止跌", "止涨")
+# 紧跟这些词的〔F编号〕是要填的数值，不是句末重复的出处（真实试用 2026-11-15："同为〔F〕，"）
+_VALUE_LEAD = ("为", "是", "达", "至", "约", "到", "于", "：", ":")
 
 
 def _field_numbers(source: guard.Source):
@@ -94,7 +96,9 @@ def fill(text: str, sources: list[guard.Source]) -> tuple[str, int]:
             table[placeholder] = (raw, source.id)
 
     acc, last, removed = "", 0, 0
+    filled_end = -1  # end of the last placeholder that was filled with a number
     for match in PLACEHOLDER.finditer(text):
+        adjacent = match.start() == filled_end
         acc += text[last : match.start()]
         last = match.end()
         found = table.get(match.group(0))
@@ -103,13 +107,21 @@ def fill(text: str, sources: list[guard.Source]) -> tuple[str, int]:
             continue
         raw, sid = found
         citation = f"[{sid}]"
+        if adjacent:
+            # “〔F1〕〔F2〕”连写：两个数字之间补顿号，避免读成“0.15[15]-0.04[15]”
+            acc += "、"
+            acc += _unsign(raw, acc) + ("" if text.startswith(citation, last) else citation)
+            filled_end = last
+            continue
         trimmed = _drop_trailing_number(acc)
-        if trimmed == acc and (raw + citation in acc or raw.lstrip("+-") + citation in acc):
+        if (trimmed == acc and not acc.rstrip().endswith(_VALUE_LEAD)
+                and (raw + citation in acc or raw.lstrip("+-") + citation in acc)):
             # 模型把〔F编号〕当句末出处又写一遍：这个数值和出处前文已有，不再重复填数
             continue
         acc = trimmed
         already = text.startswith(citation, last)
         acc += _unsign(raw, acc) + ("" if already else citation)
+        filled_end = last
     return acc + text[last:], removed
 
 

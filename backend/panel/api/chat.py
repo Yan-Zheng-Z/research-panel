@@ -9,10 +9,8 @@ answer. Logs carry ids and counts only — never questions, answers or sources.
 import json
 from dataclasses import replace
 import logging
-import os
 import queue
 import threading
-from pathlib import Path
 
 from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.responses import StreamingResponse
@@ -402,31 +400,11 @@ def archive_message(mid: int, request: Request, body: SaveBody | None = None):
 @router.post("/api/chat/messages/{mid}/export")
 def export_message(mid: int, body: ExportBody, request: Request):
     ctx = request.app.state.ctx
-    fmt = body.format.strip().lower()
-    if fmt not in ("docx", "pdf"):
-        raise ApiError(422, "导出格式只能是 docx 或 pdf", field="format")
-    dest = Path(body.dest.strip()) if body.dest.strip() else None
-    if dest is not None and (str(dest).startswith(("\\\\", "//")) or dest.drive.startswith(("\\\\", "//"))):
-        raise ApiError(422, "不能保存到网络路径，请选择本机文件夹", field="dest")
-    if dest is None or not dest.is_absolute():
-        raise ApiError(422, "请选择导出文件的保存位置", field="dest")
-    if dest.suffix.lower() != f".{fmt}":
-        raise ApiError(422, f"文件扩展名应为 .{fmt}", field="dest")
-    if not dest.parent.is_dir():
-        raise ApiError(422, "保存位置不存在", field="dest")
-    if dest.exists() and not body.overwrite:
-        raise ApiError(409, "文件已存在，确认后覆盖", field="dest")
+    fmt, dest = export.check_dest(body.format, body.dest, body.overwrite)
     message, conversation = _answer_message(ctx, mid)
     _confirmed(message, message["content"], body.confirm_user_numbers)
     title = _question_title(ctx, message, conversation)
-    render = export.to_docx if fmt == "docx" else export.to_pdf
-    data = render(title, message["content"], _citations(message))  # raises 422 without a CJK font
-    part = dest.with_name(f"{dest.name}.{os.getpid()}.part")
-    try:
-        part.write_bytes(data)
-        os.replace(part, dest)
-    except OSError as e:
-        part.unlink(missing_ok=True)
-        raise ApiError(422, f"无法写入文件：{e.strerror or e}", field="dest") from None
+    data = export.render(fmt, title, message["content"], _citations(message))  # raises 422 without a CJK font
+    export.write_file(dest, data)
     log.info("chat message exported mid=%s format=%s", mid, fmt)
     return {"path": str(dest)}

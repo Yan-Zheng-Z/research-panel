@@ -286,6 +286,23 @@ def smoke() -> int:
                         f"SMOKE FAIL: /api/templates/briefing returned {r.status_code}",
                     )
                 r = httpx.get(
+                    f"http://127.0.0.1:{backend.port}/api/templates",
+                    headers={"X-Panel-Token": token},
+                    timeout=10,
+                )
+                if r.status_code != 200:
+                    return _smoke_report(
+                        False, f"SMOKE FAIL: /api/templates returned {r.status_code}"
+                    )
+                try:
+                    templates_ok = isinstance(r.json(), list) and len(r.json()) == 3
+                except ValueError:
+                    templates_ok = False
+                if not templates_ok:
+                    return _smoke_report(
+                        False, "SMOKE FAIL: /api/templates did not return 3 templates"
+                    )
+                r = httpx.get(
                     f"http://127.0.0.1:{backend.port}/api/dd/subjects",
                     headers={"X-Panel-Token": token},
                     timeout=10,
@@ -303,6 +320,16 @@ def smoke() -> int:
                     return _smoke_report(
                         False,
                         "SMOKE FAIL: /api/dd/subjects returned a non-list body",
+                    )
+                r = httpx.get(
+                    f"http://127.0.0.1:{backend.port}/api/industry-research/industry-stocks?industry=测试",
+                    headers={"X-Panel-Token": token},
+                    timeout=10,
+                )
+                if r.status_code != 200:
+                    return _smoke_report(
+                        False,
+                        f"SMOKE FAIL: /api/industry-research/industry-stocks returned {r.status_code}",
                     )
                 return _smoke_report(True, "SMOKE OK")
             finally:

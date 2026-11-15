@@ -8,6 +8,7 @@ fixed texts come only from the framework (appendix A).  Model failures never rai
 :class:`WorkspaceChanged` does.
 """
 
+import re
 from dataclasses import fields
 
 from panel.ai import consistency, guard
@@ -36,6 +37,7 @@ SUMMARY_MAX_TOKENS = 800
 ESTIMATE_TOKENS = 108300  # Q133: 5×(14000+2500) + (8000+800) + (16000+1000)
 NO_GROUNDED_SUMMARY = "公开资料不足，本报告主要列出待补充材料和访谈问题。"
 PART_FAILED = "本部分生成失败，可重新生成"
+_CHECKPOINT_ID = re.compile(r"(?<![\d-])\d-\d(?![\d-])")
 NO_RESULT = "模型未给出有效结论"
 NO_CITATION = "没有可核对的出处"
 FETCH_ERROR = "数据暂时取不到："
@@ -96,8 +98,8 @@ def _part_messages(
         "必须当面问管理人才能判断时写“需要访谈”。",
         "资料里带〔F编号〕的数字，引用时只写〔F编号〕，不要自己改写数字。",
         "只输出 JSON 数组，不要输出其他文字，格式："
-        '[{"id": "检查点编号", "status": "有依据" 或 "待补充" 或 "需要访谈", '
-        '"text": "结论……[n]", "missing": "缺什么"}]。每个检查点一条。',
+        '[{"id": "1-1", "status": "有依据" 或 "待补充" 或 "需要访谈", '
+        '"text": "结论……[n]", "missing": "缺什么"}]。id 只写编号（如 1-1），每个检查点一条。',
     ]
     return _messages("【资料】\n" + guard.format_sources(batch) + "\n\n" + "\n".join(lines))
 
@@ -112,7 +114,9 @@ def _part_parser(wanted: set[str]):
                 continue
             cid = item.get("id")
             if isinstance(cid, str):
-                cid = cid.strip()
+                # the model may echo the prompt label: "检查点 1-1" -> "1-1"
+                m = _CHECKPOINT_ID.search(cid)
+                cid = m.group(0) if m else cid.strip()
             if cid in wanted and cid not in out:  # extra ids ignored, first one wins
                 out[cid] = item
         if not out:

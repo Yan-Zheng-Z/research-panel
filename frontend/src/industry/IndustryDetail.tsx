@@ -3,12 +3,13 @@ import { Button, Spin, Table, Typography } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
 import { api } from '../api/client'
-import type { Block, IndustryDetailData, IndustryIndexRow, IndustryReport } from '../api/types'
+import type { Block, IndustryDetailData, IndustryIndexRow, IndustryReport, ResearchStock } from '../api/types'
 import { Chart } from '../charts/Chart'
 import { fixed as fmt, pnlColor } from '../format'
 import { BlockMeta } from '../monitor/AlertsPanel'
 import { openUrl } from '../archive/stock/util'
 import { SaveToLibraryButton } from '../library/SaveToLibraryButton'
+import { IndustryResearchCard } from './IndustryResearchCard'
 
 export function indexOption(rows: IndustryIndexRow[]): EChartsOption {
   return {
@@ -37,7 +38,7 @@ function Section({ title, block, children }: { title: string; block: Block<unkno
   )
 }
 
-export function IndustryDetail({ name, onBack }: { name: string; onBack: () => void }) {
+export function IndustryDetail({ name, onBack, onOpenStock }: { name: string; onBack: () => void; onOpenStock?: (s: ResearchStock) => void }) {
   const q = useQuery({
     queryKey: ['industry-detail', name],
     queryFn: () => api<IndustryDetailData>(`/api/industry/${encodeURIComponent(name)}`),
@@ -52,9 +53,6 @@ export function IndustryDetail({ name, onBack }: { name: string; onBack: () => v
           返回列表
         </Button>
         <h3 style={{ margin: 0 }}>{name}</h3>
-        <span className="g-muted" style={{ fontSize: 12, marginLeft: 'auto' }}>
-          AI 行业分析将在第 5 阶段提供
-        </span>
       </div>
       {q.isLoading && (
         <div className="g-muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -115,6 +113,7 @@ export function IndustryDetail({ name, onBack }: { name: string; onBack: () => v
           </Section>
         </>
       )}
+      <IndustryResearchCard name={name} reports={d?.reports.data ?? []} onOpenStock={onOpenStock} />
     </div>
   )
 }

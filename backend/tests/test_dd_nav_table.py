@@ -101,6 +101,12 @@ def test_detects_unit_nav_with_yuan_suffix():
     assert cols["value"] == 2
 
 
+def test_detects_unit_nav_with_other_unit_suffixes():
+    for name in ("单位净值(元/份)", "单位净值（人民币元）", "累计净值(元/单位)"):
+        cols = nt.detect_columns([["净值日期", name], ["2024-01-02", "1.01"]])
+        assert cols is not None and cols["value"] == 1, name
+
+
 def test_prefers_nav_date_over_inception_date():
     rows = [["成立日期", "净值日期", "单位净值"], ["2020-05-06", "2024-01-02", "1.01"],
             ["2020-05-06", "2024-01-03", "1.02"]]

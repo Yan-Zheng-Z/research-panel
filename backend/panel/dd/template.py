@@ -7,6 +7,8 @@ back to the default for that key.
 
 import json
 
+from panel.briefing.repo import MAX_TEXT, reset_builtin, save_builtin
+
 DD_TEMPLATE_ID = "dd.fund"
 DD_TEMPLATE_KIND = "dd"
 DD_TEMPLATE_NAME = "基金尽调"
@@ -18,6 +20,16 @@ DEFAULT_PARAMS: dict = {
     "include_holdings": True,
     "include_library": True,
 }
+FIELDS: list[dict] = [
+    {"key": "writing", "label": "写作要求", "type": "textarea", "max_len": MAX_TEXT},
+    {"key": "max_chars", "label": "每个检查点字数上限", "type": "int", "min": 50, "max": 400},
+    {"key": "tone", "label": "口吻", "type": "text", "max_len": MAX_TEXT},
+    {"key": "include_personnel_notices", "label": "带入近一年人事公告", "type": "bool"},
+    {"key": "include_holdings", "label": "带入前十大持仓", "type": "bool"},
+    {"key": "include_library", "label": "检索资料库", "type": "bool"},
+]
+DEFAULTS = DEFAULT_PARAMS
+NON_EMPTY = ("writing", "tone")
 
 
 def _valid(key: str, value) -> bool:
@@ -25,7 +37,9 @@ def _valid(key: str, value) -> bool:
     if isinstance(default, bool):
         return isinstance(value, bool)
     if isinstance(default, int):
-        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+        spec = next(f for f in FIELDS if f["key"] == key)
+        return (isinstance(value, int) and not isinstance(value, bool)
+                and spec["min"] <= value <= spec["max"])
     if isinstance(default, str):
         return isinstance(value, str) and bool(value.strip())
     return False
@@ -57,3 +71,14 @@ def get_template(conn) -> dict:
         "params": _merge(stored),
         "builtin": 1,
     }
+
+
+def save_template(conn, params: dict) -> dict:
+    """Merge ``params`` (only keys in FIELDS) over the current values, validate, persist."""
+    save_builtin(conn, DD_TEMPLATE_ID, DD_TEMPLATE_KIND, DD_TEMPLATE_NAME, FIELDS, _merge, NON_EMPTY, params)
+    return get_template(conn)
+
+
+def reset_template(conn) -> dict:
+    reset_builtin(conn, DD_TEMPLATE_ID)
+    return get_template(conn)

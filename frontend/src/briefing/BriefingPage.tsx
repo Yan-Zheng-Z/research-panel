@@ -56,9 +56,10 @@ type BodyProps = {
   pollIntervalMs: number
   recordPollIntervalMs: number
   onOpenTemplate?: () => void
+  onOpenIndustryResearch?: (kind: string, target: string) => void
 }
 
-function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenTemplate }: BodyProps) {
+function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenTemplate, onOpenIndustryResearch }: BodyProps) {
   const qc = useQueryClient()
   const [picked, setPicked] = useState<string | null>(null)
   // 一次生成尝试只属于“某天 + 某个工作空间”；切换后不再沿用
@@ -317,6 +318,7 @@ function BriefingBody({ workspace, pollIntervalMs, recordPollIntervalMs, onOpenT
           <Skeleton active paragraph={{ rows: 6 }} />
         ) : mode === 'archive' ? (
           <ArchiveArea
+            onOpenIndustryResearch={onOpenIndustryResearch}
             onRestored={(restored, archivedKind) => {
               setUserKind(archivedKind === 'briefing' ? 'morning' : archivedKind)
               selectDay(restored)
@@ -397,12 +399,14 @@ export function BriefingPage({
   pollIntervalMs = 2000,
   recordPollIntervalMs = 5000,
   onOpenTemplate,
+  onOpenIndustryResearch,
 }: {
   /** 测试注入更短的轮询间隔；正式界面用 2 秒 */
   pollIntervalMs?: number
   /** 今天尚无终止晨报时低频检查后台任务写库结果的间隔；正式界面用 5 秒 */
   recordPollIntervalMs?: number
   onOpenTemplate?: () => void
+  onOpenIndustryResearch?: (kind: string, target: string) => void
 }) {
   // 与 Shell 共用 ['workspaces'] 缓存；用工作空间 id 做 key，切换时丢弃全部页面状态
   const workspaces = useQuery({
@@ -420,6 +424,7 @@ export function BriefingPage({
       pollIntervalMs={pollIntervalMs}
       recordPollIntervalMs={recordPollIntervalMs}
       onOpenTemplate={onOpenTemplate}
+      onOpenIndustryResearch={onOpenIndustryResearch}
     />
   )
 }

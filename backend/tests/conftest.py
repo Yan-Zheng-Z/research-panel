@@ -34,6 +34,9 @@ def _join_briefing_threads(timeout: float = 10.0) -> None:
     from panel.dd import service as dd_service
 
     dd_service.join_all(timeout)
+    from panel.industry_research import service as industry_research_service
+
+    industry_research_service.join_all(timeout)
     ingest.join_all(timeout)
     check.join_rebuild(timeout)
 

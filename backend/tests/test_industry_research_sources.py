@@ -15,6 +15,9 @@ class _Ctx:
     conn = object()
     lock = threading.RLock()
 
+    def ensure_connection(self):
+        pass
+
 
 class _Row(dict):
     pass
@@ -152,3 +155,17 @@ def test_sources_numbered_from_one(calls):
         assert all(1 <= i <= len(g.sources) for i in ids)
     perf = g.sources[g.by_point["4-3"][0] - 1]
     assert perf.fields == {"近1个月涨跌幅": "3.21%"}
+
+
+def test_market_errors_attach_to_market_point(calls, monkeypatch):
+    monkeypatch.setattr(sources.market, "market_sources",
+                        lambda ctx, name, params, *, today: ([], ["板块表现", "研报热度"]))
+
+    def boom(code):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(sources.akshare_stock, "fetch_profile", boom)
+    g = sources.gather(_Ctx(), "stock", "7", PARAMS, today=TODAY, resolved={"industry": "白酒"})
+    assert g.errors["4-3"] == ["板块表现", "研报热度"]
+    assert g.errors["1-4"] == ["公司资料"]
+    assert set(g.errors) == {"4-3", "1-4"}

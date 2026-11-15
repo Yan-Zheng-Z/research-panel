@@ -99,6 +99,7 @@ def _copy(src: guard.Source) -> guard.Source:
 
 def gather(ctx, kind: str, target: str, params: dict, *, today: date,
            resolved: dict | None = None) -> Gathered:
+    ctx.ensure_connection()
     inst = None
     if kind == "industry":
         subject = {"kind": "industry", "target": target, "name": target, "industry": target}

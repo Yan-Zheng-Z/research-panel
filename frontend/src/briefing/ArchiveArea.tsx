@@ -11,7 +11,7 @@ import { ReportView } from './ReportView'
 export type ArchiveItem = { id: number; kind: string; ref: string; title: string; archived_at: string }
 
 /** 归档区里的三类报告：后端 kind → 界面名 */
-const KIND_LABEL: Record<string, string> = { briefing: '晨报', midday: '午报', close: '复盘', dd: '尽调' }
+const KIND_LABEL: Record<string, string> = { briefing: '晨报', midday: '午报', close: '复盘', dd: '尽调', industry: '行业研究' }
 const KNOWN_KINDS = new Set(Object.keys(KIND_LABEL))
 export type ArchiveKind = 'briefing' | 'midday' | 'close'
 
@@ -43,7 +43,14 @@ function DdArchived({ payload }: { payload: DdPayload }) {
 }
 
 /** 归档区：列出归档的晨报 / 午报 / 复盘，可只读查看、恢复到各自的列表、彻底删除 */
-export function ArchiveArea({ onRestored }: { onRestored: (day: string, kind: ArchiveKind) => void }) {
+export function ArchiveArea({
+  onRestored,
+  onOpenIndustryResearch,
+}: {
+  onRestored: (day: string, kind: ArchiveKind) => void
+  /** 行业研究归档条目的“打开”：ref 为 <对象类型>:<对象>:<报告id> */
+  onOpenIndustryResearch?: (kind: string, target: string) => void
+}) {
   const qc = useQueryClient()
   const [viewing, setViewing] = useState<number | null>(null)
   const list = useQuery({
@@ -99,7 +106,7 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string, kind: Ar
               onRegenerate={noop}
               readOnly
             />
-          ) : detail.data.kind === 'dd' ? (
+          ) : detail.data.kind === 'dd' || detail.data.kind === 'industry' ? (
             <DdArchived payload={detail.data.payload as DdPayload} />
           ) : (
             <ReportView
@@ -148,7 +155,18 @@ export function ArchiveArea({ onRestored }: { onRestored: (day: string, kind: Ar
             <Button size="small" onClick={() => setViewing(item.id)}>
               查看
             </Button>
-            {item.kind !== 'dd' && (
+            {item.kind === 'industry' && onOpenIndustryResearch && (
+              <Button
+                size="small"
+                onClick={() => {
+                  const parts = item.ref.split(':')
+                  if (parts.length >= 3) onOpenIndustryResearch(parts[0], parts.slice(1, -1).join(':'))
+                }}
+              >
+                打开
+              </Button>
+            )}
+            {item.kind !== 'dd' && item.kind !== 'industry' && (
               <Button size="small" loading={restore.isPending && restore.variables?.id === item.id} onClick={() => restore.mutate(item)}>
                 恢复
               </Button>

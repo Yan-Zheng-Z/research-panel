@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Spin, Table, Typography } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
-import type { Block, IndustryRow } from '../api/types'
+import type { Block, IndustryRow, ResearchStock } from '../api/types'
 import { fixed as fmt, pnlColor } from '../format'
 import { BlockMeta } from '../monitor/AlertsPanel'
 import { IndustryDetail } from './IndustryDetail'
@@ -11,15 +11,15 @@ const sorter = (k: 'pct' | 'net_inflow_yi') => (a: IndustryRow, b: IndustryRow) 
   (a[k] ?? -Infinity) - (b[k] ?? -Infinity)
 
 /** 行业模块：列表 → 详情 */
-export function IndustryPage() {
-  const [selected, setSelected] = useState<string | null>(null)
+export function IndustryPage({ initialName, onOpenStock }: { initialName?: string | null; onOpenStock?: (s: ResearchStock) => void }) {
+  const [selected, setSelected] = useState<string | null>(initialName ?? null)
   const query = useQuery({
     queryKey: ['industry-list'],
     queryFn: () => api<Block<IndustryRow[]>>('/api/industry'),
     retry: false,
   })
 
-  if (selected) return <IndustryDetail name={selected} onBack={() => setSelected(null)} />
+  if (selected) return <IndustryDetail name={selected} onBack={() => setSelected(null)} onOpenStock={onOpenStock} />
 
   const block = query.data
   return (

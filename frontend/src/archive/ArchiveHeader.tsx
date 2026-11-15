@@ -50,7 +50,15 @@ function usePrice(inst: Instrument): Price {
   }
 }
 
-export function ArchiveHeader({ instrument, onOpenDd }: { instrument: Instrument; onOpenDd?: (subjectId: number) => void }) {
+export function ArchiveHeader({
+  instrument,
+  onOpenDd,
+  onOpenIndustryResearch,
+}: {
+  instrument: Instrument
+  onOpenDd?: (subjectId: number) => void
+  onOpenIndustryResearch?: (instrument: Instrument) => void
+}) {
   const qc = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [ddBusy, setDdBusy] = useState(false)
@@ -112,12 +120,17 @@ export function ArchiveHeader({ instrument, onOpenDd }: { instrument: Instrument
         {p.estimate && <Tag color="orange">估算</Tag>}
         {p.navLabel && <span className="g-muted" style={{ fontSize: 12 }}>{p.navLabel}</span>}
         {p.asOf && <span className="g-muted" style={{ fontSize: 12 }}>更新于 {mdHm(p.asOf)}</span>}
+        {(instrument.kind === 'stock' || instrument.kind === 'fund') && (
+          <Button size="small" onClick={() => onOpenIndustryResearch?.(instrument)} style={{ marginLeft: 'auto' }}>
+            行业研究
+          </Button>
+        )}
         {instrument.kind === 'fund' && (
-          <Button size="small" loading={ddBusy} onClick={() => void openDiligence()} style={{ marginLeft: 'auto' }}>
+          <Button size="small" loading={ddBusy} onClick={() => void openDiligence()}>
             尽调
           </Button>
         )}
-        <Button size="small" loading={busy} onClick={() => void refreshAll()} style={instrument.kind === 'fund' ? undefined : { marginLeft: 'auto' }}>
+        <Button size="small" loading={busy} onClick={() => void refreshAll()} style={instrument.kind === 'etf' ? { marginLeft: 'auto' } : undefined}>
           刷新全部
         </Button>
       </div>

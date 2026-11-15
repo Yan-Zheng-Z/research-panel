@@ -34,20 +34,22 @@ function TabBody({ label, instrument }: { label: string; instrument: Instrument 
   return <Empty description="该标签页即将提供" />
 }
 
-function ArchiveBody({ instrument, tab, onOpenDd }: { instrument: Instrument; tab?: string; onOpenDd?: (subjectId: number) => void }) {
+type OpenProps = { onOpenDd?: (subjectId: number) => void; onOpenIndustryResearch?: (instrument: Instrument) => void }
+
+function ArchiveBody({ instrument, tab, onOpenDd, onOpenIndustryResearch }: { instrument: Instrument; tab?: string } & OpenProps) {
   const labels = instrument.kind === 'stock' ? STOCK_TABS : FUND_TABS
   return (
     <div style={{ padding: 16, overflow: 'auto', height: '100%', boxSizing: 'border-box' }}>
-      <ArchiveHeader instrument={instrument} onOpenDd={onOpenDd} />
+      <ArchiveHeader instrument={instrument} onOpenDd={onOpenDd} onOpenIndustryResearch={onOpenIndustryResearch} />
       <Tabs defaultActiveKey={tab && labels.includes(tab) ? tab : undefined} items={labels.map((label) => ({ key: label, label, children: <TabBody label={label} instrument={instrument} /> }))} />
     </div>
   )
 }
 
 /** tab：从资料库跳转进来时要打开的标签名（如“我的笔记”） */
-export function ArchivePage({ tab, onOpenDd }: { tab?: string; onOpenDd?: (subjectId: number) => void }) {
+export function ArchivePage({ tab, onOpenDd, onOpenIndustryResearch }: { tab?: string } & OpenProps) {
   const { selected } = useSelection()
   if (!selected) return null
   // one keyed subtree: switching instrument remounts header and tabs together
-  return <ArchiveBody key={`${selected.id}:${tab ?? ''}`} instrument={selected} tab={tab} onOpenDd={onOpenDd} />
+  return <ArchiveBody key={`${selected.id}:${tab ?? ''}`} instrument={selected} tab={tab} onOpenDd={onOpenDd} onOpenIndustryResearch={onOpenIndustryResearch} />
 }

@@ -1,4 +1,4 @@
-export type ModuleId = 'archive' | 'briefing' | 'monitor' | 'industry' | 'dd' | 'templates' | 'library' | 'settings'
+export type ModuleId = 'archive' | 'briefing' | 'monitor' | 'industry' | 'dd' | 'templates' | 'library' | 'settings' | 'instrument-research'
 
 export const MODULES: { id: ModuleId; icon: string; label: string; phase?: string }[] = [
   { id: 'archive', icon: '🗂', label: '档案', phase: '第 2 阶段' },

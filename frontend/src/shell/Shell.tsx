@@ -2,7 +2,7 @@ import { Empty } from 'antd'
 import { useCallback, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
-import type { Instrument, WorkspaceList } from '../api/types'
+import type { Instrument, ResearchStock, WorkspaceList } from '../api/types'
 import { IconRail } from './IconRail'
 import { AiSidebar } from './AiSidebar'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
@@ -15,7 +15,8 @@ import { BriefingPage } from '../briefing/BriefingPage'
 import { MonitorPage } from '../monitor/MonitorPage'
 import { IndustryPage } from '../industry/IndustryPage'
 import { DdPage } from '../dd/DdPage'
-import { LibraryPage } from '../library/LibraryPage'
+import { LibraryPage, useInstruments } from '../library/LibraryPage'
+import { InstrumentResearchPage } from '../industry/InstrumentResearchPage'
 import { useSelection } from '../state/selection'
 import { loadLayout, saveLayout, type Layout } from './layout'
 
@@ -46,8 +47,11 @@ export function Shell() {
   const [module, setModuleRaw] = useState<ModuleId>('archive')
   const [archiveTab, setArchiveTab] = useState<string | undefined>()
   const [ddSubject, setDdSubject] = useState<number | undefined>()
+  const [researchInst, setResearchInst] = useState<Instrument | null>(null)
+  const [industryName, setIndustryName] = useState<string | undefined>()
   const setModule = (m: ModuleId) => {
     setArchiveTab(undefined)
+    setIndustryName(undefined)
     setModuleRaw(m)
   }
   const [layout, setLayout] = useState<Layout>(loadLayout)
@@ -58,7 +62,10 @@ export function Shell() {
   const [ddWs, setDdWs] = useState(currentWs)
   if (ddWs !== currentWs) {
     setDdWs(currentWs)
-    if (ddWs) setDdSubject(undefined)
+    if (ddWs) {
+      setDdSubject(undefined)
+      setResearchInst(null)
+    }
   }
 
   const update = useCallback((patch: Partial<Layout>) => {
@@ -69,10 +76,27 @@ export function Shell() {
     })
   }, [])
 
-  const active = MODULES.find((m) => m.id === module)!
+  const active = MODULES.find((m) => m.id === module)
+  const instruments = useInstruments()
   const openDd = (subjectId: number) => {
     setDdSubject(subjectId)
     setModuleRaw('dd')
+  }
+  const openIndustryResearch = (inst: Instrument) => {
+    setResearchInst(inst)
+    setModuleRaw('instrument-research')
+  }
+  const openResearchStock = (s: ResearchStock) =>
+    openIndustryResearch({ id: s.instrument_id, kind: 'stock', code: s.code, name: s.name, exchange: null })
+  /** 归档区的行业研究条目：行业 → 行业页详情；股票 / 基金 → 标的行业研究页 */
+  const openIndustryItem = (kind: string, target: string) => {
+    if (kind === 'industry') {
+      setIndustryName(target)
+      setModuleRaw('industry')
+      return
+    }
+    const inst = instruments.find((i) => String(i.id) === target)
+    if (inst) openIndustryResearch(inst)
   }
   const openArchive = (inst: Instrument, tab: string) => {
     select(inst)
@@ -105,24 +129,30 @@ export function Shell() {
             <SettingsPage key={currentWs} />
           ) : module === 'archive' ? (
             selected ? (
-              <ArchivePage tab={archiveTab} onOpenDd={openDd} />
+              <ArchivePage tab={archiveTab} onOpenDd={openDd} onOpenIndustryResearch={openIndustryResearch} />
             ) : (
               <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}>
                 <Empty description="请在左侧选择一个标的" />
               </div>
             )
           ) : module === 'briefing' ? (
-            <BriefingPage />
+            <BriefingPage onOpenIndustryResearch={openIndustryItem} />
           ) : module === 'industry' ? (
-            <IndustryPage />
+            <IndustryPage key={industryName ?? ''} initialName={industryName} onOpenStock={openResearchStock} />
           ) : module === 'dd' ? (
             <DdPage subjectId={ddSubject} onSelect={setDdSubject} />
+          ) : module === 'instrument-research' ? (
+            researchInst ? (
+              <InstrumentResearchPage key={researchInst.id} instrument={researchInst} />
+            ) : (
+              <Empty description="请先从档案页选择标的" />
+            )
           ) : module === 'monitor' ? (
             <MonitorPage />
           ) : module === 'library' ? (
             <LibraryPage onOpenArchive={openArchive} />
           ) : (
-            <Placeholder phase={active.phase ?? ''} />
+            <Placeholder phase={active?.phase ?? ''} />
           )}
         </main>
         {layout.sidebarCollapsed ? <div className="g-gap" /> : <Splitter onDrag={(dx) => update({ sidebarWidth: clamp(layout.sidebarWidth - dx, 240, 560) })} />}

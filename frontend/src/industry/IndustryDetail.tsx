@@ -3,7 +3,7 @@ import { Button, Spin, Table, Typography } from 'antd'
 import { useQuery } from '@tanstack/react-query'
 import type { EChartsOption } from 'echarts'
 import { api } from '../api/client'
-import type { Block, IndustryDetailData, IndustryIndexRow, IndustryReport } from '../api/types'
+import type { Block, IndustryDetailData, IndustryIndexRow, IndustryReport, ResearchStock } from '../api/types'
 import { Chart } from '../charts/Chart'
 import { fixed as fmt, pnlColor } from '../format'
 import { BlockMeta } from '../monitor/AlertsPanel'
@@ -38,7 +38,7 @@ function Section({ title, block, children }: { title: string; block: Block<unkno
   )
 }
 
-export function IndustryDetail({ name, onBack }: { name: string; onBack: () => void }) {
+export function IndustryDetail({ name, onBack, onOpenStock }: { name: string; onBack: () => void; onOpenStock?: (s: ResearchStock) => void }) {
   const q = useQuery({
     queryKey: ['industry-detail', name],
     queryFn: () => api<IndustryDetailData>(`/api/industry/${encodeURIComponent(name)}`),
@@ -113,7 +113,7 @@ export function IndustryDetail({ name, onBack }: { name: string; onBack: () => v
           </Section>
         </>
       )}
-      <IndustryResearchCard name={name} reports={d?.reports.data ?? []} />
+      <IndustryResearchCard name={name} reports={d?.reports.data ?? []} onOpenStock={onOpenStock} />
     </div>
   )
 }

@@ -5,7 +5,7 @@
 
 ## 0. 一句话状态
 
-第 1–4 阶段和 5a（资料库 + AI 工作区 + 导出）已合并到本地 `master`（5a 用户 2026-11-15 同意合并）。5a 合并前做过：整分支审查与修复、坏文件重试上限、一次真实界面试用（独立测试实例 + 真实 Key）及其发现的两处修复、一轮小修。第 5b 阶段拆成三块：① 基金尽调 → ② 行业研究 → ③ 模板管理。**① 基金尽调已完成并合并 master**（用户 2026-11-15 试用新版后同意合并，合并提交 `b5a95a2`）；新版程序已替换到 `%LOCALAPPDATA%\Programs\ResearchPanel`，上一版保留为 `ResearchPanel-old`，更早一版为 `ResearchPanel-old-1112`。② 行业研究已在分支 `phase5b-industry` 完成（设计 `docs/superpowers/specs/2026-11-15-phase5b-industry-design.md`、计划 `docs/superpowers/plans/2026-11-15-phase5b-industry.md`，用户 2026-11-15 说“全部继续”后由 Claude 细化并执行），**等用户同意后合并 master**；分支里还包含 `phase5b-polish` 的小修（尽调导出共用、净值表头单位、真实 Key 试用发现的检查点编号与百分号问题）。③ 模板管理已在分支 `phase5b-templates`（基于 `phase5b-industry`）完成：左侧“📝 模板”集中修改晨报（午报 / 复盘 / 周报 / 月报共用）、基金尽调、行业研究三个内置模板，可恢复默认；用户 2026-11-15 定范围“只管现有报告模板”，不做对话模板。**两个分支都等用户同意后合并 master**。**没有远程、没有推送过**。
+第 1–4 阶段和 5a（资料库 + AI 工作区 + 导出）已合并到本地 `master`（5a 用户 2026-11-15 同意合并）。5a 合并前做过：整分支审查与修复、坏文件重试上限、一次真实界面试用（独立测试实例 + 真实 Key）及其发现的两处修复、一轮小修。第 5b 阶段拆成三块：① 基金尽调 → ② 行业研究 → ③ 模板管理。**① 基金尽调已完成并合并 master**（用户 2026-11-15 试用新版后同意合并，合并提交 `b5a95a2`）；新版程序已替换到 `%LOCALAPPDATA%\Programs\ResearchPanel`，上一版保留为 `ResearchPanel-old`，更早一版为 `ResearchPanel-old-1112`。② 行业研究已在分支 `phase5b-industry` 完成（设计 `docs/superpowers/specs/2026-11-15-phase5b-industry-design.md`、计划 `docs/superpowers/plans/2026-11-15-phase5b-industry.md`，用户 2026-11-15 说“全部继续”后由 Claude 细化并执行），已合并 master；分支里还包含 `phase5b-polish` 的小修（尽调导出共用、净值表头单位、真实 Key 试用发现的检查点编号与百分号问题）。③ 模板管理已在分支 `phase5b-templates`（基于 `phase5b-industry`）完成：左侧“📝 模板”集中修改晨报（午报 / 复盘 / 周报 / 月报共用）、基金尽调、行业研究三个内置模板，可恢复默认；用户 2026-11-15 定范围“只管现有报告模板”，不做对话模板。两个分支已于 2026-11-15 经用户同意合并 master（合并提交 `a88bf9e`），新版已替换安装，备份为 `ResearchPanel-old` / `-old-2` / `-old-1112`。**没有远程、没有推送过**。
 
 ## 1. 项目是什么
 
@@ -25,8 +25,8 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 | 4 | 监控（组合曲线、行业敞口、提醒、周报/月报）、基金筛选与对比、行业页 | ✅ 14 个 Task 完成，整分支审查修复 `aa3b498`；已合并 master | `docs/superpowers/plans/2026-11-10-phase4-monitor.md` | `docs/superpowers/phase3-decisions.md`（Q63–Q90） |
 | 5a | 资料库（上传 / 网址 / 研报入库、解析、本地 OCR、切块、本地向量 + 关键词混合检索、关键数字抽取、检查与重建）、AI 侧栏对话（逐字显示、出处跳转、只留核实数字）、Word / PDF 导出 | ✅ 14 个 Task + 整分支审查修复 + 试用修复 + 小修完成，**已合并 master**（2026-11-15） | `docs/superpowers/plans/2026-11-11-phase5a-library-workspace.md` | `docs/superpowers/phase3-decisions.md`（Q91–Q127）；设计 `docs/superpowers/specs/2026-11-11-phase5a-library-workspace-design.md`（L1–L11） |
 | 5b-① | 基金尽调（公募 + 私募管理人 / 产品，五部分 16 个检查点、三种状态、两张清单、版本、归档、导出） | ✅ 11 个 Task + 整分支审查修复 + 走查修复完成，已合并 master（`b5a95a2`） | `docs/superpowers/plans/2026-11-15-phase5b-fund-dd.md` | `docs/superpowers/phase3-decisions.md`（Q128–Q156）；设计 `docs/superpowers/specs/2026-11-15-phase5b-fund-dd-design.md`（U1–U8、B1–B12） |
-| 5b-② | 行业研究（行业页四框架分析、股票 / 基金的行业研究、版本、归档、导出） | ✅ 10 个 Task + 整分支审查修复 + 真实 Key 试用修复，分支 `phase5b-industry`，**未合并 master** | `docs/superpowers/plans/2026-11-15-phase5b-industry.md` | `docs/superpowers/phase3-decisions.md`（Q157–Q181）；设计 `docs/superpowers/specs/2026-11-15-phase5b-industry-design.md`（U1–U8、I1–I10） |
-| 5b-③ | 模板管理（三个内置报告模板的查看、修改、恢复默认） | ✅ 3 个 Task + 整分支审查修复，分支 `phase5b-templates`，**未合并 master** | `docs/superpowers/plans/2026-11-15-phase5b-templates.md` | `docs/superpowers/phase3-decisions.md`（Q182–Q188）；设计 `docs/superpowers/specs/2026-11-15-phase5b-templates-design.md` |
+| 5b-② | 行业研究（行业页四框架分析、股票 / 基金的行业研究、版本、归档、导出） | ✅ 10 个 Task + 整分支审查修复 + 真实 Key 试用修复，已合并 master（`a88bf9e`） | `docs/superpowers/plans/2026-11-15-phase5b-industry.md` | `docs/superpowers/phase3-decisions.md`（Q157–Q181）；设计 `docs/superpowers/specs/2026-11-15-phase5b-industry-design.md`（U1–U8、I1–I10） |
+| 5b-③ | 模板管理（三个内置报告模板的查看、修改、恢复默认） | ✅ 3 个 Task + 整分支审查修复，已合并 master（`a88bf9e`） | `docs/superpowers/plans/2026-11-15-phase5b-templates.md` | `docs/superpowers/phase3-decisions.md`（Q182–Q188）；设计 `docs/superpowers/specs/2026-11-15-phase5b-templates-design.md` |
 
 ## 3. 当前 git 状态
 

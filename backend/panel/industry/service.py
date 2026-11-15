@@ -254,3 +254,29 @@ def detail(ctx, name: str) -> dict:
     }
     deadline = _monotonic_real() + BLOCK_TIMEOUT
     return {key: _wait(fut, source, deadline) for key, (fut, source) in futures.items()}
+
+
+def recent_reports(settings) -> list[dict]:
+    """近 30 天行业研报整表（共用 _all_reports 的缓存）；取不到抛 DataUnavailable。"""
+    return list(_all_reports(settings)["rows"])
+
+
+def _list_rows(ctx) -> list[dict]:
+    block = list_block(ctx)
+    if block["status"] != "ok":
+        raise DataUnavailable("同花顺行业板块", block["error"] or "取数失败")
+    return block["data"]
+
+
+def industry_names(ctx) -> list[str]:
+    return [str(r["name"]) for r in _list_rows(ctx)]
+
+
+def board_row(ctx, name: str) -> dict | None:
+    """行业板块表里该行业的一行：先同名，再 best_matches，多个取名称排序第一个。"""
+    rows = _list_rows(ctx)
+    by_name = {str(r["name"]): r for r in rows}
+    if name in by_name:
+        return by_name[name]
+    found = best_matches(name, by_name)
+    return by_name[sorted(found)[0]] if found else None

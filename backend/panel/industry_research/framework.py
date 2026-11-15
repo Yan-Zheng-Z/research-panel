@@ -89,7 +89,7 @@ def _union(texts: list[str]) -> str:
     seen: list[str] = []
     for text in texts:
         for piece in text.split("、"):
-            if piece and piece not in seen:
+            if piece and not piece.startswith("同 ") and piece not in seen:
                 seen.append(piece)
     return "、".join(seen)
 

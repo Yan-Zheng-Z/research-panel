@@ -17,3 +17,5 @@ def test_fund_points_merge_materials():
     assert "产业链结构图" in pts[0].materials and "各环节代表公司毛利率对比" in pts[0].materials
     assert "无（" not in pts[3].materials and pts[3].scope == "market"
     assert pts[3].materials.count("该行业月度价格、产量、库存、开工率数据") == 1
+    four = fund_points(1)[3].materials
+    assert "同 4-1" not in four and "该行业月度价格、产量、库存、开工率数据" in four

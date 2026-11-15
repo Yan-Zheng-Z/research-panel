@@ -42,6 +42,7 @@ def _merge(stored) -> dict:
 
 
 def get_template(conn) -> dict:
+    """Writes the default row on first read, so the caller must hold ctx.lock."""
     row = conn.execute(
         "SELECT params_json FROM templates WHERE id=?", (TEMPLATE_ID,)
     ).fetchone()

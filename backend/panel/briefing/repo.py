@@ -14,6 +14,13 @@ BUILTIN_PARAMS: dict = {
     "model": None,
 }
 MAX_TEXT = 500
+FIELDS: list[dict] = [
+    {"key": "highlight_count", "label": "要点条数", "type": "int", "min": 3, "max": 5},
+    {"key": "tone", "label": "口吻", "type": "text", "max_len": MAX_TEXT},
+    {"key": "focus", "label": "关注重点", "type": "textarea", "max_len": MAX_TEXT},
+    {"key": "extra", "label": "补充要求", "type": "textarea", "max_len": MAX_TEXT},
+]
+DEFAULTS = BUILTIN_PARAMS
 
 
 class TemplateError(ValueError):
@@ -140,6 +147,40 @@ def _validate(params: dict) -> None:
         raise TemplateError("model", "模型名称不能为空")
 
 
+def check_fields(fields: list[dict], params: dict, *, non_empty: tuple = ()) -> None:
+    """Validate ``params`` against a FIELDS list; raise TemplateError(field, message)."""
+    for spec in fields:
+        key, label, kind = spec["key"], spec["label"], spec["type"]
+        value = params.get(key)
+        if kind == "int":
+            low, high = spec["min"], spec["max"]
+            if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
+                raise TemplateError(key, f"{label}只能是 {low} 到 {high}")
+        elif kind == "bool":
+            if not isinstance(value, bool):
+                raise TemplateError(key, f"{label}必须是开或关")
+        else:
+            if not isinstance(value, str):
+                raise TemplateError(key, f"{label}必须为文本")
+            if len(value.strip()) > spec.get("max_len", MAX_TEXT):
+                raise TemplateError(key, f"{label}不能超过 {spec.get('max_len', MAX_TEXT)} 字")
+            if key in non_empty and not value.strip():
+                raise TemplateError(key, f"{label}不能为空")
+
+
+def clean_input(fields: list[dict], params) -> dict:
+    """Keep only keys that belong to ``fields``; strip surrounding whitespace on text."""
+    out: dict = {}
+    if not isinstance(params, dict):
+        return out
+    for spec in fields:
+        key = spec["key"]
+        if key in params:
+            value = params[key]
+            out[key] = value.strip() if isinstance(value, str) else value
+    return out
+
+
 def get_template(conn, template_id: str = BRIEFING_ID) -> dict:
     row = conn.execute(
         "SELECT id, kind, name, params_json, builtin, updated_at FROM templates WHERE id=?",
@@ -160,7 +201,19 @@ def get_template(conn, template_id: str = BRIEFING_ID) -> dict:
 def save_template(conn, params: dict, template_id: str = BRIEFING_ID) -> dict:
     """Merge ``params`` over the current template, validate, and persist."""
     current = get_template(conn, template_id)
-    merged = {**current["params"], **params}
+    stored = current["params"] if isinstance(current["params"], dict) else {}
+    base = dict(BUILTIN_PARAMS)
+    for spec in FIELDS:  # a bad stored value falls back to the default for that key
+        key = spec["key"]
+        if key in stored:
+            try:
+                _validate({**BUILTIN_PARAMS, key: stored[key]})
+                base[key] = stored[key]
+            except TemplateError:
+                pass
+    if isinstance(stored.get("model"), str) and stored["model"].strip():
+        base["model"] = stored["model"]
+    merged = {**base, **clean_input(FIELDS, params)}
     _validate(merged)
     updated_at = clock.stamp()
     conn.execute(

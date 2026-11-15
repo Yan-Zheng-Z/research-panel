@@ -727,3 +727,66 @@ export type DdNavPreview = {
   detected: { header_row: number; date: number; value: number } | null
   saved: DdNavColumns | null
 }
+
+// ---- 行业研究（第 5b 阶段） ----
+
+export type IndustryReportRow = IndustryReport
+export type ResearchKind = 'industry' | 'stock' | 'fund'
+
+export type ResearchPoint = {
+  id: string
+  title: string
+  status: 'grounded' | 'missing'
+  text: string | null
+  checks: NumberCheck[]
+  sources: number[]
+  missing: string | null
+  reason: string | null
+  consistency: { consistent: boolean; reason: string | null } | null
+}
+
+export type ResearchPart = { key: string; title: string; error: string | null; points: ResearchPoint[] }
+
+export type ResearchContent = {
+  summary: { title?: string | null; text: string; checks: NumberCheck[] } | null
+  summary_error: string | null
+  parts: ResearchPart[]
+  checklists: { materials: { point: string; text: string; note: string | null }[] }
+  consistency_done?: boolean
+  library_error?: string | null
+  library_refs?: Record<string, unknown>
+  verification?: { total?: number; verified?: number; unverified?: number; removed?: number } | null
+  usage?: { prompt_tokens?: number; completion_tokens?: number }
+}
+
+export type ResearchReportRecord = {
+  id: number
+  target_kind: ResearchKind
+  target: string
+  status: string
+  created_at: string
+  model: string | null
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  sources: DdSource[]
+  content: ResearchContent | null
+  error: string | null
+}
+
+export type ResearchStatus = {
+  state: 'idle' | 'running' | 'done' | 'error'
+  report_id: number | null
+  progress: string | null
+  error: string | null
+}
+
+export type ResearchEstimate = { used: number; cap: number; estimate: number; needs_confirm: boolean }
+
+export type ResearchDetail = {
+  subject: { name: string } & Record<string, unknown>
+  reports: DdReportRow[]
+  status: ResearchStatus
+  library: { items: number; ready: number } | null
+}
+
+export type ResearchStock = { instrument_id: number; code: string; name: string }

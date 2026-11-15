@@ -109,6 +109,18 @@ test('shows field error on 422', async () => {
   expect(await screen.findByText('不能超过 500 字')).toBeInTheDocument()
 })
 
+test('field error clears when the field is edited', async () => {
+  mocks.putError = { message: '不能超过 500 字', field: 'tone' }
+  const user = userEvent.setup()
+  renderPage()
+  const tone = await screen.findByLabelText('口吻')
+  await user.type(tone, '字')
+  await user.click(screen.getByRole('button', { name: /^保 ?存$/ }))
+  expect(await screen.findByText('不能超过 500 字')).toBeInTheDocument()
+  await user.type(tone, '再')
+  await waitFor(() => expect(screen.queryByText('不能超过 500 字')).toBeNull())
+})
+
 test('reset asks for confirmation', async () => {
   const user = userEvent.setup()
   renderPage()

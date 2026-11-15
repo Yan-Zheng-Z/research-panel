@@ -89,7 +89,14 @@ export function TemplatesPage() {
       onOk: () => reset.mutateAsync().catch(() => undefined),
     })
 
-  const setVal = (key: string, v: string | number | boolean | null) => setValues((p) => ({ ...p, [key]: v }))
+  const setVal = (key: string, v: string | number | boolean | null) => {
+    setValues((p) => ({ ...p, [key]: v }))
+    setErrors((p) => {
+      if (!(key in p)) return p
+      const { [key]: _drop, ...rest } = p
+      return rest
+    })
+  }
 
   if (list.isPending) return <Skeleton active style={{ padding: 16 }} />
   if (list.error)

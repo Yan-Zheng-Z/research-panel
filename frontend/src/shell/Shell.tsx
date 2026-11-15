@@ -164,7 +164,7 @@ export function Shell() {
               <Empty description="请先从档案页选择标的" />
             )
           ) : module === 'templates' ? (
-            <TemplatesPage />
+            <TemplatesPage key={currentWs} />
           ) : module === 'monitor' ? (
             <MonitorPage />
           ) : module === 'library' ? (

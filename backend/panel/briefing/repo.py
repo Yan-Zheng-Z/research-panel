@@ -190,7 +190,8 @@ def get_template(conn, template_id: str = BRIEFING_ID) -> dict:
     }
 
 
-def save_template(conn, params: dict, template_id: str = BRIEFING_ID) -> dict:
+def save_template(conn, params: dict, template_id: str = BRIEFING_ID,
+                  allow_model: bool = False) -> dict:
     """Merge ``params`` over the current template, validate, and persist."""
     current = get_template(conn, template_id)
     stored = current["params"] if isinstance(current["params"], dict) else {}
@@ -206,6 +207,8 @@ def save_template(conn, params: dict, template_id: str = BRIEFING_ID) -> dict:
     if isinstance(stored.get("model"), str) and stored["model"].strip():
         base["model"] = stored["model"]
     merged = {**base, **clean_input(FIELDS, params)}
+    if allow_model and "model" in params:
+        merged["model"] = params["model"]
     _validate(merged)
     updated_at = clock.stamp()
     conn.execute(

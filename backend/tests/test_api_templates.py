@@ -85,3 +85,16 @@ def test_briefing_template_endpoints_unchanged(client):
     reset = client.post("/api/templates/briefing/reset")
     assert reset.status_code == 200 and reset.json()["params"]["tone"] != "旧路由"
     assert client.put("/api/templates/briefing", json={"highlight_count": 9}).status_code == 422
+    # the old drawer route can still set / clear the model
+    m = client.put("/api/templates/briefing", json={"model": "deepseek-flash"})
+    assert m.status_code == 200 and m.json()["params"]["model"] == "deepseek-flash"
+    assert client.get("/api/templates/briefing").json()["params"]["model"] == "deepseek-flash"
+    bad = client.put("/api/templates/briefing", json={"model": "   "})
+    assert bad.status_code == 422 and bad.json()["field"] == "model"
+    cleared = client.put("/api/templates/briefing", json={"model": None})
+    assert cleared.status_code == 200 and cleared.json()["params"]["model"] is None
+    # the generic route leaves model read-only
+    client.put("/api/templates/briefing", json={"model": "deepseek-flash"})
+    g = client.put("/api/templates/item/briefing", json={"model": "other"})
+    assert g.status_code == 200
+    assert client.get("/api/templates/briefing").json()["params"]["model"] == "deepseek-flash"

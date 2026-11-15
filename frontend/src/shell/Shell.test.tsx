@@ -13,7 +13,7 @@ vi.mock('../api/client', () => ({
     }
     if (path === '/api/library/items') return { items: [] }
     if (path === '/api/library/status') return { state: 'idle', queue: 0, current: null, done: 0, failed: 0 }
-    if (path === '/api/watchlist' || path === '/api/positions') return []
+    if (path === '/api/watchlist' || path === '/api/positions' || path === '/api/templates') return []
     return {}
   }),
 }))
@@ -60,6 +60,13 @@ test('library module shows the library page, not a placeholder', async () => {
   renderShell()
   await userEvent.click(screen.getByRole('button', { name: '资料库' }))
   expect(await screen.findByPlaceholderText('搜索资料库')).toBeInTheDocument()
+  expect(screen.queryByText(/该功能将在/)).toBeNull()
+})
+
+test('templates module shows the templates page, not a placeholder', async () => {
+  renderShell()
+  await userEvent.click(screen.getByRole('button', { name: '模板' }))
+  expect(await screen.findByText('暂无模板')).toBeInTheDocument()
   expect(screen.queryByText(/该功能将在/)).toBeNull()
 })
 

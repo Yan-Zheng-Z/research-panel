@@ -88,3 +88,19 @@ def test_vectors_roundtrip_float32_512(conn):
     sub_ids, sub = repo.vectors(conn, "bge", [ids[1]])
     assert sub_ids == [ids[1]] and np.array_equal(sub[0], mat[1])
     assert repo.vectors(conn, "other")[0] == []
+
+
+def test_list_items_filters_by_dd_subject(conn):
+    from panel.dd import repo as dd
+    s1 = dd.create_subject(conn, kind="manager", name="甲管理人")["id"]
+    s2 = dd.create_subject(conn, kind="manager", name="乙管理人")["id"]
+    a, _ = _item(conn, "a", dd_subject_id=s1, dd_role="nav")
+    b, _ = _item(conn, "b", dd_subject_id=s2, dd_role="custody")
+    c, _ = _item(conn, "c")
+    assert repo.get_item(conn, a)["dd_subject_id"] == s1
+    assert repo.get_item(conn, a)["dd_role"] == "nav"
+    assert {i["id"] for i in repo.list_items(conn, dd_subject_ids=[s1])} == {a}
+    assert {i["id"] for i in repo.list_items(conn, dd_subject_ids=[s1, s2])} == {a, b}
+    assert {i["id"] for i in repo.list_items(conn, dd_subject_ids=[s2], dd_role="custody")} == {b}
+    assert repo.list_items(conn, dd_subject_ids=[s1], dd_role="custody") == []
+    assert {i["id"] for i in repo.list_items(conn)} == {a, b, c}

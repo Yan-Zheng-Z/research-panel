@@ -31,6 +31,9 @@ def _join_briefing_threads(timeout: float = 10.0) -> None:
     from panel.api import chat as chat_api
 
     chat_api.join_all(timeout)
+    from panel.dd import service as dd_service
+
+    dd_service.join_all(timeout)
     ingest.join_all(timeout)
     check.join_rebuild(timeout)
 

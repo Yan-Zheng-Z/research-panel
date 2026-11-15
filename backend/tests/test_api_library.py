@@ -305,3 +305,76 @@ def test_reprocess_pdfs_endpoint(client, monkeypatch):
     monkeypatch.setattr(ingest, "reprocess_pdfs", missing)
     r = client.post("/api/library/reprocess-pdfs")
     assert r.status_code == 503
+
+
+def _subject(ctx, name="甲管理人"):
+    from panel.dd import repo as dd
+    with ctx.lock:
+        return dd.create_subject(ctx.conn, kind="manager", name=name)["id"]
+
+
+def test_upload_with_dd_subject_and_role(client, ctx):
+    sid = _subject(ctx)
+    iid = _added(client, ctx, dd_subject_id=str(sid), dd_role="nav")
+    d = client.get(f"/api/library/items/{iid}").json()
+    assert d["dd_subject_id"] == sid and d["dd_role"] == "nav"
+    r = client.get("/api/library/items", params={"dd_subject_id": sid}).json()["items"]
+    assert [i["id"] for i in r] == [iid]
+    other = _subject(ctx, "乙管理人")
+    assert client.get("/api/library/items", params={"dd_subject_id": other}).json()["items"] == []
+    blank = _added(client, ctx, "空.txt", "另一份内容用于测试。".encode("utf-8"),
+                   dd_subject_id=str(sid), dd_role="")
+    assert client.get(f"/api/library/items/{blank}").json()["dd_role"] is None
+
+
+def test_upload_rejects_unknown_dd_role(client, ctx):
+    sid = _subject(ctx)
+    r = _upload(client, dd_subject_id=str(sid), dd_role="other")
+    assert r.status_code == 422 and r.json()["field"] == "dd_role"
+    r = _upload(client, dd_role="nav")  # role without subject
+    assert r.status_code == 422
+    assert client.get("/api/library/items").json()["items"] == []
+
+
+def test_upload_to_missing_dd_subject_404(client):
+    r = _upload(client, dd_subject_id="999", dd_role="nav")
+    assert r.status_code == 404 and r.json()["field"] == "dd_subject_id"
+
+
+def test_same_file_uploaded_again_gets_linked(client, ctx):
+    iid = _inst(ctx)
+    first = _added(client, ctx, instrument_id=str(iid))
+    s1, s2 = _subject(ctx), _subject(ctx, "乙管理人")
+    again = _upload(client, dd_subject_id=str(s1), dd_role="custody")
+    assert again.json() == {"item_id": first, "duplicate": True}
+    d = client.get(f"/api/library/items/{first}").json()
+    assert d["dd_subject_id"] == s1 and d["dd_role"] == "custody" and d["instrument_id"] == iid
+    _upload(client, dd_subject_id=str(s2), dd_role="nav")  # never overwrite a different link
+    d = client.get(f"/api/library/items/{first}").json()
+    assert d["dd_subject_id"] == s1 and d["dd_role"] == "custody"
+
+
+def test_search_filters_by_dd_subject(client, ctx):
+    sid = _subject(ctx)
+    inside = _added(client, ctx, dd_subject_id=str(sid), dd_role="nav")
+    outside = _added(client, ctx, name="另一份.txt", data=TEXT + "另一份补充：营业收入同比增长。".encode("utf-8"))
+    both = client.get("/api/library/search", params={"q": "营业收入"}).json()["chunks"]
+    assert {c["item_id"] for c in both} == {inside, outside}
+    r = client.get("/api/library/search", params={"q": "营业收入", "dd_subject_id": sid}).json()["chunks"]
+    assert r and {c["item_id"] for c in r} == {inside}
+
+
+def test_reupload_as_nav_sets_role_and_flags_other_subject(client, ctx):
+    s1, s2 = _subject(ctx), _subject(ctx, "乙管理人")
+    first = _upload(client, dd_subject_id=str(s1)).json()["item_id"]
+    assert client.get(f"/api/library/items/{first}").json()["dd_role"] is None
+    again = _upload(client, dd_subject_id=str(s1), dd_role="nav").json()
+    assert again == {"item_id": first, "duplicate": True}
+    assert client.get(f"/api/library/items/{first}").json()["dd_role"] == "nav"
+    plain = _upload(client, dd_subject_id=str(s1)).json()  # re-upload as plain keeps the role
+    assert plain == {"item_id": first, "duplicate": True}
+    assert client.get(f"/api/library/items/{first}").json()["dd_role"] == "nav"
+    other = _upload(client, dd_subject_id=str(s2), dd_role="custody").json()
+    assert other == {"item_id": first, "duplicate": True, "linked_elsewhere": True}
+    d = client.get(f"/api/library/items/{first}").json()
+    assert d["dd_subject_id"] == s1 and d["dd_role"] == "nav"

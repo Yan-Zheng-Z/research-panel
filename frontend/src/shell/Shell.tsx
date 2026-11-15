@@ -14,6 +14,7 @@ import { ArchivePage } from '../archive/ArchivePage'
 import { BriefingPage } from '../briefing/BriefingPage'
 import { MonitorPage } from '../monitor/MonitorPage'
 import { IndustryPage } from '../industry/IndustryPage'
+import { DdPage } from '../dd/DdPage'
 import { LibraryPage } from '../library/LibraryPage'
 import { useSelection } from '../state/selection'
 import { loadLayout, saveLayout, type Layout } from './layout'
@@ -44,6 +45,7 @@ export function Shell() {
   const { selected, select } = useSelection()
   const [module, setModuleRaw] = useState<ModuleId>('archive')
   const [archiveTab, setArchiveTab] = useState<string | undefined>()
+  const [ddSubject, setDdSubject] = useState<number | undefined>()
   const setModule = (m: ModuleId) => {
     setArchiveTab(undefined)
     setModuleRaw(m)
@@ -52,6 +54,12 @@ export function Shell() {
   // 与 WorkspaceSwitcher 共用缓存；切换工作空间时让设置页重新挂载，丢弃未保存的修改
   const workspaces = useQuery({ queryKey: ['workspaces'], queryFn: () => api<WorkspaceList>('/api/workspaces') })
   const currentWs = workspaces.data?.current ?? ''
+  // 尽调对象的 id 只在原工作空间有意义：切换后清掉选中项
+  const [ddWs, setDdWs] = useState(currentWs)
+  if (ddWs !== currentWs) {
+    setDdWs(currentWs)
+    if (ddWs) setDdSubject(undefined)
+  }
 
   const update = useCallback((patch: Partial<Layout>) => {
     setLayout((prev) => {
@@ -62,6 +70,10 @@ export function Shell() {
   }, [])
 
   const active = MODULES.find((m) => m.id === module)!
+  const openDd = (subjectId: number) => {
+    setDdSubject(subjectId)
+    setModuleRaw('dd')
+  }
   const openArchive = (inst: Instrument, tab: string) => {
     select(inst)
     setArchiveTab(tab)
@@ -93,7 +105,7 @@ export function Shell() {
             <SettingsPage key={currentWs} />
           ) : module === 'archive' ? (
             selected ? (
-              <ArchivePage tab={archiveTab} />
+              <ArchivePage tab={archiveTab} onOpenDd={openDd} />
             ) : (
               <div style={{ height: '100%', display: 'grid', placeItems: 'center' }}>
                 <Empty description="请在左侧选择一个标的" />
@@ -103,6 +115,8 @@ export function Shell() {
             <BriefingPage />
           ) : module === 'industry' ? (
             <IndustryPage />
+          ) : module === 'dd' ? (
+            <DdPage subjectId={ddSubject} onSelect={setDdSubject} />
           ) : module === 'monitor' ? (
             <MonitorPage />
           ) : module === 'library' ? (

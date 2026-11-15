@@ -9,7 +9,7 @@ from panel.clock import stamp
 _ITEM_COLS = (
     "kind", "title", "instrument_id", "industry", "doc_date", "source_url", "origin",
     "origin_ref", "sha256", "ext", "size", "text_source", "status", "error",
-    "ai_generated", "added_at", "indexed_at", "extracted_at",
+    "ai_generated", "added_at", "indexed_at", "extracted_at", "dd_subject_id", "dd_role",
 )
 _FACT_COLS = ("chunk_id", "metric", "value", "unit", "period", "subject", "quote", "page")
 
@@ -49,7 +49,7 @@ def get_item(conn, item_id: int) -> dict | None:
 
 def list_items(
     conn, *, instrument_id=None, kind=None, date_from=None, date_to=None,
-    q_title=None, limit=200,
+    q_title=None, dd_subject_ids=None, dd_role=None, limit=200,
 ) -> list[dict]:
     where, args = [], []
     if instrument_id is not None:
@@ -64,6 +64,12 @@ def list_items(
     if date_to:
         where.append("doc_date<=?")
         args.append(date_to)
+    if dd_subject_ids:
+        where.append(f"dd_subject_id IN ({','.join('?' * len(dd_subject_ids))})")
+        args += [int(x) for x in dd_subject_ids]
+    if dd_role:
+        where.append("dd_role=?")
+        args.append(dd_role)
     if q_title:
         esc = q_title.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         where.append("title LIKE ? ESCAPE '\\'")

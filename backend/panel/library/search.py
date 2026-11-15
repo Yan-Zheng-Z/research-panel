@@ -37,7 +37,8 @@ def _fts_phrase(text: str) -> str:
     return '"' + text.replace('"', '""') + '"'
 
 
-def _filters(instrument_id, industry, kinds, date_from, date_to) -> tuple[str, list]:
+def _filters(instrument_id, industry, kinds, date_from, date_to,
+             dd_subject_ids=None, exclude_dd_roles=None) -> tuple[str, list]:
     where = [f"i.{lib.searchable_clause()}", "i.status='indexed'"]
     args: list = []
     if instrument_id is not None:
@@ -55,6 +56,12 @@ def _filters(instrument_id, industry, kinds, date_from, date_to) -> tuple[str, l
     if date_to:
         where.append("i.doc_date<=?")
         args.append(date_to)
+    if dd_subject_ids:
+        where.append(f"i.dd_subject_id IN ({','.join('?' * len(dd_subject_ids))})")
+        args += [int(x) for x in dd_subject_ids]
+    if exclude_dd_roles:
+        where.append(f"(i.dd_role IS NULL OR i.dd_role NOT IN ({','.join('?' * len(exclude_dd_roles))}))")
+        args += list(exclude_dd_roles)
     return " AND ".join(where), args
 
 
@@ -130,14 +137,15 @@ def _keyword_path(conn, query, where, args) -> list[int]:
 
 def search(
     conn, query: str, *, instrument_id=None, industry=None, kinds=None, date_from=None,
-    date_to=None, model: str, limit=12, query_vec=None,
+    date_to=None, dd_subject_ids=None, exclude_dd_roles=None, model: str, limit=12, query_vec=None,
 ) -> dict:
     """-> {"facts": [...], "chunks": [...]}. ``query_vec`` must be computed outside the lock;
     if omitted it is embedded here (only do that when no lock is held)."""
     query = (query or "").strip()
     if not query:
         return {"facts": [], "chunks": []}
-    where, args = _filters(instrument_id, industry, kinds, date_from, date_to)
+    where, args = _filters(instrument_id, industry, kinds, date_from, date_to, dd_subject_ids,
+                          exclude_dd_roles)
     if query_vec is None:
         query_vec = embed.embed_query(query)
     paths = (_vector_path(conn, model, query_vec, where, args),
@@ -174,7 +182,7 @@ def search(
 def search_ctx(ctx, query: str, **filters) -> dict:
     """Embed the query outside the lock, then search under it. The entry point for the API
     and for chat context building. ``filters``: instrument_id, industry, kinds, date_from,
-    date_to, limit."""
+    date_to, dd_subject_ids, exclude_dd_roles, limit."""
     ctx.ensure_connection()
     with ctx.lock:
         model = index_model(ctx.conn)

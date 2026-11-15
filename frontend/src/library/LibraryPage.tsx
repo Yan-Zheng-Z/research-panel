@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Alert, Button, Empty, Input, Modal, Popconfirm, Progress, Select, Space, Table, Tag, Typography, message } from 'antd'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, apiBlob, apiUpload } from '../api/client'
-import type { Instrument, LibraryChunk, LibraryItem, LibrarySearchResult, LibraryStatus, PositionRow, WatchItem } from '../api/types'
+import type { DdSubject, Instrument, LibraryChunk, LibraryItem, LibrarySearchResult, LibraryStatus, PositionRow, WatchItem } from '../api/types'
 
 export const KIND_LABELS: Record<string, string> = {
   upload: '上传文件',
@@ -126,6 +126,7 @@ export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
   const instruments = useInstruments()
   const [instrumentId, setInstrumentId] = useState<number | undefined>()
   const [kind, setKind] = useState<string | undefined>()
+  const [ddSubjectId, setDdSubjectId] = useState<number | undefined>()
   const [industry, setIndustry] = useState('')
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
@@ -141,6 +142,7 @@ export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
     onOpenArchive,
     onError: (m) => setNotes([m]),
   })
+  const ddSubjects = useQuery({ queryKey: ['dd', 'subjects'], queryFn: () => api<DdSubject[]>('/api/dd/subjects'), retry: false })
   const names = useMemo(() => new Map(instruments.map((i) => [i.id, i.name])), [instruments])
 
   const status = useQuery({
@@ -169,18 +171,19 @@ export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
   const filters = new URLSearchParams()
   if (instrumentId != null) filters.set('instrument_id', String(instrumentId))
   if (kind) filters.set('kind', kind)
+  if (ddSubjectId != null) filters.set('dd_subject_id', String(ddSubjectId))
   if (dateFrom) filters.set('date_from', dateFrom)
   if (dateTo) filters.set('date_to', dateTo)
 
   const items = useQuery({
-    queryKey: ['library-items', instrumentId, kind, dateFrom, dateTo],
+    queryKey: ['library-items', instrumentId, kind, dateFrom, dateTo, ddSubjectId],
     queryFn: () => api<{ items: LibraryItem[] }>(`/api/library/items?${filters}`),
   })
   const searchParams = new URLSearchParams(filters)
   searchParams.set('q', query)
   if (industry.trim()) searchParams.set('industry', industry.trim())
   const search = useQuery({
-    queryKey: ['library-search', query, instrumentId, kind, dateFrom, dateTo, industry.trim()],
+    queryKey: ['library-search', query, instrumentId, kind, dateFrom, dateTo, industry.trim(), ddSubjectId],
     queryFn: () => api<LibrarySearchResult>(`/api/library/search?${searchParams}`),
     enabled: query.trim() !== '',
     retry: false,
@@ -306,6 +309,15 @@ export function LibraryPage({ pollMs = 2000, onOpenArchive }: Props) {
           value={instrumentId}
           onChange={setInstrumentId}
           options={instruments.map((i) => ({ value: i.id, label: `${i.name} ${i.code}` }))}
+        />
+ <Select
+          allowClear
+          placeholder="尽调对象"
+          aria-label="尽调对象"
+          style={{ width: 150 }}
+          value={ddSubjectId}
+          onChange={setDdSubjectId}
+          options={(Array.isArray(ddSubjects.data) ? ddSubjects.data : []).map((s) => ({ value: s.id, label: s.name }))}
         />
         <Select allowClear placeholder="类型" aria-label="类型" style={{ width: 120 }} value={kind} onChange={setKind} options={KIND_OPTIONS} />
         <Input aria-label="起始日期" type="date" style={{ width: 140 }} value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />

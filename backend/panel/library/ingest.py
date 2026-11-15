@@ -68,6 +68,26 @@ def _touch(conn, item_id: int, via: str) -> None:
     conn.commit()
 
 
+def _link_dd(conn, item_id: int, dd_subject_id, dd_role) -> bool:
+    """Attach an existing item to a due-diligence subject (or set/replace its role for the
+    same subject). Never moves an item off another subject; returns True in that case."""
+    if dd_subject_id is None:
+        return False
+    cur = conn.execute(
+        "UPDATE library_items SET dd_subject_id=?, dd_role=COALESCE(?, dd_role) "
+        "WHERE id=? AND (dd_subject_id IS NULL OR dd_subject_id=?)",
+        (dd_subject_id, dd_role, item_id, dd_subject_id))
+    conn.commit()
+    return cur.rowcount == 0
+
+
+def _dup(item_id: int, duplicate: bool, elsewhere: bool) -> dict:
+    out = {"item_id": item_id, "duplicate": duplicate}
+    if elsewhere:
+        out["linked_elsewhere"] = True
+    return out
+
+
 def _item_by_sha(conn, sha: str) -> int | None:
     row = conn.execute(
         "SELECT id FROM library_items WHERE sha256=? AND origin IN ('raw','document') "
@@ -126,6 +146,7 @@ def add_file(
     ctx, filename: str, data: bytes, *, instrument_id: int | None, industry: str | None = None,
     kind="upload", title: str | None = None, source_url: str | None = None,
     doc_date: str | None = None, expected_ws: str | None = None,
+    dd_subject_id: int | None = None, dd_role: str | None = None,
 ) -> dict:
     if len(data) > MAX_FILE_BYTES:
         raise ApiError(422, "文件过大（上限 50 MB）", field="file")
@@ -135,6 +156,9 @@ def add_file(
     ext = _ext(name) or "bin"
     meta = {"kind": kind, "industry": industry,
             "source_url": source_url, "doc_date": doc_date}
+    if dd_subject_id is not None:
+        meta["dd_subject_id"] = dd_subject_id
+        meta["dd_role"] = dd_role
     with ctx.lock:
         ws = ctx.workspace_id
         if expected_ws is not None and not _same(ctx, expected_ws):
@@ -142,11 +166,13 @@ def add_file(
         existing = _item_by_sha(ctx.conn, sha)
         if existing is not None:
             _touch(ctx.conn, existing, kind)
-            return {"item_id": existing, "duplicate": True}
+            elsewhere = _link_dd(ctx.conn, existing, dd_subject_id, dd_role)
+            return _dup(existing, True, elsewhere)
         doc = ctx.conn.execute(
             "SELECT id, instrument_id, title, filename FROM documents WHERE sha256=? "
             "ORDER BY id LIMIT 1", (sha,),
         ).fetchone()
+        elsewhere = False
         if doc is not None:
             item_id, created = lib.upsert_item(
                 ctx.conn, **meta,
@@ -155,10 +181,12 @@ def add_file(
                 origin="document", origin_ref=str(doc["id"]), sha256=sha,
                 ext=_ext(doc["filename"]) or ext, size=len(data),
             )
+            if not created:
+                elsewhere = _link_dd(ctx.conn, item_id, dd_subject_id, dd_role)
     if doc is not None:
         if created:
             _enqueue(ctx, ws, [item_id])
-        return {"item_id": item_id, "duplicate": not created}
+        return _dup(item_id, not created, elsewhere)
 
     path = lib.raw_path(_ws_dir(ctx, ws), sha, ext)  # file I/O stays outside the lock
     if not path.exists():
@@ -174,9 +202,11 @@ def add_file(
             origin="raw", origin_ref=sha,
             sha256=sha, ext=ext, size=len(data),
         )
+        if not created:
+            elsewhere = _link_dd(ctx.conn, item_id, dd_subject_id, dd_role)
     if created:
         _enqueue(ctx, ws, [item_id])
-    return {"item_id": item_id, "duplicate": not created}
+    return _dup(item_id, not created, elsewhere)
 
 
 def _web_settings(ctx) -> tuple[str, dict]:
@@ -190,7 +220,8 @@ def _web_settings(ctx) -> tuple[str, dict]:
 
 
 def add_url(ctx, url: str, *, instrument_id: int | None = None,
-            industry: str | None = None) -> dict:
+            industry: str | None = None, dd_subject_id: int | None = None,
+            dd_role: str | None = None) -> dict:
     """Fetch a web page (SSRF-checked, outside the lock) and add it as kind 'url'."""
     ws, settings = _web_settings(ctx)
     try:
@@ -203,13 +234,15 @@ def add_url(ctx, url: str, *, instrument_id: int | None = None,
         if not name.lower().endswith(".pdf"):
             name = "网页.pdf"
         return add_file(ctx, name, page["pdf"], instrument_id=instrument_id, industry=industry,
-                        kind="url", source_url=final, expected_ws=ws)
+                        kind="url", source_url=final, expected_ws=ws,
+                        dd_subject_id=dd_subject_id, dd_role=dd_role)
     title = (parse_mod.html_to_text(page["html"])[0] or "").strip()
     if not title:
         parts = urlsplit(final)
         title = (parts.hostname or "") + parts.path
     return add_file(ctx, "page.html", page["body"], instrument_id=instrument_id,
-                    industry=industry, kind="url", title=title[:200], source_url=final, expected_ws=ws)
+                    industry=industry, kind="url", title=title[:200], source_url=final, expected_ws=ws,
+                    dd_subject_id=dd_subject_id, dd_role=dd_role)
 
 
 def add_research(ctx, *, pdf_url: str, title: str, date: str,

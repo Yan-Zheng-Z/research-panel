@@ -50,9 +50,10 @@ function usePrice(inst: Instrument): Price {
   }
 }
 
-export function ArchiveHeader({ instrument }: { instrument: Instrument }) {
+export function ArchiveHeader({ instrument, onOpenDd }: { instrument: Instrument; onOpenDd?: (subjectId: number) => void }) {
   const qc = useQueryClient()
   const [busy, setBusy] = useState(false)
+  const [ddBusy, setDdBusy] = useState(false)
   const p = usePrice(instrument)
   const isStock = instrument.kind === 'stock'
   const profile = useBlock<Row[]>(instrument.id, 'profile', undefined, isStock)
@@ -85,6 +86,19 @@ export function ArchiveHeader({ instrument }: { instrument: Instrument }) {
     }
   }
 
+  async function openDiligence() {
+    setDdBusy(true)
+    try {
+      const s = await api<{ id: number }>('/api/dd/subjects', { method: 'POST', body: JSON.stringify({ kind: 'public', instrument_id: instrument.id }) })
+      void qc.invalidateQueries({ queryKey: ['dd', 'subjects'] })
+      onOpenDd?.(s.id)
+    } catch (e) {
+      void message.error(e instanceof ApiError ? e.message : '打开尽调失败')
+    } finally {
+      setDdBusy(false)
+    }
+  }
+
   return (
     <div style={{ marginBottom: 12 }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
@@ -98,7 +112,12 @@ export function ArchiveHeader({ instrument }: { instrument: Instrument }) {
         {p.estimate && <Tag color="orange">估算</Tag>}
         {p.navLabel && <span className="g-muted" style={{ fontSize: 12 }}>{p.navLabel}</span>}
         {p.asOf && <span className="g-muted" style={{ fontSize: 12 }}>更新于 {mdHm(p.asOf)}</span>}
-        <Button size="small" loading={busy} onClick={() => void refreshAll()} style={{ marginLeft: 'auto' }}>
+        {instrument.kind === 'fund' && (
+          <Button size="small" loading={ddBusy} onClick={() => void openDiligence()} style={{ marginLeft: 'auto' }}>
+            尽调
+          </Button>
+        )}
+        <Button size="small" loading={busy} onClick={() => void refreshAll()} style={instrument.kind === 'fund' ? undefined : { marginLeft: 'auto' }}>
           刷新全部
         </Button>
       </div>

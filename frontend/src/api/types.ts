@@ -629,3 +629,101 @@ export type ChatMessage = {
 }
 
 export type ArchiveEntry = { id: number; kind: string; ref: string; title: string; archived_at: string }
+
+export type DdKind = 'public' | 'manager' | 'product'
+export type DdNavColumns = { item_id: number; header_row: number; date: number; value: number }
+
+export type DdSubject = {
+  id: number
+  kind: DdKind
+  name: string
+  instrument_id: number | null
+  parent_id: number | null
+  benchmark: string | null
+  note: string | null
+  nav_columns: DdNavColumns | null
+  last_report_at: string | null
+}
+
+export type DdStatus = {
+  state: 'idle' | 'running' | 'done' | 'error'
+  report_id: number | null
+  progress: unknown
+  message: string | null
+}
+
+export type DdReportRow = { id: number; status: string; created_at: string; error: string | null }
+
+export type DdMaterial = LibraryItem & { dd_subject_id?: number | null; dd_role?: 'nav' | 'custody' | null }
+
+export type DdSubjectDetail = {
+  subject: DdSubject
+  children: DdSubject[]
+  materials: DdMaterial[]
+  reports: DdReportRow[]
+  status: DdStatus
+}
+
+export type DdSource = {
+  id: number
+  kind: string
+  title: string
+  time: string | null
+  text: string
+  url: string | null
+  fields: Record<string, string | number | null> | null
+}
+
+export type DdCheckpoint = {
+  id: string
+  title: string
+  status: 'grounded' | 'missing' | 'interview'
+  text: string | null
+  checks: NumberCheck[]
+  sources: number[]
+  missing: string | null
+  reason: string | null
+  questions: string[]
+  groups: { name: string; sources: number[] }[]
+  consistency: { consistent: boolean; reason: string | null } | null
+}
+
+export type DdPart = { key: string; title: string; error: string | null; checkpoints: DdCheckpoint[] }
+
+export type DdContent = {
+  summary: { text: string; checks: NumberCheck[] } | null
+  summary_error: string | null
+  parts: DdPart[]
+  checklists: {
+    materials: { checkpoint: string; text: string; note: string | null }[]
+    questions: { checkpoint: string; text: string }[]
+  }
+  consistency_done?: boolean
+  library_error?: string | null
+  library_refs?: Record<string, unknown>
+  verification?: unknown
+  usage?: { prompt_tokens?: number; completion_tokens?: number }
+}
+
+export type DdReport = {
+  id: number
+  subject_id: number
+  status: string
+  created_at: string
+  model: string | null
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  template?: unknown
+  sources: DdSource[]
+  content: DdContent | null
+  error: string | null
+}
+
+export type DdEstimate = { used: number; estimate: number; cap: number; confirm: boolean }
+
+export type DdNavPreview = {
+  item_id: number
+  rows: string[][]
+  detected: { header_row: number; date: number; value: number } | null
+  saved: DdNavColumns | null
+}

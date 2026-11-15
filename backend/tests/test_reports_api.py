@@ -161,4 +161,4 @@ def test_archive_area_lists_all_kinds(ctx, client):
         "midday": f"午报 {DAY}",
         "close": f"复盘 {DAY}",
     }
-    assert set(archive.KINDS) == {"briefing", "midday", "close", "weekly", "monthly"}
+    assert set(archive.KINDS) == {"briefing", "midday", "close", "weekly", "monthly", "dd"}

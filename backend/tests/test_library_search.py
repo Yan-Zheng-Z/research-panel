@@ -135,3 +135,33 @@ def test_keyword_path_splits_chinese_question_into_terms(conn):
 def test_keyword_terms_rules():
     terms = search._terms("贵州茅台，2025年三季度？毛利 x 的")
     assert terms == ["贵州茅台", "2025年三季度", "毛利"]
+
+
+def test_search_limits_to_dd_subject_ids(conn):
+    from panel.dd import repo as dd
+    s1 = dd.create_subject(conn, kind="manager", name="甲管理人")["id"]
+    s2 = dd.create_subject(conn, kind="manager", name="乙管理人")["id"]
+    a, _ = _add(conn, ["利润同比增长"], ref="1", dd_subject_id=s1)
+    b, _ = _add(conn, ["利润同比增长"], ref="2", dd_subject_id=s2)
+    c, _ = _add(conn, ["利润同比增长"], ref="3")
+
+    def got(**k):
+        return {x["item_id"] for x in search.search(conn, "利润同比", model=M, **k)["chunks"]}
+
+    assert got() == {a, b, c}
+    assert got(dd_subject_ids=[s1]) == {a}
+    assert got(dd_subject_ids=[s1, s2]) == {a, b}
+
+
+def test_search_excludes_dd_roles(conn):
+    a, _ = _add(conn, ["利润同比增长"], ref="1")
+    b, _ = _add(conn, ["利润同比增长"], ref="2", dd_role="nav")
+    c, _ = _add(conn, ["利润同比增长"], ref="3", dd_role="custody")
+    d, _ = _add(conn, ["利润同比增长"], ref="4", dd_role="other")
+
+    def got(**k):
+        return {x["item_id"] for x in search.search(conn, "利润同比", model=M, **k)["chunks"]}
+
+    assert got() == {a, b, c, d}
+    assert got(exclude_dd_roles=["nav", "custody"]) == {a, d}
+    assert got(exclude_dd_roles=[]) == {a, b, c, d}

@@ -327,3 +327,10 @@ def test_summary_source_wording_by_kind(ctx, monkeypatch):
     assert "只能使用这些结论里的内容" in fake.prompts[fake.scenes.index("industry_summary")]
     _, fake = _run(ctx, monkeypatch, gathered=_gathered("fund"))
     assert "只能使用这些结论和资料里的内容" in fake.prompts[fake.scenes.index("industry_summary")]
+
+
+def test_prose_source_references_become_citations():
+    # Real trial 2026-11-15: "资料2、3" and "CR4" were stripped as unverified numbers.
+    assert generate.normalize_refs("资料2、3为法律声明；资料20仅列风险；未给出CR4数值") == \
+        "[2][3]为法律声明；[20]仅列风险；未给出前四家集中度数值"
+    assert generate.normalize_refs("营收增长 20%[1]") == "营收增长 20%[1]"

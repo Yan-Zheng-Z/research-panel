@@ -103,7 +103,8 @@ def _part_messages(params: dict, title: str, points: list, by_point: dict, batch
         "资料里带〔F编号〕的数字，引用时只写〔F编号〕，不要自己改写数字。",
         "只输出 JSON 数组，不要输出其他文字，格式："
         '[{"id": "1-1", "status": "有依据" 或 "资料不足", '
-        '"text": "结论……[n]", "missing": "缺什么"}]。id 只写编号（如 1-1），每个要点一条。',
+        '"text": "结论……[n]", "missing": "缺什么"}]。id 只写编号（如 1-1），每个要点一条。'
+        '引用资料只写 [n]，不要在正文里写“资料3”这样的文字。',
     ]
     return _messages("【资料】\n" + guard.format_sources(batch) + "\n\n" + "\n".join(lines))
 
@@ -159,6 +160,18 @@ def _call_part(ctx, params, title, sent, gathered, *, model, usage, expected_ws)
 # ----------------------------------------------------------------------- points
 
 
+_PROSE_REF = re.compile(r"资料\s*(\d{1,3}(?:\s*[、,，和与及]\s*\d{1,3})*)")
+_CR = re.compile(r"CR\s*(\d{1,2})")
+_CN = "零一二三四五六七八九十"
+
+
+def normalize_refs(text: str) -> str:
+    """模型在正文里写"资料3""CR4"：前者改成出处 [3]，后者改成中文，免得被当成未核实数字删掉
+    （真实试用 2026-11-15）。"""
+    text = _PROSE_REF.sub(lambda m: "".join(f"[{n}]" for n in re.findall(r"\d+", m.group(1))), text)
+    return _CR.sub(lambda m: f"前{_CN[int(m.group(1))] if int(m.group(1)) <= 10 else m.group(1)}家集中度", text)
+
+
 class _Tally:
     def __init__(self):
         self.checks: list[dict] = []
@@ -167,7 +180,7 @@ class _Tally:
     def clean(self, text: str | None, by_id: dict) -> tuple[str | None, list[dict]]:
         if not text:
             return None, []
-        cleaned, checks, removed = clean.clean_text(text, by_id)
+        cleaned, checks, removed = clean.clean_text(normalize_refs(text), by_id)
         self.removed += removed
         cleaned = cleaned.strip()
         if not cleaned:

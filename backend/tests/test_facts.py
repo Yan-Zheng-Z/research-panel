@@ -130,3 +130,10 @@ def test_fill_separates_adjacent_placeholders():
     text, removed = facts.fill("分别为〔F103-1〕〔F103-2〕〔F103-3〕。", [_src()])
     assert removed == 0
     assert text == "分别为+10.55%[103]、+10.08%[103]、-1.68%[103]。"
+
+
+def test_fill_keeps_repeated_value_after_predicate():
+    # Real trial 2026-11-15: "当日涨跌幅与近1个月涨跌幅同为〔F1-1〕，" lost its number.
+    text, removed = facts.fill("领涨1为〔F103-1〕[103]；两者同为〔F103-1〕，", [_src()])
+    assert removed == 0
+    assert text == "领涨1为+10.55%[103]；两者同为+10.55%[103]，"

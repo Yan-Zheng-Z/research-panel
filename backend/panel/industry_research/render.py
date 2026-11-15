@@ -1,6 +1,5 @@
 """Plain-text version of an industry research report (for export and the archive area)."""
 
-from panel.ai import consistency
 from panel.dd import render as dd_render
 from panel.industry_research import framework, generate
 
@@ -51,7 +50,8 @@ def report_text(subject: dict, record: dict) -> tuple[str, list[dict]]:
         lines.append(CHECKLIST_TITLE)
         for entry in materials:
             pid = entry.get("point")
-            line = f"- 要点 {pid} {titles.get(pid, '')}：{entry.get('text') or ''}"
+            head = " ".join(x for x in ("要点", str(pid), titles.get(pid, "")) if x)
+            line = f"- {head}：{entry.get('text') or ''}"
             if entry.get("note"):
                 line += f"（{entry['note']}）"
             lines.append(line)

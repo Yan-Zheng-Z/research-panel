@@ -42,7 +42,7 @@ def test_report_text_sections_and_checklist():
     assert "【有依据】需求驱动：需求回暖。" in lines
     assert "建议去找的资料" in lines
     assert "- 要点 1-2 成本与价格传导：主要原材料价格走势（资料库中暂无该行业资料）" in lines
-    assert "- 要点 3-1 ：行业内主要公司营收" in lines
+    assert "- 要点 3-1：行业内主要公司营收" in lines
     assert cites == [{"id": 1, "title": "研报A", "time": "2026-11-01", "url": "http://x",
                       "item_id": 3, "page": 2}]
 

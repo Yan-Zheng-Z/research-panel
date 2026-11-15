@@ -239,3 +239,8 @@ def test_stale_running_shows_interrupted(ctx):
     assert service.status(ctx, "industry", "半导体") == {
         "state": "error", "report_id": rid, "progress": None, "error": "上次生成被中断"}
     assert service.status(ctx, "industry", "银行")["state"] == "idle"
+
+
+def test_estimate_unknown_kind_raises_value_error(ctx):
+    with pytest.raises(ValueError, match="对象类型无效"):
+        service.estimate(ctx, "bogus", "x")

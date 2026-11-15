@@ -48,7 +48,13 @@ def _estimate(kind: str, used: int, cap: int) -> dict:
             "needs_confirm": cap > 0 and used + est >= cap / 2}
 
 
+def _check_kind(kind: str) -> None:
+    if kind not in generate.ESTIMATE:
+        raise ValueError("对象类型无效")
+
+
 def estimate(ctx, kind: str, target: str) -> dict:
+    _check_kind(kind)
     ctx.ensure_connection()
     with ctx.lock:
         settings = settings_store.get_all(ctx.conn)
@@ -207,8 +213,7 @@ def generate_in_background(ctx, kind: str, target: str, *, confirmed: bool) -> i
     """Start one generation; ``None`` when one is already running for this target."""
     ctx.ensure_connection()
     target = str(target)
-    if kind not in generate.ESTIMATE:
-        raise ValueError("不支持的类型")
+    _check_kind(kind)
     with ctx.lock:
         workspace_id = ctx.workspace_id
         settings = settings_store.get_all(ctx.conn)

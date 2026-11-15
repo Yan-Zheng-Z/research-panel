@@ -132,6 +132,7 @@ def test_smoke_probes_phase3_endpoints(monkeypatch, capsys):
         "/api/briefings",
         "/api/templates/briefing",
         "/api/dd/subjects",
+        "/api/industry-research/industry-stocks?industry=测试",
     ]
     tokens = {headers.get("X-Panel-Token") for _, headers, _ in seen}
     assert len(tokens) == 1 and next(iter(tokens))
@@ -141,11 +142,13 @@ def test_smoke_probes_phase3_endpoints(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize(
-    "path", ["/api/briefings", "/api/templates/briefing", "/api/dd/subjects"]
+    "path",
+    ["/api/briefings", "/api/templates/briefing", "/api/dd/subjects",
+     "/api/industry-research/industry-stocks"],
 )
 def test_smoke_fails_when_phase3_probe_fails(monkeypatch, capsys, path):
     def fake_get(url, headers=None, timeout=None):
-        status = 500 if url.endswith(path) else 200
+        status = 500 if path in url else 200
         body = [] if url.endswith("/api/dd/subjects") else {}
         return httpx.Response(status, json=body, request=httpx.Request("GET", url))
 

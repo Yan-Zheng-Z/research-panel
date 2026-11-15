@@ -304,6 +304,16 @@ def smoke() -> int:
                         False,
                         "SMOKE FAIL: /api/dd/subjects returned a non-list body",
                     )
+                r = httpx.get(
+                    f"http://127.0.0.1:{backend.port}/api/industry-research/industry-stocks?industry=测试",
+                    headers={"X-Panel-Token": token},
+                    timeout=10,
+                )
+                if r.status_code != 200:
+                    return _smoke_report(
+                        False,
+                        f"SMOKE FAIL: /api/industry-research/industry-stocks returned {r.status_code}",
+                    )
                 return _smoke_report(True, "SMOKE OK")
             finally:
                 backend.stop()

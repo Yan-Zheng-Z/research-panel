@@ -5,7 +5,7 @@
 
 ## 0. 一句话状态
 
-第 1–4 阶段和 5a（资料库 + AI 工作区 + 导出）已合并到本地 `master`（5a 用户 2026-11-15 同意合并）。5a 合并前做过：整分支审查与修复、坏文件重试上限、一次真实界面试用（独立测试实例 + 真实 Key）及其发现的两处修复、一轮小修。第 5b 阶段拆成三块：① 基金尽调 → ② 行业研究 → ③ 模板管理。**① 基金尽调已在分支 `phase5b-dd` 完成**（11 个 Task + 整分支审查修复 + 界面走查修复，打包冒烟 `SMOKE OK`），**等用户同意后才合并 master**；新版程序在 `%LOCALAPPDATA%\Programs\ResearchPanel-new`，等用户从托盘退出后替换。② ③ 还没开始，各自先设计再计划。**没有远程、没有推送过**。
+第 1–4 阶段和 5a（资料库 + AI 工作区 + 导出）已合并到本地 `master`（5a 用户 2026-11-15 同意合并）。5a 合并前做过：整分支审查与修复、坏文件重试上限、一次真实界面试用（独立测试实例 + 真实 Key）及其发现的两处修复、一轮小修。第 5b 阶段拆成三块：① 基金尽调 → ② 行业研究 → ③ 模板管理。**① 基金尽调已完成并合并 master**（用户 2026-11-15 试用新版后同意合并，合并提交 `b5a95a2`）；新版程序已替换到 `%LOCALAPPDATA%\Programs\ResearchPanel`，上一版保留为 `ResearchPanel-old`，更早一版为 `ResearchPanel-old-1112`。② ③ 还没开始，各自先设计再计划。**没有远程、没有推送过**。
 
 ## 1. 项目是什么
 
@@ -22,9 +22,9 @@ Windows 桌面应用“投研面板”，给用户个人投资 + 券商研究员
 | 2 | 标的档案（股票 / 基金 / ETF，含盘中行情、分时、K 线、财务、新闻公告研报、笔记） | ✅ 已完成，已合并 master（合并提交 `37f412f`） | `docs/superpowers/plans/2026-10-30-phase2-archive.md` | `docs/superpowers/phase2-decisions.md`（P1–P14） |
 | 2b | K 线 MACD + 5/15/30/60 分钟周期 | ✅ 已并入第 3 阶段 Task 9–10 并完成，不单独执行 | `docs/superpowers/plans/2026-10-30-phase2b-macd-minute-kline.md` | — |
 | 3 | 每日晨报 + DeepSeek 调用层 + 防幻觉 + token 控制 + MACD + 数字快照历史 | ✅ **已完成并合并 master**；整分支审查与修复完成；打包 smoke 已验证 `SMOKE OK` | `docs/superpowers/plans/2026-10-30-phase3-briefing.md`（12 个 Task） | `docs/superpowers/phase3-decisions.md`（Q1–Q24） |
-| 4 | 监控（组合曲线、行业敞口、提醒、周报/月报）、基金筛选与对比、行业页 | ✅ 14 个 Task 完成，整分支审查修复 `aa3b498`；**未合并 master** | `docs/superpowers/plans/2026-11-10-phase4-monitor.md` | `docs/superpowers/phase3-decisions.md`（Q63–Q90） |
+| 4 | 监控（组合曲线、行业敞口、提醒、周报/月报）、基金筛选与对比、行业页 | ✅ 14 个 Task 完成，整分支审查修复 `aa3b498`；已合并 master | `docs/superpowers/plans/2026-11-10-phase4-monitor.md` | `docs/superpowers/phase3-decisions.md`（Q63–Q90） |
 | 5a | 资料库（上传 / 网址 / 研报入库、解析、本地 OCR、切块、本地向量 + 关键词混合检索、关键数字抽取、检查与重建）、AI 侧栏对话（逐字显示、出处跳转、只留核实数字）、Word / PDF 导出 | ✅ 14 个 Task + 整分支审查修复 + 试用修复 + 小修完成，**已合并 master**（2026-11-15） | `docs/superpowers/plans/2026-11-11-phase5a-library-workspace.md` | `docs/superpowers/phase3-decisions.md`（Q91–Q127）；设计 `docs/superpowers/specs/2026-11-11-phase5a-library-workspace-design.md`（L1–L11） |
-| 5b-① | 基金尽调（公募 + 私募管理人 / 产品，五部分 16 个检查点、三种状态、两张清单、版本、归档、导出） | ✅ 11 个 Task + 整分支审查修复 + 走查修复完成，分支 `phase5b-dd`，**未合并 master** | `docs/superpowers/plans/2026-11-15-phase5b-fund-dd.md` | `docs/superpowers/phase3-decisions.md`（Q128–Q156）；设计 `docs/superpowers/specs/2026-11-15-phase5b-fund-dd-design.md`（U1–U8、B1–B12） |
+| 5b-① | 基金尽调（公募 + 私募管理人 / 产品，五部分 16 个检查点、三种状态、两张清单、版本、归档、导出） | ✅ 11 个 Task + 整分支审查修复 + 走查修复完成，已合并 master（`b5a95a2`） | `docs/superpowers/plans/2026-11-15-phase5b-fund-dd.md` | `docs/superpowers/phase3-decisions.md`（Q128–Q156）；设计 `docs/superpowers/specs/2026-11-15-phase5b-fund-dd-design.md`（U1–U8、B1–B12） |
 | 5b-②③ | 行业研究、模板管理 | 未开始 | — | — |
 
 ## 3. 当前 git 状态

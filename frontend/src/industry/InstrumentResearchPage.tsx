@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Alert, Button, Select, Spin, Table } from 'antd'
 import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { api } from '../api/client'
-import type { Instrument } from '../api/types'
+import type { Instrument, ResearchDetail } from '../api/types'
 import { mdHm } from '../format'
 import { ResearchReport } from './ResearchReport'
 
@@ -14,6 +14,7 @@ type StockIndustry = {
   source_name?: string | null
   candidates?: string[]
   names?: string[]
+  names_error?: string | null
 }
 
 type FundStock = { code: string; name: string; weight_pct: number }
@@ -62,7 +63,7 @@ function StockPart({ instrument, q }: { instrument: Instrument; q: UseQueryResul
   if (q.isPending || (q.isFetching && !q.data)) {
     return (
       <div className="g-muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Spin size="small" /> 正在确定所属行业
+        <Spin size="small" /> 正在确定所属行业（首次约需半分钟）
       </div>
     )
   }
@@ -109,9 +110,12 @@ function StockPart({ instrument, q }: { instrument: Instrument; q: UseQueryResul
               </Button>
             </>
           ) : (
-            <Button size="small" onClick={() => setEditing(true)}>
-              改选
-            </Button>
+            <>
+              <Button size="small" disabled={names.length === 0} onClick={() => setEditing(true)}>
+                改选
+              </Button>
+              {names.length === 0 && <span className="g-muted">行业列表暂时取不到，稍后可改选</span>}
+            </>
           )}
         </div>
       ) : (
@@ -130,12 +134,14 @@ function FundPart({ instrument }: { instrument: Instrument }) {
     queryKey: ['industry-research', 'fund-industries', instrument.id],
     queryFn: () => api<FundBlock>(`/api/industry-research/fund-industries?instrument_id=${instrument.id}`),
     retry: false,
+    staleTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
   })
   const b = q.data
   if (q.isPending || (q.isFetching && !q.data) || b?.status === 'loading') {
     return (
       <div className="g-muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Spin size="small" /> 正在分析重仓行业
+        <Spin size="small" /> 正在分析重仓行业（首次可能需要一两分钟）
       </div>
     )
   }
@@ -189,8 +195,16 @@ export function InstrumentResearchPage({ instrument }: { instrument: Instrument 
     queryFn: () => api<StockIndustry>(`/api/industry-research/stock-industry?instrument_id=${instrument.id}`),
     enabled: kind === 'stock',
     retry: false,
+    staleTime: 5 * 60 * 1000,
+    refetchOnWindowFocus: false,
   })
   const showReport = kind === 'fund' || !!stockQ.data?.industry
+  const detailQ = useQuery({
+    queryKey: ['industry-research', 'detail', 'stock', String(instrument.id)],
+    queryFn: () => api<ResearchDetail>(`/api/industry-research/detail?kind=stock&target=${encodeURIComponent(String(instrument.id))}`),
+    enabled: kind === 'stock' && !!stockQ.data?.industry,
+  })
+  const lib = kind === 'stock' ? detailQ.data?.library : null
   return (
     <div style={{ padding: 16, height: '100%', overflow: 'auto', boxSizing: 'border-box' }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, marginBottom: 12 }}>
@@ -201,6 +215,12 @@ export function InstrumentResearchPage({ instrument }: { instrument: Instrument 
       <div style={{ marginBottom: 16 }}>
         {kind === 'stock' ? <StockPart instrument={instrument} q={stockQ} /> : <FundPart instrument={instrument} />}
       </div>
+      {showReport && lib && (
+        <div className="g-muted" style={{ fontSize: 12, marginBottom: 8 }}>
+          资料库中该行业资料 {lib.items} 份，其中可用 {lib.ready} 份
+          {lib.ready === 0 && '。先到行业页把该行业的研报加入资料库，再生成'}
+        </div>
+      )}
       {showReport && <ResearchReport kind={kind} target={String(instrument.id)} title={`${instrument.name} 行业研究`} />}
     </div>
   )

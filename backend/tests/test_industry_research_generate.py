@@ -229,6 +229,17 @@ def test_no_grounded_summary_without_model_call(ctx, monkeypatch):
     assert content["usage"]["calls"] == 4
 
 
+def test_library_error_summary_text(ctx, monkeypatch):
+    def all_missing(prompt):
+        return [{"id": pid, "status": "资料不足", "missing": "缺资料"} for pid in _ids(prompt)]
+
+    g = _gathered()
+    g.library_error = "资料库检索不可用"
+    content, _ = _run(ctx, monkeypatch, gathered=g, parts={k: all_missing for k, _ in framework.PARTS})
+    assert content["summary"]["text"] == generate.LIBRARY_DOWN_SUMMARY
+    assert content["library_error"] == "资料库检索不可用"
+
+
 def test_summary_skips_review_flagged_conclusions(ctx, monkeypatch):
     review = [{"index": 1, "consistent": False, "reason": "夸大"}]
     content, fake = _run(ctx, monkeypatch, review=review)

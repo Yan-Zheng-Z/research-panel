@@ -99,6 +99,7 @@ def test_stock_profile_failure_is_recorded(calls, monkeypatch):
         raise RuntimeError("x")
 
     monkeypatch.setattr(sources.akshare_stock, "fetch_profile", boom)
+    monkeypatch.setattr(sources.search, "search_ctx", lambda ctx, q, **f: {"chunks": []})
     g = sources.gather(_Ctx(), "stock", "7", PARAMS, today=TODAY, resolved={"industry": "白酒"})
     assert g.errors["1-4"] == ["公司资料"]
 
@@ -144,7 +145,7 @@ def test_library_failure_is_recorded_not_raised(calls, monkeypatch):
     g = sources.gather(_Ctx(), "industry", "半导体", PARAMS, today=TODAY)
     assert g.library_error == "资料库检索不可用"
     assert len(n) == 1
-    assert g.notes == {}
+    assert g.notes["1-1"] == "资料库检索不可用" and "4-3" not in g.notes
     assert g.by_point["4-3"]
 
 
@@ -167,5 +168,26 @@ def test_market_errors_attach_to_market_point(calls, monkeypatch):
     monkeypatch.setattr(sources.akshare_stock, "fetch_profile", boom)
     g = sources.gather(_Ctx(), "stock", "7", PARAMS, today=TODAY, resolved={"industry": "白酒"})
     assert g.errors["4-3"] == ["板块表现", "研报热度"]
-    assert g.errors["1-4"] == ["公司资料"]
-    assert set(g.errors) == {"4-3", "1-4"}
+    assert "1-4" not in g.errors and g.notes["1-4"] == "公司资料暂时取不到"
+    assert set(g.errors) == {"4-3"}
+
+
+def test_library_failure_notes_every_non_market_point(calls, monkeypatch):
+    monkeypatch.setattr(sources.search, "search_ctx",
+                        lambda ctx, q, **f: (_ for _ in ()).throw(RuntimeError("no model")))
+    g = sources.gather(_Ctx(), "industry", "半导体", PARAMS, today=TODAY)
+    for pid, ids in g.by_point.items():
+        if pid == "4-3":
+            assert pid not in g.notes
+        else:
+            assert ids == [] and g.notes[pid] == "资料库检索不可用"
+
+
+def test_profile_failure_with_library_hits_is_a_note(calls, monkeypatch):
+    def boom(code):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(sources.akshare_stock, "fetch_profile", boom)
+    g = sources.gather(_Ctx(), "stock", "7", PARAMS, today=TODAY, resolved={"industry": "白酒"})
+    assert "1-4" not in g.errors
+    assert g.by_point["1-4"] and g.notes["1-4"] == "公司资料暂时取不到"

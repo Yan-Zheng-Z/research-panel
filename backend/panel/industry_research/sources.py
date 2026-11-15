@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 CHUNKS_PER_POINT = 3
 LIBRARY_ERROR = "资料库检索不可用"
 NOTE_NO_LIBRARY = "资料库中暂无该行业资料"
+NOTE_PROFILE_MISSING = "公司资料暂时取不到"
 PROFILE_NAME = "公司资料"
 MISSING_TARGET = "标的不存在"
 
@@ -167,11 +168,9 @@ def gather(ctx, kind: str, target: str, params: dict, *, today: date,
                     g.errors[p.id] = list(merrors)
                 g.by_point[p.id] = ids
                 continue
-            if p.id == "1-4":
-                if profile is not None:
-                    ids.append(add(_copy(profile)))
-                else:
-                    g.errors[p.id] = [PROFILE_NAME]
+            profile_missing = p.id == "1-4" and kind == "stock" and profile is None
+            if p.id == "1-4" and profile is not None:
+                ids.append(add(_copy(profile)))
             searched = False
             if use_library and g.library_error is None:
                 chunks = search_once(p.query, industry=name)
@@ -189,8 +188,15 @@ def gather(ctx, kind: str, target: str, params: dict, *, today: date,
                         g.library_refs[sid] = {"item_id": ch["item_id"], "page": page}
                     if sid not in ids:
                         ids.append(sid)
+            if profile_missing:
+                if any(i in g.library_refs for i in ids):
+                    g.notes[p.id] = NOTE_PROFILE_MISSING
+                else:
+                    g.errors[p.id] = [PROFILE_NAME]
             g.by_point[p.id] = ids
-            if searched and not ids:
+            if g.library_error is not None and not ids:
+                g.notes[p.id] = LIBRARY_ERROR
+            elif searched and not ids:
                 g.notes[p.id] = NOTE_NO_LIBRARY
 
     if kind == "fund":

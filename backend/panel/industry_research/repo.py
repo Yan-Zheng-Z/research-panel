@@ -110,7 +110,7 @@ def set_stock_industry(conn, code: str, industry: str, origin: str,
 
 def stocks_for_industry(conn, industry: str) -> list[dict]:
     rows = conn.execute(
-        "SELECT i.id AS instrument_id, i.code AS code, i.name AS name"
+        "SELECT DISTINCT i.id AS instrument_id, i.code AS code, i.name AS name"
         " FROM stock_industries s JOIN instruments i ON i.code=s.code AND i.kind='stock'"
         " WHERE s.industry=? ORDER BY i.code",
         (industry,),

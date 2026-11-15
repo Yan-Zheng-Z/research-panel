@@ -172,6 +172,22 @@ def test_stock_industry_names_unavailable_is_error_block(client, ctx, monkeypatc
     assert r.json()["error"] == "数据源不可用"
 
 
+def test_stock_industry_remembered_survives_names_failure(client, ctx, monkeypatch):
+    def boom(c):
+        raise DataUnavailable("同花顺行业", "数据源不可用")
+
+    monkeypatch.setattr(api.industry_service, "industry_names", boom)
+    iid = _inst(ctx)
+    with ctx.lock:
+        repo.set_stock_industry(ctx.conn, "600519", "白酒", "user")
+    r = client.get("/api/industry-research/stock-industry", params={"instrument_id": iid})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["industry"] == "白酒" and body["origin"] == "user"
+    assert body["names"] == [] and body["names_error"] == "数据源不可用"
+    assert "status" not in body
+
+
 def test_industry_name_with_slash(client):
     d = client.get("/api/industry-research/detail",
                    params={"kind": "industry", "target": "电子/半导体"})

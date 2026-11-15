@@ -36,7 +36,8 @@ SUMMARY_BUDGET = 8000
 SUMMARY_MAX_TOKENS = 800
 ESTIMATE = {"industry": 91800, "stock": 91800, "fund": 75300}  # Q167
 NO_GROUNDED_SUMMARY = "资料库中该行业的资料不足，本报告主要列出建议去找的资料。"
-PART_FAILED = "本部分生成失败，可重新生成"
+LIBRARY_DOWN_SUMMARY = "资料库检索暂时不可用，本报告未能使用资料库资料。"
+PART_FAILED ="本部分生成失败，可重新生成"
 NO_RESULT = "模型未给出有效结论"
 NO_CITATION = "没有可核对的出处"
 FETCH_ERROR = "数据暂时取不到："
@@ -384,7 +385,8 @@ def run(ctx, gathered, template: dict, *, model=None, expected_ws=None, on_progr
     if fatal is not None:
         summary_error = fatal
     elif not usable:
-        summary = {"title": SUMMARY_TITLES[kind], "text": NO_GROUNDED_SUMMARY, "checks": []}
+        text = LIBRARY_DOWN_SUMMARY if gathered.library_error else NO_GROUNDED_SUMMARY
+        summary = {"title": SUMMARY_TITLES[kind], "text": text, "checks": []}
     else:
         _progress(on_progress, "摘要")
         try:

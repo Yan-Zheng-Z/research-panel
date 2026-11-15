@@ -92,6 +92,9 @@ function ReportBody({ report }: { report: ResearchReportRecord }) {
   const v = content.verification
   return (
     <div>
+      {content.library_error && (
+        <Alert type="warning" showIcon style={{ marginBottom: 8 }} title={`资料库检索暂时不可用：${content.library_error}`} />
+      )}
       <section style={{ marginBottom: 12, padding: 12, border: '1px solid rgba(127,127,127,.24)', borderRadius: 8 }}>
         <h4 style={{ margin: '0 0 4px' }}>{content.summary?.title || '摘要'}</h4>
         {content.summary ? (

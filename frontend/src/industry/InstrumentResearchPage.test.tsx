@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   calls: [] as { path: string; method: string; body?: Record<string, unknown> }[],
   stock: {} as Record<string, unknown>,
   fund: {} as Record<string, unknown>,
+  library: null as { items: number; ready: number } | null,
 }))
 
 vi.mock('./ResearchReport', () => ({
@@ -28,6 +29,7 @@ vi.mock('../api/client', () => ({
       return mocks.stock
     }
     if (path.startsWith('/api/industry-research/fund-industries')) return mocks.fund
+    if (path.startsWith('/api/industry-research/detail')) return { library: mocks.library }
     return {}
   }),
 }))
@@ -46,6 +48,7 @@ function view(inst: Instrument) {
 
 beforeEach(() => {
   mocks.calls.length = 0
+  mocks.library = null
 })
 
 test('stock shows matched industry and can change it', async () => {
@@ -88,4 +91,21 @@ test('fund shows heavy industries table', async () => {
   expect(screen.getByText('贵州茅台（8.10%）、五粮液（4.40%）')).toBeInTheDocument()
   expect(screen.getByText(/未识别行业的股票：宁德时代（3.20%）/)).toBeInTheDocument()
   expect(screen.getByText('报告:fund:2')).toBeInTheDocument()
+})
+
+test('stock keeps the report when the industry list is unavailable', async () => {
+  mocks.stock = { industry: '白酒', origin: 'user', source_name: null, candidates: [], names: [], names_error: '数据源不可用' }
+  view(stock)
+  expect(await screen.findByText(/所属行业：白酒（来源：手选）/)).toBeInTheDocument()
+  expect(screen.getByText('报告:stock:1')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /改\s*选/ })).toBeDisabled()
+  expect(screen.getByText('行业列表暂时取不到，稍后可改选')).toBeInTheDocument()
+})
+
+test('stock shows library counts and a hint when nothing is usable', async () => {
+  mocks.stock = { industry: '白酒', origin: 'report', source_name: '研报', candidates: [], names: ['白酒'] }
+  mocks.library = { items: 2, ready: 0 }
+  view(stock)
+  expect(await screen.findByText(/资料库中该行业资料 2 份，其中可用 0 份/)).toBeInTheDocument()
+  expect(screen.getByText(/先到行业页把该行业的研报加入资料库，再生成/)).toBeInTheDocument()
 })

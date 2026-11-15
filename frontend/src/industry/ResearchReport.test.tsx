@@ -161,3 +161,19 @@ test('adds latest five reports skipping saved ones', async () => {
   expect(posts.map((c) => c.body?.pdf_url)).toEqual(['http://x/7.pdf', 'http://x/5.pdf', 'http://x/4.pdf', 'http://x/3.pdf'])
   expect(posts[0].body).toEqual({ pdf_url: 'http://x/7.pdf', title: '研报7', date: '2026-11-07', industry: '半导体' })
 })
+
+test('shows a warning when the library search failed', async () => {
+  const r = record([{ key: 'p1', title: '第一部分', error: null, points: [pt({})] }])
+  ;(r.content as Record<string, unknown>).library_error = '资料库检索不可用'
+  mocks.record = r
+  renderView()
+  expect(await screen.findByText('资料库检索暂时不可用：资料库检索不可用')).toBeInTheDocument()
+})
+
+test('disables adding reports when none has a pdf', async () => {
+  const rows = [{ date: '2026-11-01', title: '研报1', industry: '半导体', org: 'X', rating: '', info_code: 'c1', pdf_url: '' }]
+  wrap(<IndustryResearchCard name="半导体" reports={rows} />)
+  const btn = await screen.findByRole('button', { name: '把最近 5 篇研报加入资料库' })
+  expect(btn).toBeDisabled()
+  expect(screen.getByText('该行业近 30 天没有可加入的研报')).toBeInTheDocument()
+})

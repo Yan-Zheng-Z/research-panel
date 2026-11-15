@@ -173,10 +173,17 @@ def export_report(rid: int, body: ExportBody, request: Request):
 def get_stock_industry(instrument_id: int, request: Request):
     ctx = request.app.state.ctx
     inst = _instrument(ctx, instrument_id, "stock")
+    ctx.ensure_connection()
+    with ctx.lock:
+        remembered = repo.get_stock_industry(ctx.conn, inst["code"])
     try:
         names = industry_service.industry_names(ctx)
     except DataUnavailable as e:
-        return _error_block(e.source, e.reason, e.last_success_at)
+        if remembered is None:
+            return _error_block(e.source, e.reason, e.last_success_at)
+        return {"industry": remembered["industry"], "origin": remembered["origin"],
+                "source_name": remembered["source_name"], "candidates": [],
+                "names": [], "names_error": e.reason}
     return {**resolve.stock_industry(ctx, inst["code"], names=names), "names": names}
 
 

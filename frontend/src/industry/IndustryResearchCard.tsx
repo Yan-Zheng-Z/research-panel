@@ -24,6 +24,7 @@ export function IndustryResearchCard({ name, reports, onOpenStock }: Props) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
   const lib = detail.data?.library
+  const hasPdf = reports.some((r) => r.pdf_url)
 
   const addLatest = async () => {
     setBusy(true)
@@ -67,9 +68,14 @@ export function IndustryResearchCard({ name, reports, onOpenStock }: Props) {
         <span className="g-muted" style={{ fontSize: 12 }}>
           {lib ? `资料库已有 ${lib.items} 篇该行业资料（已索引 ${lib.ready} 篇）` : '资料库暂无该行业资料'}
         </span>
-        <Button size="small" loading={busy} disabled={busy} onClick={() => void addLatest()}>
+        <Button size="small" loading={busy} disabled={busy || !hasPdf} onClick={() => void addLatest()}>
           把最近 5 篇研报加入资料库
         </Button>
+        {!hasPdf && (
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            该行业近 30 天没有可加入的研报
+          </Typography.Text>
+        )}
         {msg && (
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {msg}

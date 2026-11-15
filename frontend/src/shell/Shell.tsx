@@ -1,6 +1,6 @@
-import { Empty } from 'antd'
+import { Empty, message } from 'antd'
 import { useCallback, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { Instrument, ResearchStock, WorkspaceList } from '../api/types'
 import { IconRail } from './IconRail'
@@ -38,6 +38,17 @@ function Splitter({ onDrag }: { onDrag: (dx: number) => void }) {
       className="g-split"
     />
   )
+}
+
+/** 归档区“打开”股票 / 基金行业研究：找到标的、仍在加载或已不在列表（后者两种都要给提示） */
+export function resolveResearchInstrument(
+  instruments: Instrument[],
+  loading: boolean,
+  target: string,
+): { inst: Instrument } | { notice: 'loading' | 'missing' } {
+  const inst = instruments.find((i) => String(i.id) === target)
+  if (inst) return { inst }
+  return { notice: loading ? 'loading' : 'missing' }
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
@@ -78,6 +89,7 @@ export function Shell() {
 
   const active = MODULES.find((m) => m.id === module)
   const instruments = useInstruments()
+  const qc = useQueryClient()
   const openDd = (subjectId: number) => {
     setDdSubject(subjectId)
     setModuleRaw('dd')
@@ -95,8 +107,11 @@ export function Shell() {
       setModuleRaw('industry')
       return
     }
-    const inst = instruments.find((i) => String(i.id) === target)
-    if (inst) openIndustryResearch(inst)
+    const loading = ['watchlist', 'positions'].some((k) => qc.getQueryState([k])?.status === 'pending')
+    const r = resolveResearchInstrument(instruments, loading, target)
+    if ('inst' in r) openIndustryResearch(r.inst)
+    else if (r.notice === 'loading') void message.info('正在加载标的列表，请稍后再试')
+    else void message.warning('该标的已不在关注 / 持仓列表，无法打开；可在归档区点“查看”阅读报告')
   }
   const openArchive = (inst: Instrument, tab: string) => {
     select(inst)

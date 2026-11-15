@@ -62,3 +62,11 @@ test('library module shows the library page, not a placeholder', async () => {
   expect(await screen.findByPlaceholderText('搜索资料库')).toBeInTheDocument()
   expect(screen.queryByText(/该功能将在/)).toBeNull()
 })
+
+test('resolveResearchInstrument reports missing and loading instead of silently failing', async () => {
+  const { resolveResearchInstrument } = await import('./Shell')
+  const inst = { id: 1, kind: 'stock' as const, code: '600519', name: '贵州茅台', exchange: 'SH' }
+  expect(resolveResearchInstrument([inst], false, '1')).toEqual({ inst })
+  expect(resolveResearchInstrument([inst], false, '9')).toEqual({ notice: 'missing' })
+  expect(resolveResearchInstrument([], true, '9')).toEqual({ notice: 'loading' })
+})

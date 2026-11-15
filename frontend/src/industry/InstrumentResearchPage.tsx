@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Alert, Button, Select, Spin, Table } from 'antd'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { Instrument } from '../api/types'
 import { mdHm } from '../format'
@@ -33,14 +33,9 @@ const ORIGIN: Record<string, string> = { report: '研报', profile: '公司资�
 const pct = (v: number | null | undefined) => (v == null || !Number.isFinite(v) ? '—' : `${v.toFixed(2)}%`)
 const stockText = (s: FundStock) => `${s.name}（${pct(s.weight_pct)}）`
 
-function StockPart({ instrument }: { instrument: Instrument }) {
+function StockPart({ instrument, q }: { instrument: Instrument; q: UseQueryResult<StockIndustry> }) {
   const qc = useQueryClient()
   const key = ['industry-research', 'stock-industry', instrument.id]
-  const q = useQuery({
-    queryKey: key,
-    queryFn: () => api<StockIndustry>(`/api/industry-research/stock-industry?instrument_id=${instrument.id}`),
-    retry: false,
-  })
   const [saving, setSaving] = useState(false)
   const [editing, setEditing] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -64,7 +59,7 @@ function StockPart({ instrument }: { instrument: Instrument }) {
     }
   }
 
-  if (q.isPending || q.isFetching) {
+  if (q.isPending || (q.isFetching && !q.data)) {
     return (
       <div className="g-muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <Spin size="small" /> 正在确定所属行业
@@ -107,7 +102,12 @@ function StockPart({ instrument }: { instrument: Instrument }) {
             所属行业：{d.industry}（来源：{(d.origin && ORIGIN[d.origin]) ?? '未知'}）
           </span>
           {editing ? (
-            picker
+            <>
+              {picker}
+              <Button size="small" onClick={() => setEditing(false)}>
+                取消
+              </Button>
+            </>
           ) : (
             <Button size="small" onClick={() => setEditing(true)}>
               改选
@@ -132,7 +132,7 @@ function FundPart({ instrument }: { instrument: Instrument }) {
     retry: false,
   })
   const b = q.data
-  if (q.isPending || q.isFetching || b?.status === 'loading') {
+  if (q.isPending || (q.isFetching && !q.data) || b?.status === 'loading') {
     return (
       <div className="g-muted" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <Spin size="small" /> 正在分析重仓行业
@@ -199,7 +199,7 @@ export function InstrumentResearchPage({ instrument }: { instrument: Instrument 
         <span className="g-muted">行业研究</span>
       </div>
       <div style={{ marginBottom: 16 }}>
-        {kind === 'stock' ? <StockPart instrument={instrument} /> : <FundPart instrument={instrument} />}
+        {kind === 'stock' ? <StockPart instrument={instrument} q={stockQ} /> : <FundPart instrument={instrument} />}
       </div>
       {showReport && <ResearchReport kind={kind} target={String(instrument.id)} title={`${instrument.name} 行业研究`} />}
     </div>

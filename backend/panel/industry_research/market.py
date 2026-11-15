@@ -20,7 +20,8 @@ _WINDOWS = (("近1个月涨跌幅", 30), ("近3个月涨跌幅", 91), ("近1年�
 
 
 def _pct(v) -> str:
-    return f"{float(v):.2f}%"
+    text = f"{float(v):.2f}%"
+    return "0.00%" if text == "-0.00%" else text
 
 
 def _yi(v) -> str:
@@ -65,7 +66,7 @@ def _perf_fields(df, today: date) -> dict:
     return out
 
 
-def _perf_source(ctx, name, today, settings):
+def _perf_source(name, today, settings):
     df = fetch_frame(
         "同花顺行业指数",
         lambda: industry_sources.fetch_industry_index(name, today - timedelta(days=365), today),
@@ -129,7 +130,7 @@ def market_sources(ctx, name: str, params: dict, *, today: date) -> tuple[list[g
         settings = settings_store.get_all(ctx.conn)
     jobs = []
     if include_market:
-        jobs.append((PERF_NAME, lambda: _perf_source(ctx, name, today, settings)))
+        jobs.append((PERF_NAME, lambda: _perf_source(name, today, settings)))
         jobs.append((DAY_NAME, lambda: _day_source(ctx, name, today)))
     if include_heat:
         jobs.append((HEAT_NAME, lambda: _heat_source(name, today, settings)))
@@ -137,6 +138,7 @@ def market_sources(ctx, name: str, params: dict, *, today: date) -> tuple[list[g
         try:
             src = job()
         except Exception:  # noqa: BLE001
+            # 只记数据名，不记异常内容（logsafe）；第 6 步展示「数据暂时取不到：<名>」
             src = None
         if src is None:
             errors.append(label)

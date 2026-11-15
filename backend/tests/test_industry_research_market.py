@@ -107,3 +107,22 @@ def test_short_series_omits_long_windows(monkeypatch):
     perf = {s.title: s for s in srcs}["板块表现"].fields
     assert "近1个月涨跌幅" in perf
     assert "近3个月涨跌幅" not in perf and "近1年涨跌幅" not in perf
+
+
+def test_performance_exact_values(monkeypatch):
+    _patch_ok(monkeypatch)
+    # cutoffs: 30d=2026-10-16, 91d=2026-08-16, 365d=2025-11-15; none of those days has a row
+    pts = [
+        ("2025-11-10", 100), ("2025-12-01", 200), ("2026-03-01", 160), ("2026-08-10", 170),
+        ("2026-10-10", 180), ("2026-10-20", 190), ("2026-11-15", 198),
+    ]
+    df = pd.DataFrame({"date": [p[0] for p in pts], "close": [float(p[1]) for p in pts]})
+    monkeypatch.setattr(market.industry_sources, "fetch_industry_index", lambda n, s, e: df)
+    srcs, _ = market.market_sources(_Ctx(), "半导体", {"include_market": True}, today=TODAY)
+    perf = {s.title: s for s in srcs}["板块表现"].fields
+    assert perf == {
+        "近1个月涨跌幅": "10.00%",  # 198 vs 180 (2026-10-10, last row on/before the cutoff)
+        "近3个月涨跌幅": "16.47%",  # 198 vs 170
+        "近1年涨跌幅": "98.00%",  # 198 vs 100 (2025-11-10)
+        "近1年最大回撤": "-20.00%",  # 200 -> 160
+    }

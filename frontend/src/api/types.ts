@@ -790,3 +790,27 @@ export type ResearchDetail = {
 }
 
 export type ResearchStock = { instrument_id: number; code: string; name: string }
+
+export type TemplateField = {
+  key: string
+  label: string
+  type: 'text' | 'textarea' | 'int' | 'bool'
+  min?: number
+  max?: number
+  max_len?: number
+  help?: string
+  message?: string
+}
+
+export type TemplateItem = {
+  id: string
+  kind: string
+  name: string
+  used_by: string
+  fields: TemplateField[]
+  params: Record<string, string | number | boolean | null>
+  defaults: Record<string, string | number | boolean | null>
+  modified: boolean
+  updated_at: string | null
+  model: string
+}

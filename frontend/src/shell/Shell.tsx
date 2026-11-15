@@ -15,6 +15,7 @@ import { BriefingPage } from '../briefing/BriefingPage'
 import { MonitorPage } from '../monitor/MonitorPage'
 import { IndustryPage } from '../industry/IndustryPage'
 import { DdPage } from '../dd/DdPage'
+import { TemplatesPage } from '../templates/TemplatesPage'
 import { LibraryPage, useInstruments } from '../library/LibraryPage'
 import { InstrumentResearchPage } from '../industry/InstrumentResearchPage'
 import { useSelection } from '../state/selection'
@@ -162,6 +163,8 @@ export function Shell() {
             ) : (
               <Empty description="请先从档案页选择标的" />
             )
+          ) : module === 'templates' ? (
+            <TemplatesPage />
           ) : module === 'monitor' ? (
             <MonitorPage />
           ) : module === 'library' ? (

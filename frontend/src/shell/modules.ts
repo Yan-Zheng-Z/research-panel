@@ -6,7 +6,7 @@ export const MODULES: { id: ModuleId; icon: string; label: string; phase?: strin
   { id: 'monitor', icon: '📊', label: '监控', phase: '第 4 阶段' },
   { id: 'industry', icon: '🏭', label: '行业', phase: '第 4 阶段' },
   { id: 'dd', icon: '🔍', label: '尽调' },
-  { id: 'templates', icon: '📝', label: '模板', phase: '第 5 阶段' },
+  { id: 'templates', icon: '📝', label: '模板' },
   { id: 'library', icon: '📚', label: '资料库' },
   { id: 'settings', icon: '⚙', label: '设置', phase: '本阶段稍后' },
 ]

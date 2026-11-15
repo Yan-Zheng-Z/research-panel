@@ -169,7 +169,7 @@ def _product_facts(ctx, ws_dir, product: _Product, label: str, index_cache: dict
     return out
 
 
-def gather(ctx, subject_id: int, template: dict, *, today: date) -> Gathered:
+def gather(ctx, subject_id: int, params: dict, *, today: date) -> Gathered:
     ctx.ensure_connection()
     with ctx.lock:
         subject = repo.get_subject(ctx.conn, subject_id)
@@ -195,7 +195,7 @@ def gather(ctx, subject_id: int, template: dict, *, today: date) -> Gathered:
     perf = [c.id for c in framework.CHECKPOINTS if c.performance]
 
     if subject["kind"] == "public":
-        facts = public.gather_public(ctx, inst, template, today=today)
+        facts = public.gather_public(ctx, inst, params, today=today)
         data = {k: list(v) for k, v in facts.by_checkpoint.items()}
         g.errors = dict(facts.errors)
     elif subject["kind"] == "product":
@@ -219,7 +219,7 @@ def gather(ctx, subject_id: int, template: dict, *, today: date) -> Gathered:
             if notes:
                 g.notes[cid] = "；".join(notes)
 
-    use_library = template.get("include_library", True)
+    use_library = params.get("include_library", True)
     chunk_ids: dict[int, int] = {}
 
     def add(src: guard.Source) -> int:

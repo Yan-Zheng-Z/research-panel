@@ -6,6 +6,7 @@ PDF needs a CJK TrueType font (Q98): ``msyh.ttc`` → ``simhei.ttf`` → ``simsu
 """
 
 import io
+import os
 import re
 from pathlib import Path
 
@@ -84,3 +85,37 @@ def to_pdf(title: str, text: str, citations: list[dict]) -> bytes:
         for cite in citations:
             write(source_line(cite), 10)
     return bytes(pdf.output())
+
+
+def check_dest(fmt: str, dest: str, overwrite: bool) -> tuple[str, Path]:
+    """Validate an export request; returns (normalised format, destination path)."""
+    fmt = fmt.strip().lower()
+    if fmt not in ("docx", "pdf"):
+        raise ApiError(422, "导出格式只能是 docx 或 pdf", field="format")
+    path = Path(dest.strip()) if dest.strip() else None
+    if path is not None and (str(path).startswith(("\\\\", "//")) or path.drive.startswith(("\\\\", "//"))):
+        raise ApiError(422, "不能保存到网络路径，请选择本机文件夹", field="dest")
+    if path is None or not path.is_absolute():
+        raise ApiError(422, "请选择导出文件的保存位置", field="dest")
+    if path.suffix.lower() != f".{fmt}":
+        raise ApiError(422, f"文件扩展名应为 .{fmt}", field="dest")
+    if not path.parent.is_dir():
+        raise ApiError(422, "保存位置不存在", field="dest")
+    if path.exists() and not overwrite:
+        raise ApiError(409, "文件已存在，确认后覆盖", field="dest")
+    return fmt, path
+
+
+def render(fmt: str, title: str, text: str, citations: list[dict]) -> bytes:
+    return (to_docx if fmt == "docx" else to_pdf)(title, text, citations)
+
+
+def write_file(dest: Path, data: bytes) -> None:
+    """Write via a temporary part file so a failed write never leaves a half file."""
+    part = dest.with_name(f"{dest.name}.{os.getpid()}.part")
+    try:
+        part.write_bytes(data)
+        os.replace(part, dest)
+    except OSError as e:
+        part.unlink(missing_ok=True)
+        raise ApiError(422, f"无法写入文件：{e.strerror or e}", field="dest") from None

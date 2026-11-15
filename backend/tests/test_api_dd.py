@@ -57,7 +57,9 @@ def test_requires_token(client_no_token):
     for method, path in [("get", "/api/dd/subjects"), ("post", "/api/dd/subjects"),
                          ("get", "/api/dd/subjects/1"), ("delete", "/api/dd/subjects/1"),
                          ("get", "/api/dd/subjects/1/estimate"), ("get", "/api/dd/reports/1"),
-                         ("get", "/api/dd/subjects/1/nav-preview"), ("get", "/api/dd/subjects/1/status")]:
+                         ("get", "/api/dd/subjects/1/nav-preview"), ("get", "/api/dd/subjects/1/status"),
+                         ("patch", "/api/dd/subjects/1"), ("post", "/api/dd/subjects/1/generate"),
+                         ("put", "/api/dd/subjects/1/nav-columns"), ("post", "/api/dd/reports/1/export")]:
         assert getattr(client_no_token, method)(path).status_code == 401
 
 
@@ -289,3 +291,18 @@ def test_read_nav_uses_workspace_read_under_lock(client, ctx, monkeypatch):
     monkeypatch.setattr(dd_api, "_read_nav", spy)
     assert client.get(f"/api/dd/subjects/{sid}/nav-preview").status_code == 200
     assert seen == [ctx.workspace_id]
+
+
+def test_export_failed_write_leaves_no_partial_file(client, ctx, monkeypatch):
+    from panel.library import export as export_mod
+    sid = _manager(client)["id"]
+    rid = _done_report(ctx, sid)
+    dest = ctx.data_root / "dd.docx"
+
+    def boom(src, dst):
+        raise OSError(13, "拒绝访问")
+
+    monkeypatch.setattr(export_mod.os, "replace", boom)
+    r = client.post(f"/api/dd/reports/{rid}/export", json={"format": "docx", "dest": str(dest)})
+    assert r.status_code == 422 and r.json()["field"] == "dest"
+    assert list(ctx.data_root.glob("dd.docx*")) == []

@@ -322,7 +322,7 @@ def test_export_failed_write_leaves_no_partial_file(client, ctx, monkeypatch):
     def boom(src, dst):
         raise OSError(13, "拒绝访问")
 
-    monkeypatch.setattr(chat_api.os, "replace", boom)
+    monkeypatch.setattr(export_mod.os, "replace", boom)
     r = client.post(f"/api/chat/messages/{mid}/export", json={"format": "docx", "dest": str(dest)})
     assert r.status_code == 422
     assert not dest.exists() and list(ctx.data_root.glob("out.docx*")) == []

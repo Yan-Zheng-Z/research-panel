@@ -6,8 +6,7 @@ import re
 import pytest
 
 from panel.ai import guard
-from panel.dd import template
-from panel.industry_research import framework, generate
+from panel.industry_research import framework, generate, template
 from panel.industry_research.sources import Gathered
 from panel.llm import service as llm_service
 from panel.llm.client import ChatResult, LlmError
@@ -88,12 +87,12 @@ class FakeModel:
             prompt_tokens=10, completion_tokens=5, truncated=False, cached=False)
 
 
-def _run(ctx, monkeypatch, gathered=None, progress=None, **kw):
+def _run(ctx, monkeypatch, gathered=None, progress=None, params=None, **kw):
     g = gathered or _gathered()
     fake = FakeModel(g, **kw)
     monkeypatch.setattr(llm_service, "call", fake)
     content = generate.run(
-        ctx, g, {"params": dict(template.DEFAULT_PARAMS)},
+        ctx, g, {"params": {**template.DEFAULT_PARAMS, **(params or {})}},
         on_progress=progress.append if progress is not None else None)
     return content, fake
 
@@ -112,7 +111,8 @@ def _part(content, key) -> dict:
 
 def test_four_part_calls_and_one_summary(ctx, monkeypatch):
     progress = []
-    content, fake = _run(ctx, monkeypatch, progress=progress)
+    content, fake = _run(ctx, monkeypatch, progress=progress,
+                         params={"writing": "结论先行", "tone": "客观、简洁"})
     assert fake.scenes == ["industry_part"] * 4 + ["industry_review", "industry_summary"]
     assert progress == ["第 1 部分", "第 2 部分", "第 3 部分", "第 4 部分", "复核", "摘要"]
     assert content["usage"]["calls"] == 6
@@ -297,3 +297,22 @@ def test_workspace_change_propagates(ctx, monkeypatch):
     monkeypatch.setattr(llm_service, "call", FakeModel(g))
     with pytest.raises(generate.WorkspaceChanged):
         generate.run(ctx, g, {"params": {}}, expected_ws="other")
+
+
+def test_model_missing_answer_keeps_partial_text(ctx, monkeypatch):
+    parts = {"1": [{"id": "1-1", "status": "资料不足", "text": "资料仅列示规模21亿元[1]，未涉及下游",
+                    "missing": "缺下游数据"}]}
+    content, _ = _run(ctx, monkeypatch, parts=parts)
+    item = _pt(content, "1-1")
+    assert item["status"] == "missing"
+    assert item["text"] and "未涉及下游" in item["text"]
+    assert item["missing"] == "缺下游数据"
+    assert item["checks"]
+    assert "1-1" in [m["point"] for m in content["checklists"]["materials"]]
+
+
+def test_summary_source_wording_by_kind(ctx, monkeypatch):
+    _, fake = _run(ctx, monkeypatch)
+    assert "只能使用这些结论里的内容" in fake.prompts[fake.scenes.index("industry_summary")]
+    _, fake = _run(ctx, monkeypatch, gathered=_gathered("fund"))
+    assert "只能使用这些结论和资料里的内容" in fake.prompts[fake.scenes.index("industry_summary")]

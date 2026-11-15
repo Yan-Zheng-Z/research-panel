@@ -211,8 +211,6 @@ def _point(p, gathered, *, sent: bool, failure: str | None, answer: dict | None,
             status = "missing"
             text, checks = None, []
         program = FETCH_ERROR + "、".join(errors)
-    if status == "missing":
-        text, checks = None, []
     reasons = [r for r in (program, gathered.notes.get(p.id)) if r]
     tally.keep(checks)
     if status == "missing":
@@ -236,7 +234,7 @@ def _point(p, gathered, *, sent: bool, failure: str | None, answer: dict | None,
 def _summary_messages(kind: str, conclusions: list[str], batch: list[Source]) -> list[dict]:
     instruction = (
         f"请根据【已核实结论】写“{SUMMARY_TITLES[kind]}”，不超过 {SUMMARY_CHARS} 字：{_SUMMARY_FOCUS[kind]}。"
-        "只能使用这些结论和资料里的内容，不得引入新的数字、新的事实或新的来源；"
+        f"只能使用这些结论{'和资料' if kind == 'fund' else ''}里的内容，不得引入新的数字、新的事实或新的来源；"
         "沿用结论里的来源编号 [n]，不评价好坏、不给买卖建议。\n"
         '只输出 JSON 对象，不要输出其他文字，格式：{"summary": "……[n]"}。'
     )
@@ -291,9 +289,8 @@ def _progress(on_progress, text: str) -> None:
         on_progress(text)
 
 
-def _plan(gathered) -> list[tuple[str, str, list]]:
+def _plan(gathered, kind: str) -> list[tuple[str, str, list]]:
     """``(part key, part title, points)`` for the report kind."""
-    kind = (gathered.subject or {}).get("kind")
     if kind == "fund":
         return [
             (str(s["index"]), f"{s['industry']}（合计占比 {float(s['weight_pct']):.2f}%）",
@@ -318,7 +315,7 @@ def run(ctx, gathered, template: dict, *, model=None, expected_ws=None, on_progr
     parts = []
     all_points = []
 
-    for index, (key, title, points) in enumerate(_plan(gathered), start=1):
+    for index, (key, title, points) in enumerate(_plan(gathered, kind), start=1):
         all_points += points
         sent = [p for p in points if gathered.by_point.get(p.id)]
         answers: dict = {}

@@ -43,7 +43,7 @@ vi.mock('../api/client', () => {
       return { subject: { name: '半导体' }, reports: mocks.reports, status: idle, library: mocks.library }
     if (path.startsWith('/api/industry-research/industry-stocks')) return mocks.stocks
     if (path.startsWith('/api/library/items')) return { items: mocks.libraryItems }
-    if (path === '/api/library/research') return { item_id: 1, duplicate: false }
+    if (path === '/api/library/research') return { item_id: 1, duplicate: init?.body?.includes('x/5.pdf') ?? false }
     return { ok: true }
   }
   return { ApiError, api: vi.fn(handle) }
@@ -156,7 +156,7 @@ test('adds latest five reports skipping saved ones', async () => {
   wrap(<IndustryResearchCard name="半导体" reports={rows} />)
   expect(await screen.findByText(/资料库已有 3 篇/)).toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: '把最近 5 篇研报加入资料库' }))
-  expect(await screen.findByText('已加入 4 篇，跳过 1 篇（已在资料库）')).toBeInTheDocument()
+  expect(await screen.findByText('已加入 3 篇，跳过 2 篇（已在资料库）')).toBeInTheDocument()
   const posts = mocks.calls.filter((c) => c.path === '/api/library/research')
   expect(posts.map((c) => c.body?.pdf_url)).toEqual(['http://x/7.pdf', 'http://x/5.pdf', 'http://x/4.pdf', 'http://x/3.pdf'])
   expect(posts[0].body).toEqual({ pdf_url: 'http://x/7.pdf', title: '研报7', date: '2026-11-07', industry: '半导体' })

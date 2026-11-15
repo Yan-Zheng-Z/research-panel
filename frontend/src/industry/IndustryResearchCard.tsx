@@ -34,7 +34,7 @@ export function IndustryResearchCard({ name, reports, onOpenStock }: Props) {
         .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
         .slice(0, 5)
       const existing = await api<{ items: LibraryItem[] }>('/api/library/items')
-      const saved = new Set((existing.items ?? []).filter((i) => i.industry === name || i.industry == null).map((i) => i.source_url))
+      const saved = new Set((existing.items ?? []).map((i) => i.source_url))
       let added = 0
       let skipped = 0
       for (const r of latest) {
@@ -42,11 +42,12 @@ export function IndustryResearchCard({ name, reports, onOpenStock }: Props) {
           skipped += 1
           continue
         }
-        await api('/api/library/research', {
+        const res = await api<{ item_id: number; duplicate: boolean }>('/api/library/research', {
           method: 'POST',
           body: JSON.stringify({ pdf_url: r.pdf_url, title: r.title, date: r.date, industry: name }),
         })
-        added += 1
+        if (res?.duplicate) skipped += 1
+        else added += 1
       }
       setMsg(`已加入 ${added} 篇，跳过 ${skipped} 篇（已在资料库）`)
       void qc.invalidateQueries({ queryKey: ['library-items'] })

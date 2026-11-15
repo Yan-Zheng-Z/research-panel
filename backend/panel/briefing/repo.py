@@ -15,7 +15,8 @@ BUILTIN_PARAMS: dict = {
 }
 MAX_TEXT = 500
 FIELDS: list[dict] = [
-    {"key": "highlight_count", "label": "要点条数", "type": "int", "min": 3, "max": 5},
+    {"key": "highlight_count", "label": "要点条数", "type": "int", "min": 3, "max": 5,
+     "message": "要点条数只能是 3 到 5"},
     {"key": "tone", "label": "口吻", "type": "text", "max_len": MAX_TEXT},
     {"key": "focus", "label": "关注重点", "type": "textarea", "max_len": MAX_TEXT},
     {"key": "extra", "label": "补充要求", "type": "textarea", "max_len": MAX_TEXT},
@@ -132,16 +133,7 @@ def save(conn, day: str, record: dict, *, archive: bool = True) -> dict:
 
 
 def _validate(params: dict) -> None:
-    count = params.get("highlight_count")
-    if not isinstance(count, int) or isinstance(count, bool) or not 3 <= count <= 5:
-        raise TemplateError("highlight_count", "要点条数只能是 3 到 5")
-    labels = {"tone": "口吻", "focus": "关注重点", "extra": "补充要求"}
-    for field, label in labels.items():
-        value = params.get(field, "")
-        if not isinstance(value, str):
-            raise TemplateError(field, f"{label}必须为文本")
-        if len(value) > MAX_TEXT:
-            raise TemplateError(field, f"{label}不能超过 {MAX_TEXT} 字")
+    check_fields(FIELDS, params)
     model = params.get("model")
     if model is not None and (not isinstance(model, str) or not model.strip()):
         raise TemplateError("model", "模型名称不能为空")
@@ -155,7 +147,7 @@ def check_fields(fields: list[dict], params: dict, *, non_empty: tuple = ()) -> 
         if kind == "int":
             low, high = spec["min"], spec["max"]
             if not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high:
-                raise TemplateError(key, f"{label}只能是 {low} 到 {high}")
+                raise TemplateError(key, spec.get("message") or f"{label}只能是 {low} 到 {high}")
         elif kind == "bool":
             if not isinstance(value, bool):
                 raise TemplateError(key, f"{label}必须是开或关")
@@ -238,3 +230,32 @@ def reset_template(conn, template_id: str = BRIEFING_ID) -> dict:
     conn.execute("DELETE FROM templates WHERE id=?", (template_id,))
     conn.commit()
     return _default_template()
+
+
+def save_builtin(conn, template_id: str, kind: str, name: str, fields: list[dict],
+                 merge, non_empty: tuple, params: dict) -> None:
+    """Shared save for dd / industry builtin templates (``merge`` sanitizes stored params)."""
+    row = conn.execute(
+        "SELECT params_json FROM templates WHERE id=?", (template_id,)
+    ).fetchone()
+    stored = None
+    if row is not None:
+        try:
+            stored = json.loads(row["params_json"])
+        except (TypeError, ValueError):
+            stored = None
+    merged = {**merge(stored), **clean_input(fields, params)}
+    check_fields(fields, merged, non_empty=non_empty)
+    conn.execute(
+        "INSERT INTO templates (id, kind, name, params_json, builtin, updated_at)"
+        " VALUES (?, ?, ?, ?, 1, ?)"
+        " ON CONFLICT(id) DO UPDATE SET params_json=excluded.params_json,"
+        " builtin=1, updated_at=excluded.updated_at",
+        (template_id, kind, name, _dumps(merged), clock.stamp()),
+    )
+    conn.commit()
+
+
+def reset_builtin(conn, template_id: str) -> None:
+    conn.execute("DELETE FROM templates WHERE id=?", (template_id,))
+    conn.commit()

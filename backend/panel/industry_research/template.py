@@ -8,7 +8,7 @@ The default row is written on the first read.
 import json
 
 from panel import clock
-from panel.briefing.repo import MAX_TEXT, TemplateError, check_fields, clean_input
+from panel.briefing.repo import MAX_TEXT, reset_builtin, save_builtin
 
 TEMPLATE_ID = "industry.default"
 TEMPLATE_KIND = "industry"
@@ -36,7 +36,9 @@ def _valid(key: str, value) -> bool:
     if isinstance(default, bool):
         return isinstance(value, bool)
     if isinstance(default, int):
-        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+        spec = next(f for f in FIELDS if f["key"] == key)
+        return (isinstance(value, int) and not isinstance(value, bool)
+                and spec["min"] <= value <= spec["max"])
     if isinstance(default, str):
         return isinstance(value, str)
     return False
@@ -81,30 +83,10 @@ def get_template(conn) -> dict:
 
 def save_template(conn, params: dict) -> dict:
     """Merge ``params`` (only keys in FIELDS) over the current values, validate, persist."""
-    row = conn.execute(
-        "SELECT params_json FROM templates WHERE id=?", (TEMPLATE_ID,)
-    ).fetchone()
-    stored = None
-    if row is not None:
-        try:
-            stored = json.loads(row["params_json"])
-        except (TypeError, ValueError):
-            stored = None
-    merged = {**_merge(stored), **clean_input(FIELDS, params)}
-    check_fields(FIELDS, merged, non_empty=NON_EMPTY)
-    updated_at = clock.stamp()
-    conn.execute(
-        "INSERT INTO templates (id, kind, name, params_json, builtin, updated_at)"
-        " VALUES (?, ?, ?, ?, 1, ?)"
-        " ON CONFLICT(id) DO UPDATE SET params_json=excluded.params_json,"
-        " builtin=1, updated_at=excluded.updated_at",
-        (TEMPLATE_ID, TEMPLATE_KIND, TEMPLATE_NAME, json.dumps(merged, ensure_ascii=False), updated_at),
-    )
-    conn.commit()
+    save_builtin(conn, TEMPLATE_ID, TEMPLATE_KIND, TEMPLATE_NAME, FIELDS, _merge, NON_EMPTY, params)
     return get_template(conn)
 
 
 def reset_template(conn) -> dict:
-    conn.execute("DELETE FROM templates WHERE id=?", (TEMPLATE_ID,))
-    conn.commit()
+    reset_builtin(conn, TEMPLATE_ID)
     return get_template(conn)

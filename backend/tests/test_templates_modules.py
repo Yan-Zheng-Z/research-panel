@@ -107,3 +107,17 @@ def test_unknown_keys_ignored(conn):
     assert briefing.get_template(conn)["params"]["model"] is None
     for module in (dd, industry):
         assert set(module.get_template(conn)["params"]) == set(module.DEFAULT_PARAMS)
+
+
+def test_stored_int_out_of_range_falls_back(conn):
+    for module, row_id, kind in [(dd, "dd.fund", "dd"), (industry, "industry.default", "industry")]:
+        conn.execute("DELETE FROM templates WHERE id=?", (row_id,))
+        conn.execute(
+            "INSERT INTO templates (id, kind, name, params_json, builtin, updated_at)"
+            " VALUES (?, ?, 'x', ?, 1, '2026-01-01 00:00:00')",
+            (row_id, kind, json.dumps({"max_chars": 5000, "tone": "冷静"})),
+        )
+        conn.commit()
+        assert module.get_template(conn)["params"]["max_chars"] == 150
+        saved = module.save_template(conn, {"tone": "平实"})
+        assert saved["params"]["max_chars"] == 150 and saved["params"]["tone"] == "平实"

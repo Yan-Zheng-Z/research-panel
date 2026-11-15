@@ -27,6 +27,7 @@ from panel.api import quotes as quotes_api
 from panel.api import reports as reports_api
 from panel.api import settings as settings_api
 from panel.api import system as system_api
+from panel.api import templates as templates_api
 from panel.api import workspaces as workspaces_api
 from panel.context import AppContext
 from panel.errors import ApiError
@@ -52,6 +53,7 @@ def create_app(ctx: AppContext, static_dir: Path | None = None) -> FastAPI:
     app.include_router(funds_api.router)
     app.include_router(archive_api.router)
     app.include_router(briefing_api.router)
+    app.include_router(templates_api.router)
     app.include_router(reports_api.router)
     app.include_router(docs_api.router)
     app.include_router(library_api.router)

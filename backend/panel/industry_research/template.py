@@ -1,0 +1,68 @@
+"""The builtin "行业研究" template: only writing wishes and data switches.
+
+The framework itself is fixed.  A stored ``templates`` row with id ``industry.default``
+overrides the defaults key by key; a value of the wrong type falls back to the default.
+The default row is written on the first read.
+"""
+
+import json
+
+from panel import clock
+
+TEMPLATE_ID = "industry.default"
+TEMPLATE_KIND = "industry"
+TEMPLATE_NAME = "行业研究"
+DEFAULT_PARAMS: dict = {
+    "writing": "",
+    "tone": "",
+    "max_chars": 150,
+    "include_market": True,
+    "include_report_heat": True,
+}
+
+
+def _valid(key: str, value) -> bool:
+    default = DEFAULT_PARAMS[key]
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, int):
+        return isinstance(value, int) and not isinstance(value, bool) and value > 0
+    if isinstance(default, str):
+        return isinstance(value, str)
+    return False
+
+
+def _merge(stored) -> dict:
+    params = dict(DEFAULT_PARAMS)
+    if isinstance(stored, dict):
+        for key in DEFAULT_PARAMS:
+            if key in stored and _valid(key, stored[key]):
+                params[key] = stored[key]
+    return params
+
+
+def get_template(conn) -> dict:
+    row = conn.execute(
+        "SELECT params_json FROM templates WHERE id=?", (TEMPLATE_ID,)
+    ).fetchone()
+    stored = None
+    if row is None:
+        conn.execute(
+            "INSERT INTO templates (id, kind, name, params_json, builtin, updated_at)"
+            " VALUES (?, ?, ?, ?, 1, ?)",
+            (TEMPLATE_ID, TEMPLATE_KIND, TEMPLATE_NAME,
+             json.dumps(DEFAULT_PARAMS, ensure_ascii=False), clock.stamp()),
+        )
+        conn.commit()
+    else:
+        try:
+            stored = json.loads(row["params_json"])
+        except (TypeError, ValueError):
+            stored = None
+    return {
+        "id": TEMPLATE_ID,
+        "kind": TEMPLATE_KIND,
+        "name": TEMPLATE_NAME,
+        "params": _merge(stored),
+        "builtin": 1,
+    }

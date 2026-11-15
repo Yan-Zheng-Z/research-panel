@@ -92,7 +92,7 @@ def test_product_nav_drives_performance_sources(ctx, conn):
         assert g.by_checkpoint[cid], cid
     assert g.errors == {}
     s = g.sources[g.by_checkpoint["3-3"][0] - 1]
-    assert "最大回撤(%)" in s.fields and s.kind == "data"
+    assert s.kind == "data" and s.fields["最大回撤"].endswith("%") and "最大回撤(%)" not in s.fields
     assert g.notes["4-1"] == "尚未上传托管估值表"
     assert g.by_checkpoint["1-1"] == []
 
@@ -117,11 +117,11 @@ def test_saved_columns_override_detection(ctx, conn):
         [d.isoformat(), 1.0, round(v + 1, 4)] for d, v in pts]
     item = _upload(ctx, prod, "净值.xlsx", _xlsx(rows), "nav")
     flat = _gather(ctx, prod)  # detection uses the flat 单位净值 column
-    assert float(flat.sources[flat.by_checkpoint["3-3"][0] - 1].fields["最大回撤(%)"]) == 0.0
+    assert float(flat.sources[flat.by_checkpoint["3-3"][0] - 1].fields["最大回撤"].rstrip("%")) == 0.0
     cols = {"item_id": item, "header_row": 0, "date": 0, "value": 2, "value_name": "累计净值"}
     prod = repo.update_subject(conn, prod["id"], nav_columns=cols)
     g = _gather(ctx, prod)
-    dd = float(g.sources[g.by_checkpoint["3-3"][0] - 1].fields["最大回撤(%)"])
+    dd = float(g.sources[g.by_checkpoint["3-3"][0] - 1].fields["最大回撤"].rstrip("%"))
     assert dd < 0
     # saved columns of another item are ignored
     prod = repo.update_subject(conn, prod["id"], nav_columns={**cols, "item_id": item + 99})
@@ -276,3 +276,10 @@ def test_nav_and_custody_files_are_not_library_sources(ctx, conn):
     titles = [s.title for s in g.sources if s.kind == "library"]
     assert titles and any("产品资料" in t for t in titles)
     assert not any("净值" in t or "托管" in t for t in titles)
+
+
+def test_percent_unit_moves_from_key_into_value():
+    # Real trial 2026-11-15: "占比(%)": "42.62" was filled back as a bare "42.62".
+    out = sources.units_into_values({"占比(%)": "42.62", "回撤（%）": "-49.97", "样本周数": "154",
+                                     "说明(%)": "无", "已有(%)": "5.1%"})
+    assert out == {"占比": "42.62%", "回撤": "-49.97%", "样本周数": "154", "说明(%)": "无", "已有": "5.1%"}

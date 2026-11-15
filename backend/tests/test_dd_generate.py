@@ -209,6 +209,21 @@ def test_part_result_with_bad_ids_and_status_is_normalised(ctx, monkeypatch):
     assert [c["id"] for c in _part(content, "1")["checkpoints"]] == ["1-1", "1-2", "1-3", "1-4"]
 
 
+def test_part_ids_with_checkpoint_prefix_are_accepted(ctx, monkeypatch):
+    # Real DeepSeek output echoed the prompt's "检查点 1-1" label as the id (2026-11-15 trial).
+    parts = {"1": "[" + ",".join([
+        '{"id": "检查点 1-1", "status": "有依据", "text": "有资料[1]"}',
+        '{"id": "检查点1-2", "status": "待补充", "text": "", "missing": "人事材料"}',
+        '{"id": " 1-3 ", "status": "需要访谈", "text": ""}',
+    ]) + "]\n\n注：上述结论未复述具体数字。"}
+    content, _ = _run(ctx, monkeypatch, parts=parts)
+    assert _cp(content, "1-1")["status"] == "grounded"
+    assert _cp(content, "1-2")["status"] == "missing"
+    assert _cp(content, "1-2")["reason"] != generate.PART_FAILED
+    assert _cp(content, "1-3")["status"] == "interview"
+    assert _cp(content, "1-4")["reason"] == generate.NO_RESULT
+
+
 def test_part_failure_marks_all_part_checkpoints(ctx, monkeypatch):
     content, fake = _run(ctx, monkeypatch, parts={"2": "不是 JSON"})
     part = _part(content, "2")

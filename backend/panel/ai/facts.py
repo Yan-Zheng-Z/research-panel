@@ -94,7 +94,9 @@ def fill(text: str, sources: list[guard.Source]) -> tuple[str, int]:
             table[placeholder] = (raw, source.id)
 
     acc, last, removed = "", 0, 0
+    filled_end = -1  # end of the last placeholder that was filled with a number
     for match in PLACEHOLDER.finditer(text):
+        adjacent = match.start() == filled_end
         acc += text[last : match.start()]
         last = match.end()
         found = table.get(match.group(0))
@@ -103,6 +105,12 @@ def fill(text: str, sources: list[guard.Source]) -> tuple[str, int]:
             continue
         raw, sid = found
         citation = f"[{sid}]"
+        if adjacent:
+            # “〔F1〕〔F2〕”连写：两个数字之间补顿号，避免读成“0.15[15]-0.04[15]”
+            acc += "、"
+            acc += _unsign(raw, acc) + ("" if text.startswith(citation, last) else citation)
+            filled_end = last
+            continue
         trimmed = _drop_trailing_number(acc)
         if trimmed == acc and (raw + citation in acc or raw.lstrip("+-") + citation in acc):
             # 模型把〔F编号〕当句末出处又写一遍：这个数值和出处前文已有，不再重复填数
@@ -110,6 +118,7 @@ def fill(text: str, sources: list[guard.Source]) -> tuple[str, int]:
         acc = trimmed
         already = text.startswith(citation, last)
         acc += _unsign(raw, acc) + ("" if already else citation)
+        filled_end = last
     return acc + text[last:], removed
 
 

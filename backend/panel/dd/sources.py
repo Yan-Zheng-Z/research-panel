@@ -10,6 +10,7 @@ for performance checkpoints that have data (other checkpoints have no `groups` e
 """
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -169,6 +170,24 @@ def _product_facts(ctx, ws_dir, product: _Product, label: str, index_cache: dict
     return out
 
 
+_PCT_KEY = re.compile(r"^(.*?)\s*[(（]%[)）]$")
+_BARE_NUMBER = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
+
+
+def units_into_values(fields: dict) -> dict:
+    """``{"占比(%)": "42.62"}`` -> ``{"占比": "42.62%"}``: the unit travels with the number, so the
+    program fills it back with its unit and the check sees it (briefing convention, Q160)."""
+    out = {}
+    for key, value in fields.items():
+        m = _PCT_KEY.match(key)
+        text = str(value).strip() if value is not None else ""
+        if m and (_BARE_NUMBER.match(text) or text.endswith("%")):
+            out[m.group(1)] = text if text.endswith("%") else text + "%"
+        else:
+            out[key] = value
+    return out
+
+
 def gather(ctx, subject_id: int, params: dict, *, today: date) -> Gathered:
     ctx.ensure_connection()
     with ctx.lock:
@@ -224,6 +243,8 @@ def gather(ctx, subject_id: int, params: dict, *, today: date) -> Gathered:
 
     def add(src: guard.Source) -> int:
         src.id = len(g.sources) + 1
+        if src.fields:
+            src.fields = units_into_values(src.fields)
         g.sources.append(src)
         return src.id
 

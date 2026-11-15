@@ -163,11 +163,13 @@ def _call_part(ctx, params, title, sent, gathered, *, model, usage, expected_ws)
 _PROSE_REF = re.compile(r"资料\s*(\d{1,3}(?:\s*[、,，和与及]\s*\d{1,3})*)")
 _CR = re.compile(r"CR\s*(\d{1,2})")
 _CN = "零一二三四五六七八九十"
+_SPACED_CITE = re.compile(r"(〔F\d+-\d+〕)\s+(\[\d+\])")
 
 
 def normalize_refs(text: str) -> str:
     """模型在正文里写"资料3""CR4"：前者改成出处 [3]，后者改成中文，免得被当成未核实数字删掉
     （真实试用 2026-11-15）。"""
+    text = _SPACED_CITE.sub(r"\1\2", text)  # "〔F〕 [n]" → "〔F〕[n]"，填数时不再重复出处
     text = _PROSE_REF.sub(lambda m: "".join(f"[{n}]" for n in re.findall(r"\d+", m.group(1))), text)
     return _CR.sub(lambda m: f"前{_CN[int(m.group(1))] if int(m.group(1)) <= 10 else m.group(1)}家集中度", text)
 

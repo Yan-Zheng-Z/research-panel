@@ -334,3 +334,7 @@ def test_prose_source_references_become_citations():
     assert generate.normalize_refs("资料2、3为法律声明；资料20仅列风险；未给出CR4数值") == \
         "[2][3]为法律声明；[20]仅列风险；未给出前四家集中度数值"
     assert generate.normalize_refs("营收增长 20%[1]") == "营收增长 20%[1]"
+
+
+def test_space_between_placeholder_and_citation_is_removed():
+    assert generate.normalize_refs("回撤〔F22-4〕 [22]；") == "回撤〔F22-4〕[22]；"
